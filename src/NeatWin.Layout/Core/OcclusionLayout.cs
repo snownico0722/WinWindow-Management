@@ -5,7 +5,7 @@ internal static partial class IntentLayoutPlanner
     internal sealed record Candidate(string Kind, RectI[] Rects, int[] Order);
 
     private static void AddOverlapping(List<Candidate> candidates, VisibleWindow[] windows,
-        RectI[] original, RectI area, IntentHint hint)
+        RectI[] original, RectI area)
     {
         var count = windows.Length;
         if (count is < 2 or > 8) return;
@@ -13,13 +13,16 @@ internal static partial class IntentLayoutPlanner
             .ThenBy(i => windows[i].Window.ZOrder).ToArray();
         var widthSum = original.Sum(r => r.Width);
         var overflow = widthSum - area.Width;
-        if (overflow > 0 && overflow <= (count - 1) * original.Max(r => r.Width) * hint.MaximumEdgeOverlap)
+        // 并排放不下时先试原尺寸叠放。遮挡是否合算由前台内容、后台用途和切回入口分别计价。
+        if (overflow > 0)
         {
             var depth = (int)Math.Ceiling(overflow / (double)(count - 1));
-            AddSpread("edge-row", depth, 0);
+            if (depth < original.Min(r => r.Width)) AddSpread("edge-row", depth, 0);
         }
         var hadOverlap = original.SelectMany((r, i) => original.Skip(i + 1).Select(b => r.Intersect(b).Area)).Any(a => a > 0);
-        if (!hadOverlap) return;
+        var needsLayers = original.Sum(r => r.Area) > area.Area ||
+            overflow > 0 && original.Sum(r => r.Height) > area.Height;
+        if (!hadOverlap && !needsLayers) return;
         var maxWidth = original.Max(r => r.Width);
         var maxHeight = original.Max(r => r.Height);
         if (maxWidth > area.Width || maxHeight > area.Height) return;

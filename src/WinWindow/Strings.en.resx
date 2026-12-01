@@ -108,9 +108,8 @@
   <data name="Language" xml:space="preserve"><value>Language</value></data>
   <data name="LayoutAlgorithm" xml:space="preserve"><value>Layout algorithm</value></data>
   <data name="LayoutStrength" xml:space="preserve"><value>Arrangement strength</value></data>
-  <data name="Light" xml:space="preserve"><value>Light</value></data>
-  <data name="LightAssist" xml:space="preserve"><value>Light assist</value></data>
-  <data name="LightHint" xml:space="preserve"><value>Adjust only the window you just moved or resized, or a newly opened task window</value></data>
+  <data name="Standard" xml:space="preserve"><value>Standard</value></data>
+  <data name="StandardHint" xml:space="preserve"><value>Arrange the focused and substantially visible windows after a drag, resize, or new task opening</value></data>
   <data name="Managed" xml:space="preserve"><value>Managed</value></data>
   <data name="ManagedAndPinned" xml:space="preserve"><value>{0} managed · {1} pinned</value></data>
   <data name="ManagedCount" xml:space="preserve"><value>{0} managed</value></data>
@@ -273,8 +272,8 @@
   <data name="LayoutModelVersion" xml:space="preserve"><value>Layout model</value></data>
   <data name="LearningModelVersion" xml:space="preserve"><value>Learning model</value></data>
   <data name="LayoutStrengthHint" xml:space="preserve"><value>Controls how much the layout can change within the selected mode</value></data>
-  <data name="LegacyLightHint" xml:space="preserve"><value>Uses your previous gesture assistance. Select Light again to also assist when a new task window opens.</value></data>
-  <data name="LegacyFullHint" xml:space="preserve"><value>Uses your previous group arrangement after gestures. Select Light again for single-window assistance.</value></data>
+  <data name="LegacyLightHint" xml:space="preserve"><value>Uses your previous gesture assistance. Select Standard again to arrange visible windows after gestures and new task openings.</value></data>
+  <data name="LegacyFullHint" xml:space="preserve"><value>Uses your previous group arrangement after gestures. Select Standard again to arrange visible windows after gestures and new task openings.</value></data>
   <data name="LaunchProgram" xml:space="preserve"><value>Launch application</value></data>
   <data name="LaunchTarget" xml:space="preserve"><value>Launch {0}</value></data>
   <data name="CollapseToIcon" xml:space="preserve"><value>Collapse to pinned icon</value></data>

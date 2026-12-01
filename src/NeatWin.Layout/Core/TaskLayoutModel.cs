@@ -7,6 +7,8 @@ internal static partial class IntentLayoutPlanner
     private static IReadOnlyList<VisibleWindow> IncludeWorkingCompanion(IReadOnlyList<VisibleWindow> visible,
         IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext context)
     {
+        // 标准档只摆本轮已经充分露出的窗口。其它窗口仍在桌面快照里参与遮挡计算。
+        if (context.StandardWorkspace) return visible;
         if (!context.ExplicitArrange && context.Focus is { NavigationAncestors.Length: > 0 } chain &&
             visible.Any(v => v.Window.Handle == chain.Main))
         {
@@ -281,7 +283,9 @@ internal static partial class IntentLayoutPlanner
                     usefulWidth = Math.Min(usefulWidth, a.Width - viewport.Width + picture.Width);
                     usefulHeight = Math.Min(usefulHeight, a.Height - viewport.Height + picture.Height);
                 }
-                bool shrinksReadableArea = b.Width + 3 < usefulWidth || b.Height + 3 < usefulHeight;
+                // 松手补正已经受拖动方向和吸附半径约束。保住原生最小尺寸和实际露出的内容，
+                // 普通整理的舒适宽度不能把几像素的缩放补正一并挡掉。
+                bool shrinksReadableArea = !gestureEndpoint && (b.Width + 3 < usefulWidth || b.Height + 3 < usefulHeight);
                 bool revealsSubstantialContent = before.CenterVisible < .85 && after.CenterVisible >= before.CenterVisible + .15 &&
                     after.Visible * b.Area > before.Visible * a.Area;
                 double centerFloor = goals?[i].Role == AttentionRole.Reference ? .6 : .95;
@@ -459,7 +463,9 @@ internal static partial class IntentLayoutPlanner
                 Math.Abs(CenterY(a) - CenterY(b)) / area.Height);
             var readingLoss = 3.4 * occlusionLoss + 1.8 * (1 - capacity);
             var accessLoss = 1 - AccessFraction(Math.Min(140 * scale, b.Width * .30));
-            information += simultaneous * intent.ReadableContent * readingLoss;
+            // 即使两窗轮流看，当前焦点的正文也仍在使用。后台才按同时阅读的程度折算遮挡。
+            double readingWeight = w.IsForeground || w.Handle == context.Focus?.Main ? 1 : simultaneous;
+            information += readingWeight * intent.ReadableContent * readingLoss;
             if (intent.WorkingSurface is { } surface)
             {
                 // 前面衡量同时阅读，另一种用途衡量此刻实际露出和切回来可用的宽高。各候选使用同一个事前分母。
@@ -511,17 +517,20 @@ internal static partial class IntentLayoutPlanner
             var oa = original[r.First]; var ob = original[r.Second];
             var choice = PairPreferenceFor(windows[r.First].Window.Handle, windows[r.Second].Window.Handle, context);
             if (choice != null) pairCost += PairPlacementCost(a, b, oa, ob, area, choice);
-            // Deep coverage with no usable rear title is an observable access problem
-            // under either reading or alternating. Deliberate overlap still earns credit.
-            if (r.Joint > r.Parked && oa.Intersect(ob).Area >= .50 * Math.Max(oa.Area, ob.Area))
+            // 启用并读时，深叠会盖住后窗实际正在看的部分。交替使用和监看已经由各自的内容、切回尺寸与入口计价。
+            if (r.Purpose is not ("alternate" or "keep-in-view") && r.Joint > r.Parked &&
+                oa.Intersect(ob).Area >= .50 * Math.Max(oa.Area, ob.Area))
             {
-                double rawOverlap = a.Intersect(b).Area / Math.Max(1d, Math.Min(a.Area, b.Area));
-                double unpermitted = choice?.Overlap is double permitted && permitted > 0 && !InnerEdgeOverlap(a, b).IsEmpty
-                    ? Math.Max(0, a.HorizontalOverlapRatio(b) - permitted)
-                    : rawOverlap;
-                double concurrent = Math.Max(objectives[r.First].WorkingSurface?.Simultaneous ?? 1,
-                    objectives[r.Second].WorkingSurface?.Simultaneous ?? 1);
-                information += concurrent * (2.6 * (r.Joint - .5 * r.Parked) * unpermitted) / n;
+                bool firstOnTop = Array.IndexOf(candidate.Order, r.First) < Array.IndexOf(candidate.Order, r.Second);
+                int rear = firstOnTop ? r.Second : r.First;
+                var cover = firstOnTop ? a : b;
+                var frame = candidate.Rects[rear];
+                var content = objectives[rear].Content?.Content(frame) ?? frame;
+                double hidden = content.Intersect(cover).Area / (double)Math.Max(1, Math.Min(content.Area, cover.Area));
+                if (choice?.Overlap is > 0 && !InnerEdgeOverlap(frame, cover).IsEmpty)
+                    hidden = Math.Min(hidden, Math.Max(0, frame.HorizontalOverlapRatio(cover) - choice.Overlap.Value));
+                information += (objectives[rear].WorkingSurface?.Simultaneous ?? 1) *
+                    (2.6 * (r.Joint - .5 * r.Parked) * hidden) / n;
             }
             var dx = CenterX(oa) - CenterX(ob); var dy = CenterY(oa) - CenterY(ob);
             // Inside a larger background window, a smaller window's center can be to either

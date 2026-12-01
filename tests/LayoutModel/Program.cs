@@ -23,6 +23,7 @@ SolverPortfolioChecks.Run(Check);
 ContinuingLayoutChecks.Run(Check);
 GeneralLayoutChecks.Run(Check);
 GesturePreviewChecks.Run(Check);
+StandardWorkspaceChecks.Run(Check);
 SurfaceAndSolverV4Checks.Run(Check);
 var home = new RectI(560, 100, 810, 700);
 WindowSnapshot Window(int id, RectI rect) => new(id, rect, rect, area, 1, default, true, id == 1, true, id - 1, 96, (uint)id);
@@ -1122,7 +1123,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                         (continuation.HasValue ? !continuation.Value : run.Version < LayoutRunObservation.ContinuationVersion),
                     // 活动快照探针只复用工作区求解，缺少运行时授权、注意力和触发置信度。
                     IsWorkspaceObservation = run.Trigger is "automatic-workspace" or "automatic-opening" or "offline-activity-probe",
-                    LocalPlacementWindow = localOpening ? run.Signals!.FirstPlacementWindow : 0,
+                    LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : 0,
                 };
                 var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
                 var keyed = desktop.Zip(frame.Windows.OrderBy(w => w.ZOrder), (window, observed) => (window, observed.AppKey)).ToArray();

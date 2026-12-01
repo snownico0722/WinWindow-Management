@@ -150,13 +150,18 @@ internal static partial class IntentLayoutPlanner
                 read *= .25 + .75 * (context.Attention.GetValueOrDefault(w.Handle)?.Weight ?? 0);
             bool alternate = context.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
                 (h.First == w.Handle || h.Second == w.Handle)) == true;
-            bool incidental = context.PairPlanningEnabled && context.Focus is { Companion: not 0 } && !main && !peer &&
+            bool incidental = !main && !peer && !w.IsForeground &&
                 visible.VisibleRatio < .08 && context.PairHints?.Any(h => h.First == w.Handle || h.Second == w.Handle) != true;
             double peerExposure = peer && context.PairPlanningEnabled && context.Focus?.Evidence != "handoff" &&
                 !alternate && context.Scene?.PrefersGlance(w.Handle, context) != true &&
                 context.Placement?.Any(p => p.Partner == w.Handle && p.RevealedCell >= 0) != true
                 ? windows.Length * 1.5 : 0;
             var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
+            if (hint?.PassiveVisual == true || hint?.MediaCompanion == true)
+            {
+                read = Math.Max(read, .55 * profile.JointVisibilityWeight);
+                incidental = false;
+            }
             return new WindowLayoutObjective(incidental ? .25 * read : read, peerExposure,
                 incidental ? .5 * ambiguity[i] : ambiguity[i], incidental ? .6 : 0,
                 MotionFor(visible, context, hint, Math.Max(overlay, goals?[i].PlacementStability ?? 0)), surfaces?[i])

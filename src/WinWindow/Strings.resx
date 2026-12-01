@@ -108,9 +108,8 @@
   <data name="Language" xml:space="preserve"><value>界面语言</value></data>
   <data name="LayoutAlgorithm" xml:space="preserve"><value>整理算法</value></data>
   <data name="LayoutStrength" xml:space="preserve"><value>整理幅度</value></data>
-  <data name="Light" xml:space="preserve"><value>轻度</value></data>
-  <data name="LightAssist" xml:space="preserve"><value>轻度辅助</value></data>
-  <data name="LightHint" xml:space="preserve"><value>拖动、缩放结束或打开新的任务窗口时，只调整这扇窗口的位置和大小</value></data>
+  <data name="Standard" xml:space="preserve"><value>标准</value></data>
+  <data name="StandardHint" xml:space="preserve"><value>拖动、缩放松手或打开独立任务窗时，整理焦点窗和已充分露出的窗</value></data>
   <data name="Managed" xml:space="preserve"><value>管理中</value></data>
   <data name="ManagedAndPinned" xml:space="preserve"><value>已管理 {0} · {1} 置顶</value></data>
   <data name="ManagedCount" xml:space="preserve"><value>已管理 {0}</value></data>
@@ -273,8 +272,8 @@
   <data name="LayoutModelVersion" xml:space="preserve"><value>桌面整理模型</value></data>
   <data name="LearningModelVersion" xml:space="preserve"><value>学习模型</value></data>
   <data name="LayoutStrengthHint" xml:space="preserve"><value>影响已授权范围内的整理幅度</value></data>
-  <data name="LegacyLightHint" xml:space="preserve"><value>沿用原来的松手辅助。再次选择轻度可启用新任务开窗辅助</value></data>
-  <data name="LegacyFullHint" xml:space="preserve"><value>沿用原来的松手后同组整理。再次选择轻度可改为单窗辅助</value></data>
+  <data name="LegacyLightHint" xml:space="preserve"><value>沿用原来的松手辅助。再次选择标准可启用独立任务开窗辅助和可见窗口整理</value></data>
+  <data name="LegacyFullHint" xml:space="preserve"><value>沿用原来的松手后同组整理。再次选择标准可启用独立任务开窗辅助和可见窗口整理</value></data>
   <data name="LaunchProgram" xml:space="preserve"><value>启动程序</value></data>
   <data name="LaunchTarget" xml:space="preserve"><value>启动 {0}</value></data>
   <data name="CollapseToIcon" xml:space="preserve"><value>收起为置顶图标</value></data>

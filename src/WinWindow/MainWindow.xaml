@@ -164,7 +164,7 @@
         <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="2" Margin="8,0,0,0">
          <StackPanel x:Name="FooterModes" Orientation="Horizontal" AutomationProperties.Name="{DynamicResource Text.ArrangeMode}">
           <RadioButton Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Manual}" Tag="Off" IsChecked="True" ToolTip="{DynamicResource Text.ManualHint}" AutomationProperties.Name="{DynamicResource Text.ManualArrange}" Checked="FooterMode_Checked"/>
-          <RadioButton x:Name="FooterLight" Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Light}" Tag="Light" ToolTip="{DynamicResource Text.LightHint}" AutomationProperties.Name="{DynamicResource Text.LightAssist}" Checked="FooterMode_Checked" Click="FooterLight_Click"/>
+          <RadioButton x:Name="FooterLight" Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Standard}" Tag="Standard" ToolTip="{DynamicResource Text.StandardHint}" AutomationProperties.Name="{DynamicResource Text.Standard}" Checked="FooterMode_Checked" Click="FooterLight_Click"/>
           <RadioButton Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Full}" Tag="AutoFullAssist" ToolTip="{DynamicResource Text.FullHint}" AutomationProperties.Name="{DynamicResource Text.FullAssist}" Checked="FooterMode_Checked"/>
          </StackPanel>
         </Border>

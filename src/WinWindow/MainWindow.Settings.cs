@@ -139,7 +139,7 @@ public partial class MainWindow
             {
                 AutomaticLayoutMode.LightAssist => "Text.LegacyLightHint",
                 AutomaticLayoutMode.FullAssist => "Text.LegacyFullHint",
-                _ => "Text.LightHint",
+                _ => "Text.StandardHint",
             });
         }
         finally { _displayingMode = false; }
@@ -149,7 +149,7 @@ public partial class MainWindow
     {
         if (_ready && !_quitting && _layoutPreferences is
             { Mode: AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.FullAssist } legacy)
-            await SaveLayoutPreferencesAsync(legacy with { Mode = AutomaticLayoutMode.Light });
+            await SaveLayoutPreferencesAsync(legacy with { Mode = AutomaticLayoutMode.Standard });
     }
 
     private async void FooterMode_Checked(object sender, RoutedEventArgs e)

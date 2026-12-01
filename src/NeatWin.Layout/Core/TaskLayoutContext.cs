@@ -89,6 +89,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal nint[]? VerifiedTaskMembers { get; init; }
     internal nint FirstPlacementWindow { get; init; }
     internal nint LocalPlacementWindow { get; init; }
+    internal bool StandardWorkspace { get; init; }
     // 这次松手直接推翻了系统刚做的动作。辅助最多再动用户接手的窗，免得一次试摆牵动整组。
     internal nint GeometryOnlyWindow => LocalPlacementWindow != 0 ? LocalPlacementWindow :
         !ExplicitArrange && AllowGestureAssist && RecentGesture is { } g && GestureAnchor == g.WindowHandle &&

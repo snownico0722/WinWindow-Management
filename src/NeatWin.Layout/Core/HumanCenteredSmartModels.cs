@@ -96,7 +96,7 @@ public sealed record SmartPersonalizationState(
         new double[AutoFeatureCount],
         new double[AutoArchetypeCount],
         new double[FollowTargetCount],
-        PreferredGapPixels: 8.0,
+        PreferredGapPixels: 0.0,
         PreferredMainRatio: 0.62,
         AutoCorrectionSamples: 0,
         FollowGestureSamples: 0);
@@ -111,7 +111,7 @@ public sealed record SmartPersonalizationState(
             AutoFeatureWeights = autoWeights,
             AutoArchetypeBias = archetypeBias,
             FollowTargetBias = followBias,
-            PreferredGapPixels = Math.Clamp(double.IsFinite(PreferredGapPixels) ? PreferredGapPixels : 8.0, 0, 48),
+            PreferredGapPixels = Math.Clamp(double.IsFinite(PreferredGapPixels) ? PreferredGapPixels : 0.0, 0, 48),
             PreferredMainRatio = Math.Clamp(double.IsFinite(PreferredMainRatio) ? PreferredMainRatio : 0.62, 0.50, 0.78),
             AutoCorrectionSamples = Math.Max(0, AutoCorrectionSamples),
             FollowGestureSamples = Math.Max(0, FollowGestureSamples),

@@ -90,8 +90,8 @@ internal static class GeneralLayoutChecks
                 var gesture = new ManualWindowGesture(resized.Handle, start, frame, area,
                     leftEdge ? ManualGestureKind.MoveAndResize : ManualGestureKind.Resize, [], 450, 65 * dpi / 96);
                 var target = Solve([resized], automatic with { RecentGesture = gesture, GestureAnchor = resized.Handle })[0].VisualRect;
-                check(target == frame with { X = frame.X + (leftEdge ? -inset : inset) },
-                    $"{screen}: changing the {(leftEdge ? "left" : "right")} edge preserves the user's width and closes the remaining small gap");
+                check(target == frame with { X = leftEdge ? area.Left : frame.X, Width = frame.Width + inset },
+                    $"{screen}: changing the {(leftEdge ? "left" : "right")} edge closes the gap and preserves the opposite edge");
             }
 
             WindowSnapshot Window(int id, RectI rect) =>
