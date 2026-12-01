@@ -1,41 +1,39 @@
 namespace NeatWin.Core;
 
-// Only geometry crosses the worker boundary. Attention, exclusions, visibility, gesture speed,
-// and the identity of the current task partner are resolved by the normal mouse-up planner.
+// 拖动期间按预计落点计算遮挡与连续可见区域，供松手时的任务识别和布局求解共用。
 internal sealed class GesturePreview
 {
-    private readonly Dictionary<nint, IReadOnlyList<FollowHandAssistant.Candidate>> _choices = [];
     private readonly Dictionary<nint, WindowSnapshot> _windows;
     private readonly ManualWindowGesture _frame;
-    private readonly SmartTidyStrength _strength;
-    private readonly int _gap, _drift;
+    private readonly int _drift;
     private readonly WindowSnapshot _moved;
-    private readonly (bool Left, bool Right, bool Center) _directions;
+    private readonly IReadOnlyList<VisibleWindow> _visible;
+    private readonly bool _full, _rescue;
     internal bool Used { get; private set; }
     internal long SampledAt { get; }
 
     internal GesturePreview(ManualWindowGesture frame, Dictionary<nint, WindowSnapshot> windows,
-        WindowSnapshot moved, SmartTidyStrength strength, int gap, long sampledAt)
+        WindowSnapshot moved, bool full, bool rescue, long sampledAt)
     {
-        _frame = frame; _moved = moved; _strength = strength; _gap = gap; SampledAt = sampledAt; _windows = windows;
-        var scale = moved.Dpi == 0 ? 1 : Math.Max(.5, moved.Dpi / 96d);
-        int radius = FollowHandAssistant.SnapRadius(strength, scale);
-        _drift = (int)Math.Ceiling(16 * scale);
-        _directions = GesturePlacement.Directions(frame, scale);
-        _choices[0] = FollowHandAssistant.Geometry(frame, moved, null, radius, gap, scale);
-        foreach (var other in _windows.Values)
-        {
-            if (other.Handle == moved.Handle || !other.IsManageable) continue;
-            // An edge must be near another edge for every peer snap (including gap and resize).
-            // Expand by allowable release drift so a newly reached target is never filtered out.
-            var a = frame.EndRect;
-            var b = other.VisualRect;
-            int range = radius * 2 + gap + _drift;
-            static bool Near(int v, int x, int y, int bound) => Math.Abs(v - x) <= bound || Math.Abs(v - y) <= bound;
-            if (Near(a.Left, b.Left, b.Right, range) || Near(a.Right, b.Left, b.Right, range) ||
-                Near(a.Top, b.Top, b.Bottom, range) || Near(a.Bottom, b.Top, b.Bottom, range))
-                _choices[other.Handle] = FollowHandAssistant.Geometry(frame, moved, b, radius, gap, scale);
-        }
+        _frame = frame; _moved = moved; SampledAt = sampledAt; _windows = windows;
+        _full = full; _rescue = rescue;
+        _drift = (int)Math.Ceiling(16 * (moved.Dpi == 0 ? 1 : moved.Dpi / 96d));
+        var predicted = windows.Values.OrderBy(w => w.ZOrder).Select(w => w.Handle == moved.Handle
+            ? w with { VisualRect = frame.EndRect } : w).ToArray();
+        var analyzer = new VisibilityAnalyzer();
+        _visible = full ? analyzer.SelectForManualArrange(predicted, rescue) :
+            analyzer.SelectVisibleWorkingSet(predicted, includeStackAccess: true);
+    }
+
+    internal IReadOnlyList<VisibleWindow>? WorkingSet(ManualWindowGesture release, IReadOnlyList<WindowSnapshot> desktop,
+        bool full, bool rescue)
+    {
+        // 几何即使只差一像素也可能盖住最后一段标题。现场变动、过滤后的成员和采样范围都要重新核对。
+        if (!Exact(release) || full != _full || full && rescue != _rescue || desktop.Count != _windows.Count ||
+            !Matches(release, desktop, _moved.Handle, SampledAt)) return null;
+        var live = desktop.First(w => w.Handle == _moved.Handle);
+        Used = true;
+        return _visible.Select(v => v.Window.Handle == live.Handle ? v with { Window = live } : v).ToArray();
     }
 
     internal bool Matches(ManualWindowGesture release, IReadOnlyList<WindowSnapshot> live, nint foreground, long now, long? lastSample = null)
@@ -66,48 +64,27 @@ internal sealed class GesturePreview
 
     internal bool Exact(ManualWindowGesture gesture) => _frame.EndRect == gesture.EndRect;
 
-    internal (bool Left, bool Right, bool Center) Directions()
-    {
-        Used = true;
-        return _directions;
-    }
-
-    internal IReadOnlyList<FollowHandAssistant.Candidate>? For(ManualWindowGesture gesture, nint source,
-        SmartTidyStrength strength, int gap)
-    {
-        if (_strength != strength || _gap != gap) return null;
-        Used = true;
-        if (!_choices.TryGetValue(source, out var choices)) return [];
-        // A small final movement needs fresh coordinates. Only the screen and potential
-        // neighbors are rebuilt. Scoring still sees every real visible occluder.
-        return Exact(gesture) ? choices : null;
-    }
-
     internal static bool Within(RectI a, RectI b, int amount) =>
         Math.Abs(a.Left - b.Left) <= amount && Math.Abs(a.Right - b.Right) <= amount &&
         Math.Abs(a.Top - b.Top) <= amount && Math.Abs(a.Bottom - b.Bottom) <= amount;
 }
 
-// A gesture has one immutable monitor membership and one preferred gap. Build both once on
-// the worker, including on the first drag after startup when no earlier plan exists.
-internal sealed class GesturePreviewDesktop(IReadOnlyList<WindowSnapshot> windows, IntentReferenceDocument? reference)
+internal sealed class GesturePreviewDesktop(IReadOnlyList<WindowSnapshot> windows, bool full = false, bool rescue = false)
 {
     private WindowSnapshot? _moved;
     private Dictionary<nint, WindowSnapshot>? _monitor;
-    private int _gap;
 
-    internal GesturePreview? Prepare(ManualWindowGesture frame, SmartTidyStrength strength, long sampledAt)
+    internal GesturePreview? Prepare(ManualWindowGesture frame, long sampledAt)
     {
         if (_moved == null)
         {
             _moved = windows.FirstOrDefault(w => w.Handle == frame.WindowHandle && w.IsForeground && w.IsManageable && !w.IsTopmost);
             if (_moved == null) return null;
             _monitor = windows.Where(w => w.MonitorHandle == _moved.MonitorHandle).ToDictionary(w => w.Handle);
-            _gap = Math.Clamp(IntentEvidence.Resolve(reference, _moved.WorkArea, _moved.Dpi, DateTimeOffset.UtcNow).GapPixels, 0, 48);
         }
         if (_moved.Handle != frame.WindowHandle || _moved.ProcessId == 0 || _moved.ProcessId != frame.ProcessId ||
             _moved.WorkArea != frame.WorkArea) return null;
-        return new(frame, _monitor!, _moved, strength, _gap, sampledAt);
+        return new(frame, _monitor!, _moved, full, rescue, sampledAt);
     }
 }
 
@@ -115,7 +92,7 @@ internal sealed class GesturePreviewDesktop(IReadOnlyList<WindowSnapshot> window
 // No completion callback into the UI, and no native window placement API on this path.
 internal sealed class GesturePreviewCache
 {
-    private sealed record Session(Lazy<GesturePreviewDesktop> Desktop, SmartTidyStrength Strength);
+    private sealed record Session(Lazy<GesturePreviewDesktop> Desktop);
     private sealed record Request(Session Session, ManualWindowGesture Frame, long Tick);
     private readonly object _gate = new();
     private Session? _session;
@@ -124,12 +101,12 @@ internal sealed class GesturePreviewCache
     private Task? _worker;
     private long _lastSample;
 
-    internal void Begin(SmartTidyStrength strength, Func<GesturePreviewDesktop> capture)
+    internal void Begin(Func<GesturePreviewDesktop> capture)
     {
         lock (_gate)
         {
             _ready = null; _pending = null;
-            _session = new(new(capture), strength);
+            _session = new(new(capture));
         }
     }
 
@@ -168,7 +145,7 @@ internal sealed class GesturePreviewCache
             try
             {
                 var desktop = work.Session.Desktop.Value;
-                candidate = desktop.Prepare(work.Frame, work.Session.Strength, work.Tick);
+                candidate = desktop.Prepare(work.Frame, work.Tick);
             }
             catch (Exception ex)
             {

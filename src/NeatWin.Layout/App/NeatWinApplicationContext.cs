@@ -139,8 +139,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _journal.MarkGesture(handle);
             _workspaceMonitor.GestureStarted(handle);
             if (_automaticMode != AutomaticLayoutMode.Off)
-                _gesturePreview.Begin(_tidyOptions.SmartStrength,
-                    () => new(new WindowManager().Capture(), _referenceStore.Read()));
+            {
+                bool full = AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode);
+                bool rescue = _tidyOptions.RescueOffscreenWindows;
+                _gesturePreview.Begin(() => new(new WindowManager().Capture(), full, rescue));
+            }
         };
         _autoTidyManager.GesturePointerReleased += _workspaceMonitor.PointerReleased;
         _autoTidyManager.GestureProgress += gesture => _gesturePreview.Offer(gesture, Environment.TickCount64);
@@ -390,60 +393,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private void OnFollowHandRequested(ManualWindowGesture gesture)
     {
-        if (_stopping.IsCancellationRequested || !AutomaticLayoutPolicy.UsesFollowHand(_automaticMode) || _tidyRunning) return;
-        _tidyRunning = true;
-        _solverFeedback.Clear();
-        try
-        {
-            var snapshot = _windowManager.Capture();
-            var visible = _visibilityAnalyzer.SelectVisibleWorkingSet(snapshot);
-            var moved = visible.FirstOrDefault(item => item.Window.Handle == gesture.WindowHandle);
-            if (moved == null || !moved.Window.IsForeground || moved.Window.ProcessId != gesture.ProcessId ||
-                moved.Window.WorkArea != gesture.WorkArea || !SameRect(moved.Window.VisualRect, gesture.EndRect)) return;
-            var interaction = _autoTidyManager.CaptureInteractionContext(visible);
-            if (interaction.ForegroundWindow != gesture.WindowHandle || !NativeWindowActivity.AllowsAutomaticPlacement(interaction.ForegroundWindow)) return;
-            var preview = _gesturePreview.Take(gesture, snapshot, interaction.ForegroundWindow, Environment.TickCount64);
-            var hint = IntentEvidence.Resolve(_referenceStore.Read(), moved.Window.WorkArea, moved.Window.Dpi, DateTimeOffset.UtcNow);
-            var personal = SmartPersonalizationState.Default with { PreferredGapPixels = hint.GapPixels };
-            var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention);
-            var reading = ForegroundReading.Read(moved.Window);
-            var snapContext = new TaskLayoutContext(Profile: _taskPreferences.Profile, Focus: focus,
-                Attention: attention, GestureAnchor: moved.Window.Handle, SizeFloors: _recorder.BindSizeFloors(snapshot))
-            {
-                WindowHints = _recorder.LiveHints(snapshot).Select(h => h.Handle == moved.Window.Handle && reading.Caret
-                    ? h with { TextFocus = true } : h).ToArray(),
-            };
-            if (reading.Caret && snapContext.WindowHints.All(h => h.Handle != moved.Window.Handle))
-                snapContext = snapContext with { WindowHints = [.. snapContext.WindowHints, new(moved.Window.Handle, TextFocus: true)] };
-            if (_useImportedPlacement && _referenceStore.Rules.Read() is { Scenes.Length: > 0 } rules)
-            {
-                // 松手已有明确对象。实例用途只用来选择适用的个人场景，轻度辅助仍只调整手下这扇窗。
-                var use = rules.Scenes.Any(r => r.ForegroundUse != null || r.ReferenceUse != null)
-                    ? _recorder.ObservePlacementUse(snapshot, Environment.TickCount64, focus) : null;
-                snapContext = snapContext with { Rules = rules, InstanceUses = _recorder.LiveInstanceUses(snapshot, use), AppKeys = snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
-                    .ToDictionary(w => w.Handle, _recorder.TryReadAppKey) };
-                snapContext = snapContext with { Scene = ActiveLayoutScene.Resolve(snapshot, snapContext, includeDefaults: false) };
-            }
-            var decision = FollowHandAssistant.Decide(gesture,
-                visible.Where(v => v.Window.MonitorHandle == moved.Window.MonitorHandle).ToArray(), _tidyOptions, interaction, personal, preview, snapContext);
-            if (!decision.ShouldApply || decision.TargetRect == moved.Window.VisualRect ||
-                (!moved.Window.IsResizable && (decision.TargetRect.Width != moved.Window.VisualRect.Width ||
-                    decision.TargetRect.Height != moved.Window.VisualRect.Height))) return;
-            var target = _focus.LimitLiveReturn(moved.Window, decision.TargetRect, Environment.TickCount64);
-            if (target == moved.Window.VisualRect || target != decision.TargetRect && target.Intersect(gesture.WorkArea) != target) return;
-            var assisted = new IntentLayoutPlan([new(moved.Window, target)], [], []) { Scene = snapContext.Scene };
-            if (assisted.Scene?.Allows(snapshot, assisted) == false) return;
-            _autoTidyManager.SuppressFor(500);
-            _workspaceMonitor.ApplicationRequested(snapshot, assisted);
-            if (_stopping.IsCancellationRequested) return;
-            var application = _windowManager.ApplyLayout(assisted, interaction.ForegroundWindow,
-                snapContext with { GestureTarget = target }, gestureWindow: gesture.WindowHandle, allowsMove: AllowsCurrentReturn);
-            _focus.Submitted(application.Plan, snapshot, Environment.TickCount64);
-            _placementShadow.Submitted(null, application.Plan, Environment.TickCount64);
-            _journal.Record(snapshot, application, "follow-hand", releaseInput: gesture, reusedPreview: preview?.Used == true);
-        }
-        catch { /* Assistance must not interrupt the completed manual action. */ }
-        finally { _tidyRunning = false; }
+        if (AutomaticLayoutPolicy.UsesFollowHand(_automaticMode) && _autoTidyManager.LastGesture == gesture)
+            RunTidy(false, LayoutRoute.LightAssist, "automatic-gesture");
     }
 
     private bool AllowsCurrentReturn(TidyMove move) =>
@@ -471,7 +422,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             bool localOnly = route == LayoutRoute.LocalOpening;
             bool standardWorkspace = !showActivity && _automaticMode == AutomaticLayoutMode.Standard;
             if (localOnly && (localOpening == null || !AutomaticLayoutPolicy.WatchesOpenings(_automaticMode))) return;
-            var effectiveOptions = route is LayoutRoute.Smart or LayoutRoute.LocalOpening
+            var effectiveOptions = route is LayoutRoute.Smart or LayoutRoute.LocalOpening or LayoutRoute.LightAssist
                 ? _tidyOptions with { AlgorithmMode = TidyAlgorithmMode.Smart } : _tidyOptions;
             var smart = !tiling && effectiveOptions.AlgorithmMode == TidyAlgorithmMode.Smart;
             var explicitSmart = smart && route == LayoutRoute.ManualAlgorithm;
@@ -516,7 +467,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             if (trigger == "automatic-gesture" &&
                 (_autoTidyManager.IsGestureInProgress || _autoTidyManager.LastGesture is not { } ended ||
                  foreground != ended.WindowHandle || !snapshot.Any(w => w.IsForeground && w.Handle == ended.WindowHandle &&
-                     w.ProcessId == ended.ProcessId && w.IsManageable)))
+                     w.ProcessId == ended.ProcessId && w.IsManageable && w.VisualRect == ended.EndRect && w.WorkArea == ended.WorkArea)))
             {
                 _workspaceMonitor.RequestCurrent(cause);
                 return;
@@ -535,9 +486,12 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 _workspaceMonitor.RequestCurrent(cause);
                 return;
             }
-            var visibleWorkingSet = fullDesktop
+            var preview = trigger == "automatic-gesture" && _autoTidyManager.LastGesture is { } release
+                ? _gesturePreview.Take(release, snapshot, foreground, capturedAt) : null;
+            var visibleWorkingSet = (preview != null && _autoTidyManager.LastGesture is { } frame
+                ? preview.WorkingSet(frame, snapshot, fullDesktop, effectiveOptions.RescueOffscreenWindows) : null) ?? (fullDesktop
                 ? _visibilityAnalyzer.SelectForManualArrange(snapshot, effectiveOptions.RescueOffscreenWindows)
-                : _visibilityAnalyzer.SelectVisibleWorkingSet(snapshot, includeStackAccess: smart);
+                : _visibilityAnalyzer.SelectVisibleWorkingSet(snapshot, includeStackAccess: smart));
             VideoBlackBarHint? videoHint = null;
             (nint Window, BrowserBarObservation Detail)? browserBars = null;
             // 点击后开窗和拖动松手都对延迟敏感。这两条路径只复用已有视频测量，让窗口落位先于下一轮采样。
@@ -576,7 +530,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 var observedFocus = focus;
                 var front = snapshot.FirstOrDefault(w => w.IsForeground);
                 var reading = ForegroundReading.Read(front);
-                if (workspaceObservation && reading.LastInput.HasValue) workspaceReading = reading;
+                if ((workspaceObservation || trigger == "automatic-gesture") && reading.LastInput.HasValue) workspaceReading = reading;
                 var frontRole = front == null ? WindowUseRole.Unknown : _recorder.SemanticRole(front, reading);
                 if (workspaceObservation && !reading.Caret && _recorder.AwaitingOfficeSurface(reading.Root))
                 {
@@ -619,13 +573,28 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     focus = new(incoming.Handle, resident.Handle, focus.Switches,
                         opening.ResidentLeft ? "opening-resident-left" : "opening-resident-right");
                 }
-                var observedPair = trigger == "automatic-gesture" && focus.Main != foreground ? null : focus;
+                if (trigger == "automatic-gesture" && focus.Main != foreground)
+                    focus = new(foreground, 0, 0, "manual-gesture");
                 var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
-                var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
                 var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
-                var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, observedPair, instanceUses) : [];
+                var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
+                var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
+                if (trigger == "automatic-gesture" && focus.Companion == 0)
+                {
+                    // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
+                    var pairEvidence = new TaskLayoutContext(Focus: focus, Attention: attention, WindowHints: liveHints,
+                        Placement: learned, RulePairs: pairs, UseWorkingPairs: true, GestureAnchor: foreground);
+                    var eligible = standardWorkspace ? VisibilityAnalyzer.SelectStandardWorkspace(visibleWorkingSet) : visibleWorkingSet;
+                    var resolved = IntentLayoutPlanner.ResolveWorkingPair(eligible.ToArray(), pairEvidence).Focus!;
+                    if (resolved.Companion != 0)
+                    {
+                        focus = resolved;
+                        learned = _recorder.Preferences(snapshot, focus, usage);
+                        if (_useImportedPlacement) pairs = _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses);
+                    }
+                }
+                var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, focus, instanceUses) : [];
                 var placements = CompiledLayoutRules.ApplySlots(learned, slots);
-                var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, observedPair, instanceUses) : [];
                 // An interrupted opening may still expose the resident by adjusting it on
                 // its own side. Only an idle input queue authorizes moving the incoming frame.
                 bool firstPlacement = localOnly;
@@ -683,12 +652,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     RulePairs = pairs,
                     SizeFloors = floors,
                 };
-                if (trigger == "automatic-gesture" && taskContext.GestureAnchor != 0 && taskContext.GestureAnchor != focus.Main)
-                    taskContext = taskContext with { Focus = new(taskContext.GestureAnchor, 0, 0, "manual-gesture") };
+                if (trigger == "automatic-gesture" && taskContext.GestureAnchor == 0) return;
+                if (route == LayoutRoute.LightAssist)
+                    taskContext = taskContext with { LocalPlacementWindow = foreground };
                 var reference = _referenceStore.Read();
-                var preview = trigger == "automatic-gesture" && taskContext.GestureAnchor != 0 && taskContext.RecentGesture is { } release
-                    ? _gesturePreview.Take(release, snapshot, foreground, capturedAt) : null;
-                taskContext = GesturePlacement.Resolve(taskContext with { Placement = placements }, visibleWorkingSet, effectiveOptions, reference, preview);
+                taskContext = GesturePlacement.Resolve(taskContext with { Placement = placements }, visibleWorkingSet);
                 taskContext = _taskSession.PreserveVerifiedTask(snapshot, taskContext);
                 reusedPreview = preview?.Used == true;
                 // Save the learned inputs separately so an offline rule edit can replace an old slot.

@@ -95,11 +95,13 @@ internal static class AttentionLayout
                 role = AttentionRole.Background;
             var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             double floating = Math.Max(Floating(hint), role == AttentionRole.Main ? transition : 0);
-            bool movable = !waiting && context.GestureAnchor != w.Handle && hint?.Anchor != true && !context.HoldsTextView(w) &&
+            bool release = context.AllowGestureAssist && context.GestureAnchor == w.Handle && context.ReleaseIntent != null;
+            bool movable = !waiting && (context.GestureAnchor != w.Handle || release) && hint?.Anchor != true && (!context.HoldsTextView(w) || release) &&
                 !context.HoldsWorkAreaFrame(w);
-            bool resize = movable && w.IsResizable && profile.AllowUsefulResize && context.VideoHint?.WindowHandle != w.Handle &&
-                !(context.RecentGesture is { } g && !context.ExplicitArrange && g.WindowHandle == w.Handle &&
-                  (g.StartRect.Width != g.EndRect.Width || g.StartRect.Height != g.EndRect.Height));
+            bool recentResize = !release && !context.ExplicitArrange && context.RecentGesture is { } g &&
+                g.WindowHandle == w.Handle && (g.StartRect.Width != g.EndRect.Width || g.StartRect.Height != g.EndRect.Height);
+            bool resize = movable && w.IsResizable && profile.AllowUsefulResize &&
+                context.VideoHint?.WindowHandle != w.Handle && !recentResize;
             double scale = w.Dpi > 0 ? w.Dpi / 96d : 1;
             var preference = context.Placement?.FirstOrDefault(p => p.Window == w.Handle && p.Confidence >= .40);
             double width = hint?.UsefulWidthDip is > 0 and <= 4000 ? hint.UsefulWidthDip.Value * scale :
@@ -125,8 +127,8 @@ internal static class AttentionLayout
                 accessWidth = Math.Min(accessWidth, IntentLayoutPlanner.ScreenExposure(a, covers, w.WorkArea, w.Dpi).AccessWidth);
             }
             return new AttentionTarget(role,
-                content ? Snap(width, a.Width, floor.Width, w.WorkArea.Width) : a.Width,
-                content ? Snap(height, a.Height, floor.Height, w.WorkArea.Height) : a.Height,
+                content && !(release && (context.ReleaseIntent!.EditedWidth || context.HoldsTextView(w))) ? Snap(width, a.Width, floor.Width, w.WorkArea.Width) : a.Width,
+                content && !(release && context.ReleaseIntent!.EditedHeight) ? Snap(height, a.Height, floor.Height, w.WorkArea.Height) : a.Height,
                 accessWidth, movable, resize, content && learnedHeight,
                 content && preference is { PreferWidth: true, Width: > 0 and <= 1 } && hint?.UsefulWidthDip is not (> 0 and <= 4000),
                 RestingCenter: preference is { PreferCenter: true } ? w.WorkArea.Left + preference.Center * w.WorkArea.Width : null,

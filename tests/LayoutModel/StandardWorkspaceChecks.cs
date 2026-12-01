@@ -25,15 +25,12 @@ internal static class StandardWorkspaceChecks
         var scope = VisibilityAnalyzer.SelectStandardWorkspace(visible);
         check(scope.Select(v => v.Window.Handle).SequenceEqual(new nint[] { 1, 2 }),
             "standard can arrange the focused window and a substantial neighbor, with the buried and sliver windows excluded");
-        var direct = FollowHandAssistant.Decide(gesture, scope, options, SmartInteractionContext.Empty, SmartPersonalizationState.Default);
-        check(direct.ShouldApply && direct.TargetRect == end with { Width = neighbor.VisualRect.Left },
-            "balanced single-window correction reaches the zero-gap neighbor edge and leaves the other three edges fixed");
+        var light = LayoutDispatch.Create(LayoutRoute.LightAssist, scope, options, null, desktop, ctx);
         var standard = LayoutDispatch.Create(LayoutRoute.Smart, visible, options, null, desktop, ctx with { StandardWorkspace = true });
         var full = LayoutDispatch.Create(LayoutRoute.Smart, visible, options, null, desktop, ctx);
-        var left = standard.Moves.SingleOrDefault(m => m.Window.Handle == focus.Handle);
-        check(left?.TargetVisualRect == direct.TargetRect && full.Moves.Any(m => m.Window.Handle == focus.Handle &&
-            m.TargetVisualRect == direct.TargetRect) && standard.Moves.All(m => m.Window.Handle is 1 or 2),
-            "standard and full share the balanced release correction without widening standard's movable workspace");
+        check(new[] { light, standard, full }.All(plan => !plan.Moves.Any(m => m.Window.Handle == focus.Handle)) &&
+            standard.Moves.All(m => m.Window.Handle is 1 or 2),
+            "all automatic modes preserve an independently resized edge next to an unrelated neighbor");
 
         var scheduler = new AutomaticLayoutScheduler();
         scheduler.Reset(AutomaticLayoutMode.Standard, [focus with { VisualRect = start }, neighbor], 0);

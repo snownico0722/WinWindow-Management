@@ -69,16 +69,14 @@ internal static class GeneralLayoutChecks
                 preferred.Width < ordinary.Width && preferred.Left + preferred.Width / 2d > area.Left + area.Width * .58,
                 $"{screen}: a well established personal side and size override the default center and reading size");
 
-            // The same endpoint near a side can result from a deliberate long drag or a fine
-            // correction away from the edge. Only the first path supplies docking evidence.
             var release = starter with { VisualRect = Shape(area, .012, .18, .38, .60) };
             TaskLayoutContext Drag(int startingX) => automatic with { GestureAnchor = release.Handle,
                 RecentGesture = new(release.Handle, release.VisualRect with { X = startingX }, release.VisualRect, area,
                     ManualGestureKind.Move, [], 500, 95) };
             var docked = Solve([release], Drag(area.Left + width / 3))[0].VisualRect;
             var corrected = Solve([release], Drag(release.VisualRect.Left - 3))[0].VisualRect;
-            check(docked.Left == area.Left && corrected == release.VisualRect,
-                $"{screen}: an approaching drag and a fine correction at the same endpoint remain distinct");
+            check(docked == release.VisualRect && corrected == release.VisualRect,
+                $"{screen}: a screen edge alone does not move either a long drag or a fine correction");
 
             foreach (bool leftEdge in new[] { false, true })
             {
@@ -90,8 +88,8 @@ internal static class GeneralLayoutChecks
                 var gesture = new ManualWindowGesture(resized.Handle, start, frame, area,
                     leftEdge ? ManualGestureKind.MoveAndResize : ManualGestureKind.Resize, [], 450, 65 * dpi / 96);
                 var target = Solve([resized], automatic with { RecentGesture = gesture, GestureAnchor = resized.Handle })[0].VisualRect;
-                check(target == frame with { X = leftEdge ? area.Left : frame.X, Width = frame.Width + inset },
-                    $"{screen}: changing the {(leftEdge ? "left" : "right")} edge closes the gap and preserves the opposite edge");
+                check(target == frame,
+                    $"{screen}: changing the {(leftEdge ? "left" : "right")} edge preserves the released size and position");
             }
 
             WindowSnapshot Window(int id, RectI rect) =>
@@ -163,8 +161,9 @@ internal static class GeneralLayoutChecks
                 "explicit tiling can split a windowed frame, and half-screen or displaced frames remain adjustable");
 
             var release = new ManualWindowGesture(1, frame with { Width = frame.Width / 2 }, frame, area, ManualGestureKind.Resize, [], 450, 0);
-            var follow = FollowHandAssistant.Decide(release, visible, new(), SmartInteractionContext.Empty, SmartPersonalizationState.Default);
-            check(!follow.ShouldApply && follow.TargetRect == frame, "light assistance keeps the nearly full frame chosen at release");
+            var light = LayoutDispatch.Create(LayoutRoute.LightAssist, visible, new(), null, desktop,
+                task with { RecentGesture = release, GestureAnchor = 1 });
+            check(light.Moves.Count == 0, "light assistance keeps the nearly full frame chosen at release");
             var background = desktop[0] with { IsForeground = false, ZOrder = 1 };
             var front = desktop[1] with { IsForeground = true, ZOrder = 0 };
             var switched = Plan([front, background], task with { Focus = new(2, 1, 3), WorkspaceCause = WorkspaceChangeCause.Membership });

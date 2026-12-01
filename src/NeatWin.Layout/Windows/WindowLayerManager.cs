@@ -27,14 +27,20 @@ public sealed partial class WindowManager
         var current = Capture();
         var needed = plan.Moves.Select(m => m.Window).Concat(plan.Layers.SelectMany(l => l.FrontToBack))
             .GroupBy(w => w.Handle).Select(g => g.First()).ToArray();
+        bool NewInputAfterRelease(IReadOnlyList<WindowSnapshot> desktop)
+        {
+            if (gestureWindow == 0 || workspaceReading is not { } start) return false;
+            var live = ForegroundReading.Read(desktop.FirstOrDefault(w => w.IsForeground));
+            return live.Root != start.Root || live.Focus != start.Focus || live.LastInput != start.LastInput || live.Caret && !start.Caret;
+        }
         // 求解和松手预览可以早于最近一次回拖。提交整组前再核对，避免只执行旧方案的一半。
-        if (InteractionChanged(automaticForeground) || allowsMove != null && plan.Moves.Any(m => !allowsMove(m)))
+        if (InteractionChanged(automaticForeground) || NewInputAfterRelease(current) || allowsMove != null && plan.Moves.Any(m => !allowsMove(m)))
             return new(plan with { Moves = [], Layers = [] }, ["检测到新的手动调整，未覆盖窗口位置。"]) { Interrupted = true };
-        // 接缝联动只提交搭档。若主窗松手后又移动，搭档的目标也随即失去依据。
-        if (plan.IsDividerGesture && plan.Moves.Count > 0 && context?.RecentGesture is { } release &&
+        // 即使方案只动搭档，主窗的松手位置仍是这轮任务预测的依据。
+        if (gestureWindow != 0 && (plan.Moves.Count > 0 || plan.Layers.Count > 0) && context?.RecentGesture is { } release &&
             !current.Any(w => w.Handle == release.WindowHandle && w.ProcessId == release.ProcessId && w.VisualRect == release.EndRect &&
                 w.IsForeground && w.WorkArea == release.WorkArea))
-            return new(plan with { Moves = [], Layers = [] }, ["接缝起点已变化。"]) { Interrupted = true };
+            return new(plan with { Moves = [], Layers = [] }, ["松手窗口已变化。"]) { Interrupted = true };
         if (needed.Any(w => !current.Any(c => c.Handle == w.Handle &&
             c.IsManageable && WindowStateRules.Matches(w, c, w.VisualRect))))
             return new(plan with { Moves = [], Layers = [] }, ["桌面在规划后发生变化，本次未执行。"]);
@@ -92,7 +98,7 @@ public sealed partial class WindowManager
             notes.Add("层级未完全实现，已保留后台参照窗的可见区域。");
         }
         bool deferMoves = CanDeferMoves(accepted.Moves);
-        bool interrupted = InteractionChanged(automaticForeground) ||
+        bool interrupted = InteractionChanged(automaticForeground) || NewInputAfterRelease(afterLayers) ||
             allowsMove != null && accepted.Moves.Any(m => !allowsMove(m));
         if (interrupted)
         {

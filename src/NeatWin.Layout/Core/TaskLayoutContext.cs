@@ -76,6 +76,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal ActiveLayoutScene? Scene { get; init; }
     internal ShadowAxis[]? ShadowAxes { get; init; }
     internal DateTimeOffset? ShadowTime { get; init; }
+    internal GesturePlacement? ReleaseIntent { get; init; }
+    internal bool AllowsReleaseFrame(WindowSnapshot w, RectI rect) => AllowGestureAssist && GestureAnchor == w.Handle &&
+        (ReleaseIntent?.Allows(w, rect, this) == true || GestureTarget == rect);
     internal LayoutDiagnostics Diagnostics { get; init; }
     internal bool DisableContinuation { get; init; }
     internal bool SearchReplayPositions { get; init; }

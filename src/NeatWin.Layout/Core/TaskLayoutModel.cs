@@ -41,7 +41,7 @@ internal static partial class IntentLayoutPlanner
         return visible.Append(peer).OrderBy(v => v.Window.ZOrder).ToArray();
     }
 
-    private static TaskLayoutContext ResolveWorkingPair(VisibleWindow[] windows, TaskLayoutContext context)
+    internal static TaskLayoutContext ResolveWorkingPair(VisibleWindow[] windows, TaskLayoutContext context)
     {
         if (!context.PairPlanningEnabled || context.Focus is { Companion: not 0 } ||
             context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic) == true) return context;
@@ -91,7 +91,8 @@ internal static partial class IntentLayoutPlanner
         }
         bool IsReference(VisibleWindow primary, VisibleWindow other, LayoutAttention recent)
         {
-            if (recent.Weight < .35) return false;
+            if (recent.Weight < .35 || context.GestureAnchor != 0 &&
+                !context.HasRecentInput(other.Window.Handle) && recent.Association < .35) return false;
             var a = primary.Window.VisualRect; var b = other.Window.VisualRect;
             double overlapRatio = a.Intersect(b).Area / (double)Math.Max(1, Math.Min(a.Area, b.Area));
             double independentArea = 1 - overlapRatio;
@@ -196,12 +197,12 @@ internal static partial class IntentLayoutPlanner
             var window = windows[i].Window; var a = original[i]; var b = candidate.Rects[i];
             // 松手后的快照已经包含用户亲自改出的大小。普通自动候选不能再把铺满工作区的外框改成分栏。
             if (a != b && context.HoldsWorkAreaFrame(window)) return false;
-            bool gestureEndpoint = window.Handle == context.GestureAnchor && b == context.GestureTarget;
+            bool gestureEndpoint = context.AllowsReleaseFrame(window, b);
             var content = objectives == null ? MeasuredContent(window, context) : objectives[i].Content;
             // 只保护用户刚选的半屏。另一扇窗获得焦点或也被拖回同一侧，不能授权把前一扇当成分栏的牺牲品。
             if (!gestureEndpoint && (!context.PreservesReleasedSide(window, b) || context.RepeatsReversal(window, b))) return false;
             if (context.Scene?.Lane?.Allows(window, b) == false) return false;
-            if (!gestureEndpoint && (a.Width != b.Width || a.Height != b.Height) &&
+            if ((a.Width != b.Width || a.Height != b.Height) &&
                 context.VideoFits?.GetValueOrDefault(window.Handle) is { } fit && !fit.Preserves(a, b)) return false;
             bool textView = context.HoldsTextView(window);
             if (a != b && !context.ExplicitArrange && context.GestureAnchor == 0 && context.Focus is { } focus)
@@ -319,7 +320,6 @@ internal static partial class IntentLayoutPlanner
     {
         var profile = context.Preferences;
         double mainDeficit = 0, accessDeficit = 0, comfortDeficit = 0, interruption = 0;
-        int gestureDeficit = 0;
         var information = 0.0; var switching = 0.0; var continuity = 0.0; var reflow = 0.0;
         var peripheral = 0.0; var alignment = 0.0; var uncertainty = 0.0;
         double overlay = goals?.FirstOrDefault(t => t.Role == AttentionRole.Main)?.PlacementStability ?? 0;
@@ -334,8 +334,6 @@ internal static partial class IntentLayoutPlanner
             var scale = w.Dpi / 96.0;
             var intent = objectives[i];
             double simultaneous = intent.WorkingSurface?.Simultaneous ?? 1;
-            if (w.Handle == context.GestureAnchor && context.GestureTarget is { } endpoint && b != endpoint)
-                gestureDeficit = 1;
             var blockers = obstacles.Where(o => o.ZOrder < windows[rank].Window.ZOrder && !o.IsLocalTo(w)).Select(o => o.VisualRect);
             var exposure = ScreenExposure(b, front.Concat(blockers), area, w.Dpi);
             bool automaticBackground = context.IsAutomaticBackground(w);
@@ -408,7 +406,13 @@ internal static partial class IntentLayoutPlanner
                     comfortDeficit += simultaneous * Missing(Math.Min(edge, center));
                 }
                 if (target.LearnedHeight) comfortDeficit += Missing(target.HeightFor(b.Height, area.Height) / (double)b.Height);
-                if (target.LearnedWidth) comfortDeficit += Missing(target.WidthFor(b.Width, area.Width) / (double)b.Width);
+                if (target.LearnedWidth)
+                {
+                    // 并读预算可以只分给后台窗一部分可见宽度；用户学到的是整窗宽度，不能把保留宽度的边缘叠放算作超宽。
+                    int frame = Math.Max(target.Width, target.FrameWidth);
+                    int wanted = target.Bands?.Width?.SizeTarget(b.Width, area.Width, frame) ?? frame;
+                    comfortDeficit += Missing(Math.Min(wanted, b.Width) / (double)Math.Max(wanted, b.Width));
+                }
                 if (target.AccessWidth > 0 && target.Role is AttentionRole.Return or AttentionRole.Reference or AttentionRole.Waiting)
                     accessDeficit += Missing(AccessFraction(target.AccessWidth));
             }
@@ -553,21 +557,6 @@ internal static partial class IntentLayoutPlanner
                 separation = calibration.AngularSeparation(CenterX(a), CenterY(a), CenterX(b), CenterY(b)) / 45.0;
             switching += (.04 * r.Joint + .28 * r.Integrated) * separation;
             continuity += r.Parked * .85 * Math.Max(0, (newDistance - oldDistance) / Math.Max(1, Math.Min(oa.Width, ob.Width)));
-            var horizontal = !r.SameColumn && a.VerticalOverlapRatio(b) >= .4;
-            if (horizontal)
-            {
-                alignment += .13 * r.Affinity * Math.Min(1, Math.Min(Math.Abs(a.Top - b.Top), Math.Abs(a.Bottom - b.Bottom)) / Math.Max(1, 80 * windows[r.First].Window.Dpi / 96.0));
-                var gap = CenterX(a) < CenterX(b) ? b.Left - a.Right : a.Left - b.Right;
-                if (gap >= 0) alignment += .12 * r.Affinity * Math.Min(1, Math.Abs(gap - hint.GapPixels) / (160 * windows[r.First].Window.Dpi / 96.0));
-            }
-            else if (a.HorizontalOverlapRatio(b) >= .4)
-            {
-                var gap = RectI.IntervalGap(a.Top, a.Bottom, b.Top, b.Bottom);
-                var edge = Math.Min(Math.Abs(a.Left - b.Left), Math.Abs(a.Right - b.Right));
-                var scale = windows[r.First].Window.Dpi / 96.0;
-                alignment += r.Affinity * (.10 * Math.Min(1, edge / (80 * scale)) +
-                    .08 * Math.Min(1, Math.Abs(gap - hint.GapPixels) / (160 * scale)));
-            }
             uncertainty += r.Uncertainty * .04 * Math.Abs(newDistance - oldDistance) / Math.Max(1, Math.Min(area.Width, area.Height));
         }
         if (!candidate.Order.SequenceEqual(Enumerable.Range(0, n))) continuity += .08;
@@ -603,7 +592,7 @@ internal static partial class IntentLayoutPlanner
             personal += error;
         }
         return new(information, switching, continuity, reflow, peripheral, alignment, uncertainty, feedback, personal, pairCost,
-            new(mainDeficit, accessDeficit, comfortDeficit, gestureDeficit), interruption);
+            new(mainDeficit, accessDeficit, comfortDeficit), interruption);
     }
 
     internal static bool TaskRefinementAcceptable(IReadOnlyList<VisibleWindow> visible,

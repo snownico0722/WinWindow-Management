@@ -343,19 +343,24 @@ public sealed class AutomaticLayoutScheduler
 internal static class LayoutDispatch
 {
     internal static string ModelVersion(TidyAlgorithmMode mode) =>
-        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.8";
+        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.9";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)
     {
         if (route == LayoutRoute.FullTiling) return FullTilingPlanner.Create(desktop, options);
+        if (route == LayoutRoute.LightAssist)
+        {
+            if (context is not { AllowGestureAssist: true, GestureAnchor: not 0 }) return new([], [], []);
+            context = context with { LocalPlacementWindow = context.GestureAnchor };
+        }
         if (route == LayoutRoute.LocalOpening)
         {
             if (context == null || (context.StandardWorkspace ? context.FirstPlacementWindow : context.LocalPlacementWindow) == 0)
                 return new([], [], []);
             context = context with { VideoHint = null };
         }
-        if (route is LayoutRoute.Smart or LayoutRoute.LocalOpening) options = options with { AlgorithmMode = TidyAlgorithmMode.Smart };
+        if (route is LayoutRoute.Smart or LayoutRoute.LocalOpening or LayoutRoute.LightAssist) options = options with { AlgorithmMode = TidyAlgorithmMode.Smart };
         if (context != null)
         {
             if (context.VideoHint is { } video && !desktop.Any(w =>
@@ -364,11 +369,6 @@ internal static class LayoutDispatch
             var scene = ActiveLayoutScene.Resolve(desktop, context);
             context = (scene?.Interpret(context, desktop.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0) ?? context)
                 with { Scene = scene };
-        }
-        if (context is { AllowGestureAssist: true, GestureAnchor: not 0 })
-        {
-            // 同一松手先尝试手下这扇窗的补正，再决定是否由已有分栏的邻窗承接位移。
-            context = GesturePlacement.Resolve(context.WithCurrentCorrections(desktop), visible, options, reference);
         }
         if (context?.StandardWorkspace == true) visible = VisibilityAnalyzer.SelectStandardWorkspace(visible);
         if (route == LayoutRoute.Smart && context != null && context.GestureTarget == null &&

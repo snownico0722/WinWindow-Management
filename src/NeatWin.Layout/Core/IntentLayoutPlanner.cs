@@ -31,7 +31,9 @@ internal static partial class IntentLayoutPlanner
         desktop ??= visible.Select(v => v.Window).ToArray();
         if (taskContext is { ExplicitArrange: false, IsWorkspaceObservation: true, Attention: not null } &&
             !desktop.Any(w => w.IsForeground)) return new([], [], []);
-        taskContext = GesturePlacement.Resolve(ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop)), visible, options, reference);
+        taskContext = ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop));
+        if (taskContext.GestureAnchor != 0)
+            taskContext = GesturePlacement.Resolve(ResolveWorkingPair(visible.ToArray(), taskContext), visible);
         visible = IncludeWorkingCompanion(visible, desktop, taskContext);
         if (taskContext is { ExplicitArrange: false, Attention: not null })
         {
@@ -198,8 +200,7 @@ internal static partial class IntentLayoutPlanner
                         }
                     }
                 }
-                var local = LogicalLocalPlan(group, options).ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-                candidates.Add(new("local", group.Select((v, i) => local.GetValueOrDefault(v.Window.Handle, original[i])).ToArray(), order));
+                // 回屏及露出操作区各自有候选。通用贴边不能独立发起一次 Smart 摆放。
                 if (!localOnly && group.Length >= 2)
                 {
                     AddReferenceClearance(candidates, group, original, area, hint.GapPixels, groupContext, goals, order);
@@ -438,7 +439,7 @@ internal static partial class IntentLayoutPlanner
                     groupContext.Diagnostics.ShadowProbe?.Observe(group, candidate.Rects, breakdown.Feedback);
                     // 松手位置提供摆放意图。补齐落点的收益依然要和原位比较，不能给整组窗口无条件让位。
                     bool followsGesture = groupContext.AllowGestureAssist && gestureIndex >= 0 &&
-                        groupContext.GestureTarget == candidate.Rects[gestureIndex] && candidate.Rects[gestureIndex] != original[gestureIndex];
+                        groupContext.AllowsReleaseFrame(group[gestureIndex].Window, candidate.Rects[gestureIndex]) && candidate.Rects[gestureIndex] != original[gestureIndex];
                     var weight = groupContext.InterventionWeight(followsGesture) * (weights?.Intervention ?? 1);
                     var threshold = baseThreshold / weight;
                     // 默认居中仅为已值得执行的候选打破近似平局，不能补齐对原位方案的收益门槛。

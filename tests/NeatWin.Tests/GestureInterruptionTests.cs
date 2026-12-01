@@ -52,7 +52,7 @@ public sealed class GestureInterruptionTests
         var editor = Window(13, 13001, true);
         var end = editor.VisualRect with { X = editor.VisualRect.X + 60 };
         var release = Drag(editor, end) with { ProcessId = editor.ProcessId, ReleasedTick = 850 };
-        var frame = new GesturePreviewDesktop([editor], null).Prepare(release, SmartTidyStrength.Balanced, 780);
+        var frame = new GesturePreviewDesktop([editor]).Prepare(release, 780);
         Assert.NotNull(frame);
         var moved = editor with { VisualRect = end };
         Assert.True(frame.Matches(release, [moved], editor.Handle, 860));

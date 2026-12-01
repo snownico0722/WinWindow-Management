@@ -45,7 +45,11 @@ internal static partial class IntentLayoutPlanner
             return new([], [], [new([source.Handle], "keep", 0, [new("coupled-divider", null, "ambiguous-shared-edge")])]) { IsDividerGesture = true };
         var neighbor = peers[0];
         var peer = neighbor.Window;
-        if (ctx.Focus is { Companion: not 0 } focus && focus.Companion != peer.Handle) return null;
+        // 两扇窗的边缘碰巧靠近也可能是用户习惯的叠放。联动中缝需要本轮已确认的搭档和相容的用途。
+        if (ctx.Focus?.Companion != peer.Handle || ctx.Focus.Evidence is "handoff" or "navigation-return" ||
+            ctx.Scene?.Lane != null || ctx.Scene?.PrefersGlance(peer.Handle, ctx) == true ||
+            ctx.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
+                (h.First == source.Handle && h.Second == peer.Handle || h.Second == source.Handle && h.First == peer.Handle)) == true) return null;
         var old = peer.VisualRect;
         RectI Follow(int travel) => fromLeft ? old with { Width = old.Width + travel } :
             old with { X = old.X + travel, Width = old.Width - travel };

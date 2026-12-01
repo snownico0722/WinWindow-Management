@@ -15,7 +15,7 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool PriceLargeChanges { get; init; }
 
-    internal double Cost(RectI frame, RectI target, bool directSnap = false)
+    internal double Cost(RectI frame, RectI target)
     {
         if (Resistance == 0 || frame == target || frame.IsEmpty || target.IsEmpty) return 0;
         double dx = Math.Abs(target.Left - (double)frame.Left) / frame.Width;
@@ -32,7 +32,7 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
         }
         static double Mid(RectI r) => r.X + .5 * r.Width;
         bool returning = RestoredFrame is { } old && Math.Abs(Mid(target) - Mid(old)) < Math.Abs(Mid(frame) - Mid(old));
-        double timing = directSnap || AssistedTarget == target ? .18 : returning ? .30 : Timing;
+        double timing = AssistedTarget == target ? .18 : returning ? .30 : Timing;
         return timing * (Resistance * change + .08 * RecentMove * Math.Min(1, 12 * change));
     }
 }
@@ -175,9 +175,8 @@ internal static partial class IntentLayoutPlanner
 
     // 手势、后处理和全局候选共用内容位移的价格；只有整理权限的入口可以发起一次新操作。
     internal static double AttentionInterruption(VisibleWindow visible, RectI target, TaskLayoutContext context,
-        TaskWindowHint? hint, double stability = 0, bool directSnap = false) =>
-        MotionFor(visible, context, hint, stability).Cost(visible.Window.VisualRect, target,
-            directSnap && context.AllowGestureAssist && context.GestureAnchor == visible.Window.Handle);
+        TaskWindowHint? hint, double stability = 0) =>
+        MotionFor(visible, context, hint, stability).Cost(visible.Window.VisualRect, target);
 
     private static WindowMotionObjective MotionFor(VisibleWindow visible, TaskLayoutContext context, TaskWindowHint? hint, double stability)
     {
@@ -198,8 +197,10 @@ internal static partial class IntentLayoutPlanner
         // 自动整理时，后台正文的换行、列宽与控件会随着宽度一起变。切回用户已经摆好的窗口，这项代价仍然存在。
         bool background = !initial && context.IsAutomaticBackground(w);
         double reflowSensitivity = (reading ? 1.25 : .55) + (background ? 2 : 0);
+        // 松手和首次落位时用户正在重新定位视线；邻窗仍按自身正在承载的任务计价。
+        bool placing = initial || context.ReleaseIntent != null && context.AllowGestureAssist && context.GestureAnchor == w.Handle;
         return new(attention + 12 * stability + 1.8 * repeat, reflowSensitivity, repeat,
-            initial ? .30 : context.ExplicitArrange ? .45 : 1,
+            placing ? .30 : context.ExplicitArrange ? .45 : 1,
             context.AllowGestureAssist && context.GestureAnchor == w.Handle ? context.GestureTarget : null,
             context.Scene?.Lane is { } lane && lane.Front.Handle == w.Handle ? lane.Restore : null)
             { PriceLargeChanges = !initial && context.IsAutomaticLayout };
