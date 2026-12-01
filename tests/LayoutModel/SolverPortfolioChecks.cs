@@ -8,6 +8,41 @@ internal static class SolverPortfolioChecks
         CheckChain(check);
         CheckLearning(check);
         CheckRouting(check);
+        CheckLearnedCompanionIntent(check);
+    }
+
+    private static void CheckLearnedCompanionIntent(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        var main = new RectI(120, 40, 1510, 970);
+        var peer = new RectI(370, 70, 1470, 950);
+        WindowSnapshot[] windows = [
+            new(1, main, main, area, 1, default, true, true, true, 0, 96, 1001),
+            new(2, peer, peer, area, 1, default, true, false, true, 1, 96, 1002)];
+        var position = new PlacementPreference(1, 2, (main.X + main.Width / 2d) / area.Width,
+            main.Width / (double)area.Width, -1, -1, .8, PreferWidth: false);
+        var context = new TaskLayoutContext(UseWorkingPairs: true, Focus: new(1, 0, 0), Placement: [position],
+            Attention: windows.ToDictionary(w => w.Handle, w => new LayoutAttention(.8, .6, .8, .4, w.IsForeground)))
+            { IsWorkspaceObservation = true, AllowGestureAssist = false };
+        var visible = new VisibilityAnalyzer().SelectForManualArrange(windows, true);
+        IntentLayoutPlan Solve(TaskLayoutContext request) =>
+            LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, windows, request);
+
+        var plan = Solve(context);
+        var group = plan.Groups.Single();
+        check(group.Task?.Relations is [{ Source: "learned-working-pair", Purpose: null }] &&
+            group.Portfolio?.Hypotheses is [{ Intent: "read-together" }, { Intent: "alternate" }] &&
+            plan.Moves.All(m => m.TargetVisualRect.Width == m.Window.VisualRect.Width),
+            "a learned horizontal position identifies the companion and lets both wide windows retain their working widths");
+        var read = Solve(context with { PairHints = [new(1, 2, TaskRelation.JointView)] }).Groups.Single();
+        var configured = Solve(context with { RulePairs = [new(1, 2, "left", null)] }).Groups.Single();
+        var handoff = Solve(context with { Focus = new(1, 2, 1, "handoff") }).Groups.Single();
+        var glance = Solve(context with { WindowHints = [new(2, PassiveVisual: true)] }).Groups.Single();
+        check(read.Task?.Relations is [{ Purpose: "read-together" }] &&
+            configured.Task?.Relations is [{ Source: "configured-pair", Purpose: "read-together" }] &&
+            handoff.Task?.Relations is [{ Purpose: "alternate" }] &&
+            glance.Task?.Relations is [{ Purpose: "keep-in-view" }],
+            "a position habit preserves explicit reading intent, active pair rules, handoffs and passive references");
     }
 
     private static void CheckChain(Action<bool, string> check)

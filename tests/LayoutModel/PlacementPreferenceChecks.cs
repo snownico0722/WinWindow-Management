@@ -92,5 +92,67 @@ internal static class PlacementPreferenceChecks
         check(target.WidthFor(711, area.Width) == 711 && target.HeightFor(418, area.Height) == 418 &&
             (target with { FrameWidth = 680 }).WidthFor(711, area.Width) == 701 &&
             target.WidthFor(980, area.Width) < 980, "geometry within the observed band has no personal size penalty and a binding pair budget survives");
+
+        CheckSessionAxes(check, now);
+    }
+
+    private static void CheckSessionAxes(Action<bool, string> check, DateTimeOffset now)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        var rect = new RectI(100, 100, 800, 500);
+        var live = Enumerable.Range(1, 3).Select(id =>
+            (Window: new WindowSnapshot(id, rect, rect, area, 1, default, true, id == 1, true, id, 96, (uint)id),
+             App: (string?)$"app-{id}", Instance: id.ToString())).ToArray();
+        var stored = Enumerable.Range(0, 8).Select(i => new LayoutHabit(now.AddHours(-i - 1), "standard", "app-1", null,
+            .34 + .02 * (i % 2), .40, 0, -1, false, Height: .70, Edited: HorizontalEdit.Position | HorizontalEdit.Width)).ToArray();
+        var session = Enumerable.Range(0, 4).Select(i => new LayoutHabit(now.AddMinutes(-1 - 3 * i), "standard", "1", null,
+            .50, .59 + .02 * (i % 2), 0, -1, false, Edited: HorizontalEdit.Width)).ToArray();
+        PlacementPreference Bind(LayoutHabit[] history, LayoutHabit[] current, int peer = 0, PlacementUsage? usage = null) =>
+            PlacementPreferences.Bind(live, new(1, peer, 0), history, current, now, (_, _) => usage).Single(p => p.Window == 1);
+
+        var prior = Bind(stored, []);
+        var temporary = Bind([], session);
+        var both = Bind(stored, session);
+        check(prior.Bands?.Center != null && temporary.Bands?.Width != null &&
+            both.PreferCenter && both.Center == prior.Center && both.Height == prior.Height && both.PreferWidth &&
+            both.Width == temporary.Width && both.Width != prior.Width &&
+            both.PositionConfidence == prior.PositionConfidence && both.HeightConfidence == prior.HeightConfidence &&
+            both.WidthConfidence == temporary.WidthConfidence && both.Bands?.Center == prior.Bands.Center &&
+            both.Bands?.Width == temporary.Bands.Width,
+            "instance width replaces only the stored width and its confidence band for the same solo window");
+
+        var pairedHistory = stored.Select(s => s with { Partner = "app-2", Order = -1, InnerOverlap = .18,
+            RevealedCell = 5, Usage = PlacementUsage.Joint }).ToArray();
+        var pairedSession = session.Select(s => s with { Partner = "2", Usage = PlacementUsage.Joint }).ToArray();
+        var paired = Bind(pairedHistory, pairedSession, 2, PlacementUsage.Joint);
+        check(paired.Partner == 2 && paired.Order == -1 && paired.InnerOverlap == .18 && paired.RevealedCell == 5 &&
+            paired.RegionConfidence >= .40 && paired.Width == temporary.Width && paired.Usage == PlacementUsage.Joint,
+            "a width-only correction for the same confirmed peer retains its relative position and revealed region");
+
+        var inferred = Bind(pairedHistory, pairedSession, usage: PlacementUsage.Joint);
+        var storedSizes = pairedHistory.Select(s => s with { Edited = HorizontalEdit.Width, RevealedCell = -1 }).ToArray();
+        var sessionPositions = pairedSession.Select(s => s with { Edited = HorizontalEdit.Position, Center = .65 }).ToArray();
+        var reversed = Bind(storedSizes, sessionPositions, usage: PlacementUsage.Joint);
+        check(inferred.Partner == 2 && inferred.Center == paired.Center && inferred.Width == temporary.Width &&
+            inferred.WidthConfidence == temporary.WidthConfidence && inferred.Bands?.Width == temporary.Bands?.Width &&
+            reversed is { Partner: 2, Center: .65, PreferWidth: true, Width: .40, Height: .70 },
+            "an independently inferred and accepted peer combines matching position and size in both history orders");
+        var strongSizes = Enumerable.Range(0, 18).Select(i => pairedSession[0] with { Time = now.AddMinutes(-3 * i) }).ToArray();
+        var rivals = pairedHistory.Concat(pairedHistory.Select(s => s with { App = "app-3" })).ToArray();
+        bool Assigned(LayoutHabit[] history, LayoutFocus focus) =>
+            PlacementPreferences.Bind(live, focus, history, strongSizes, now, (_, _) => PlacementUsage.Joint)
+                .Any(p => p.Window == 1);
+        check(!Assigned([], new(1, 0, 0)) && !Assigned(rivals, new(1, 0, 0)) && !Assigned(pairedHistory, new(2, 3, 4)),
+            "even strong instance size evidence cannot identify a peer, break an incoming tie, or take another working pair's peer");
+
+        var pairOnly = Bind(stored, pairedSession, 2, PlacementUsage.Joint);
+        var anotherPeer = session.Select(s => s with { Partner = "3", Edited = HorizontalEdit.Position, Center = .65 }).ToArray();
+        var other = Bind(pairedHistory, anotherPeer, usage: PlacementUsage.Joint);
+        var otherUse = Bind(pairedHistory, pairedSession.Select(s => s with { Usage = PlacementUsage.TextFocus }).ToArray(),
+            2, PlacementUsage.TextFocus);
+        check(pairOnly is { Partner: 0, PreferWidth: true, PreferCenter: false, Height: null } &&
+            other is { Partner: 3, PreferWidth: false, Height: null, RevealedCell: -1 } &&
+            otherUse is { PreferCenter: false, PreferWidth: true, RevealedCell: -1 },
+            "pair-only sizes, a different partner and a different use cannot inherit unrelated placement evidence");
     }
 }
