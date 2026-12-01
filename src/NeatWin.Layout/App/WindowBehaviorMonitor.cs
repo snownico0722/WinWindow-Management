@@ -176,7 +176,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     internal void ResetIdleHistory() => _idle.Reset();
 
     internal nint TryReclaim(IReadOnlyList<WindowSnapshot> snapshot, IntentLayoutPlan applied,
-        TaskLayoutContext context, SmartTidyStrength strength, nint foreground, ForegroundHistory history)
+        TaskLayoutContext context, SmartTidyStrength strength, nint foreground, ForegroundHistory history,
+        Func<WindowSnapshot, bool>? protectPointer = null)
     {
         long now = Environment.TickCount64;
         var candidate = _idle.Choose(snapshot, applied, context, strength, now, _recorder.Identity.Id, history);
@@ -186,7 +187,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         if (foreground != context.Focus?.Main && !(context.ExplicitArrange && frontPid == Environment.ProcessId)) return 0;
         var current = _windows.Capture().FirstOrDefault(w => w.Handle == candidate.Handle &&
             w.ProcessId == candidate.ProcessId && w.IsManageable && !w.IsForeground && !w.IsTopmost);
-        if (current is null || ReadProcess(current.ProcessId) is not { } process ||
+        if (current is null || protectPointer?.Invoke(current) == true || ReadProcess(current.ProcessId) is not { } process ||
             NativeMethods.IsHungAppWindow(current.Handle)) return 0;
         int id = _recorder.Identity.Id(current);
         var source = new Observed(current, new(id, process.App, process.Started, false), ClassName(current.Handle));
@@ -196,7 +197,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
         AutomationGuard.Mark(current.Handle);
         var stamp = AutomationGuard.Stamp(current.Handle);
-        if (stamp == 0 || !TryDismiss(source, foreground, WindowBehaviorAction.Minimize))
+        if (stamp == 0 || !TryDismiss(source, foreground, WindowBehaviorAction.Minimize, protectPointer))
         {
             NativeMethods.UnhookWinEvent(restoreHook);
             return 0;
@@ -376,7 +377,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         action == WindowBehaviorAction.Close && _keepRunning?.Invoke(source.Window.Handle, source.Window.ProcessId,
             source.Behavior.ProcessStartedUtc, source.Class) == true;
 
-    private bool TryDismiss(Observed source, nint foreground, WindowBehaviorAction action)
+    private bool TryDismiss(Observed source, nint foreground, WindowBehaviorAction action,
+        Func<WindowSnapshot, bool>? protectPointer = null)
     {
         nint hwnd = source.Window.Handle;
         if (!NativeWindowActivity.AllowsAutomaticPlacement(foreground)) return false;
@@ -388,7 +390,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlExStyle).ToInt64() & NativeMethods.WsExTopmost) != 0 ||
             NativeMethods.GetForegroundWindow() != foreground)
             return false;
-        if (KeepProtects(source, action)) return false;
+        if (KeepProtects(source, action) || protectPointer?.Invoke(source.Window) == true) return false;
         return action == WindowBehaviorAction.Close
             ? NativeMethods.PostMessage(hwnd, 0x0010, 0, 0)
             : NativeMethods.ShowWindowAsync(hwnd, 7); // SW_SHOWMINNOACTIVE

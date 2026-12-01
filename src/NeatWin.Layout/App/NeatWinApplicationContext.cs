@@ -51,6 +51,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private TaskWindowHint[] _lastLiveHints = [];
     private readonly TaskLayoutSession _taskSession = new();
     private readonly GesturePreviewCache _gesturePreview = new();
+    private readonly PointerApproach _pointerApproach = new();
+    private (nint Foreground, long? OpeningVisit)? _pointerRetry;
     private TaskPreferences _taskPreferences;
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
@@ -111,6 +113,15 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _workspaceMonitor = new WorkspaceAutoTidyMonitor(fresh => fresh ? _windowManager.Capture() : _windowManager.CaptureCoalesced(),
             () => _tidyRunning || _autoTidyManager.IsGestureInProgress, _focus, _surfaces, _recorder.WorkspaceChanged);
         _autoTidyManager.PointerObserved += _recorder.PointerObserved;
+        _autoTidyManager.PointerMoved += (point, tick) =>
+            _pointerApproach.Update(point, tick, _workspaceMonitor.ObservedDesktop);
+        _autoTidyManager.PointerApproachReset += _pointerApproach.Clear;
+        _autoTidyManager.PointerPressed += (window, pid, point, tick) =>
+        {
+            var aim = _pointerApproach.BeforePress(tick, out var issued);
+            _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued);
+            _pointerApproach.Clear();
+        };
         _autoTidyManager.TaskInput += (target, pid, now, click) =>
         {
             // 点击和滚动可以更新任务关系。桌面几何只由独立的空间变化或松手调度，持续操作同一窗口不能再次授权搬动它。
@@ -328,16 +339,19 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     {
         if ((AutomaticLayoutPolicy.UsesFollowHand(mode) || mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.Standard) && !_autoTidyManager.IsAvailable) return false;
         _placementRetryPending = false;
+        _pointerRetry = null;
         _gesturePreview.Clear();
         if (!_workspaceMonitor.SetMode(mode, arrangeNow))
         {
             _autoTidyManager.Enabled = false;
             _autoTidyManager.SetGesturePreview(false);
             _autoTidyManager.SetAttentionInput(false);
+            _autoTidyManager.SetPointerPrediction(false);
             return false;
         }
         _autoTidyManager.SetGesturePreview(mode != AutomaticLayoutMode.Off);
         _autoTidyManager.Enabled = AutomaticLayoutPolicy.UsesFollowHand(mode);
+        _autoTidyManager.SetPointerPrediction(mode is AutomaticLayoutMode.Standard or AutomaticLayoutMode.AutoFullAssist);
         ConfigureTaskInput(mode);
         return true;
     }
@@ -359,17 +373,19 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     {
         if (request.Mode != _automaticMode) return;
         var route = AutomaticLayoutPolicy.Route(request.Mode, request.Trigger);
+        bool retryPointer = _pointerRetry != (NativeMethods.GetForegroundWindow(), request.LocalOpening?.Visit);
+        _pointerRetry = null;
         if (route == LayoutRoute.LocalOpening && request.LocalOpening is { } local)
         {
             var opened = _recorder.WorkspaceChanged(local.Incoming, "confirmed-opening");
-            RunTidy(showActivity: false, LayoutRoute.LocalOpening, "automatic-opening", cause: request.Cause, localOpening: local, changeEvents: opened is long id ? [id] : null);
+            RunTidy(showActivity: false, LayoutRoute.LocalOpening, "automatic-opening", cause: request.Cause, localOpening: local, changeEvents: opened is long id ? [id] : null, retryPointer: retryPointer);
             return;
         }
         if (route != LayoutRoute.Smart) return;
         var trigger = request.Trigger == LayoutTrigger.AfterGesture ? "automatic-gesture" : "automatic-workspace";
         bool mayReplan = !_placementRetryPending;
         _placementRetryPending = false;
-        RunTidy(showActivity: false, route.Value, trigger, mayReplan, request.Opening, request.Cause, changeEvents: request.ChangeEvents, omittedChanges: request.OmittedChanges);
+        RunTidy(showActivity: false, route.Value, trigger, mayReplan, request.Opening, request.Cause, changeEvents: request.ChangeEvents, omittedChanges: request.OmittedChanges, retryPointer: retryPointer);
     }
 
     private void OnFollowHandRequested(ManualWindowGesture gesture)
@@ -437,7 +453,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private void RunTidy(bool showActivity, LayoutRoute route = LayoutRoute.ManualAlgorithm, string? source = null,
         bool allowPlacementReplan = false, ForegroundHistory.Opening? opening = null, WorkspaceChangeCause cause = WorkspaceChangeCause.None,
-        ForegroundHistory.NewTaskOpening? localOpening = null, long[]? changeEvents = null, int omittedChanges = 0)
+        ForegroundHistory.NewTaskOpening? localOpening = null, long[]? changeEvents = null, int omittedChanges = 0, bool retryPointer = true)
     {
         if (_stopping.IsCancellationRequested) return;
         if (_tidyRunning || _autoTidyManager.IsGestureInProgress || NativeWindowActivity.IsMoving)
@@ -445,6 +461,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             if (showActivity) _manualArrangeTimer.Start();
             return;
         }
+        Action? finishOpening = null;
         if (showActivity) _manualArrangeTimer.Stop();
         _solverFeedback.Clear();
         _tidyRunning = true;
@@ -566,12 +583,17 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     _workspaceMonitor.RequestCurrent(cause);
                     return;
                 }
-                if (localOpening != null &&
-                    (front == null || reading.Root != front.Handle || focus.Main != front.Handle ||
-                     !_focus.ConsumeLocalOpening(localOpening, snapshot, Environment.TickCount64, reading.LastInput) ||
-                     frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
-                     liveHints.Any(h => h.Anchor && h.Handle == front.Handle))) return;
-                if (opening != null)
+                if (localOpening != null)
+                {
+                    long checkedAt = Environment.TickCount64;
+                    if (front == null || reading.Root != front.Handle || focus.Main != front.Handle ||
+                        !_focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: false)) return;
+                    // 只有因指向保护而排队的重试可以再次使用这次开窗。重试仍须重新检查输入、焦点和生命期。
+                    finishOpening = () => _focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: true);
+                    if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
+                        liveHints.Any(h => h.Anchor && h.Handle == front.Handle)) return;
+                }
+                else if (opening != null)
                 {
                     var incoming = opening.Incoming;
                     var resident = opening.Resident;
@@ -579,8 +601,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                         front.VisualRect == incoming.VisualRect && front.WorkArea == incoming.WorkArea &&
                         snapshot.Any(w => w.Handle == resident.Handle && w.ProcessId == resident.ProcessId && w.IsManageable &&
                             w.VisualRect == resident.VisualRect && w.MonitorHandle == front.MonitorHandle && w.WorkArea == front.WorkArea);
-                    // 前面短暂的输入、导航或测量门槛可以重试。到此已核对现场，本次开窗证据只能消费一次。
-                    _focus.Dispatched(opening);
+                    // 指向保护可能在提交前推迟本轮。届时保留配对，下次仍须从现场重新识别。
+                    finishOpening = () => _focus.Dispatched(opening);
                     if (!matches || focus.Main != incoming.Handle || focus.Navigation != null ||
                         focus.Companion != 0 && focus.Companion != resident.Handle)
                     {
@@ -606,9 +628,16 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, observedPair, instanceUses) : [];
                 // An interrupted opening may still expose the resident by adjusting it on
                 // its own side. Only an idle input queue authorizes moving the incoming frame.
-                bool firstPlacement = localOnly || trigger == "automatic-workspace" && front != null && reading.Root == front.Handle &&
-                    reading.LastInput.HasValue && (opening != null ? _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput) :
-                        _focus.TakeInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput));
+                bool firstPlacement = localOnly;
+                if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
+                {
+                    if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
+                    else
+                    {
+                        finishOpening = _focus.PrepareInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput);
+                        firstPlacement = finishOpening != null;
+                    }
+                }
                 liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
                     window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
                     reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile);
@@ -704,14 +733,36 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 };
                 plan = detailed.Moves;
             }
-            _autoTidyManager.SuppressFor(650);
-            _workspaceMonitor.ApplicationRequested(throughCapture ? capturedDesktop : snapshot, detailed);
             if (_stopping.IsCancellationRequested) return;
+            PointerAim? deferredAim = null;
+            PointerAim? CurrentAim() => _autoTidyManager.RefreshPointerPrediction()
+                ? _pointerApproach.Current(Environment.TickCount64) : null;
+            bool DeferForPointer(IReadOnlyList<WindowSnapshot> current, IntentLayoutPlan candidate)
+            {
+                if (CurrentAim() is not { } aim || !aim.Conflicts(current, candidate)) return false;
+                deferredAim = aim;
+                return true;
+            }
+            bool ProtectReclaim(WindowSnapshot window) =>
+                CurrentAim() is { } aim && aim.Window == window.Handle && aim.ProcessId == window.ProcessId;
+            _autoTidyManager.SuppressFor(650);
             var proposed = detailed;
             var releaseInput = trigger == "automatic-gesture" ? recordedContext?.RecentGesture : null;
             var application = _windowManager.ApplyLayout(detailed, showActivity ? null : foreground, reclaimContext,
                 releaseInput?.WindowHandle ?? 0, initialReading, workspaceReading, showActivity ? null : AllowsCurrentReturn,
-                layoutView: throughCapture ? WorkingView : null);
+                layoutView: throughCapture ? WorkingView : null, deferForPointer: workspaceObservation ? DeferForPointer : null);
+            if (deferredAim != null)
+            {
+                _recorder.RecordPointerDeferral(deferredAim);
+                if (retryPointer)
+                {
+                    finishOpening = null;
+                    _pointerRetry = (foreground, localOpening?.Visit);
+                    _workspaceMonitor.RequestCurrent(cause);
+                }
+                return;
+            }
+            _workspaceMonitor.ApplicationRequested(throughCapture ? capturedDesktop : snapshot, application.Plan);
             // 刚输入或开始手动操作时放弃旧方案；新手势、焦点或窗口结构变化有自己的调度入口。
             detailed = application.Plan; plan = detailed.Moves;
             _videoBlackBarDetector.Fits.Follow(plan, Environment.TickCount64);
@@ -726,7 +777,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             if ((explicitSmart || AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode)) &&
                 onlyWindow == 0 && !proposed.IsDividerGesture && !throughCapture && reclaimContext != null && !application.Interrupted && application.Failures.Count == 0 &&
                 proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count)
-                reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, reclaimContext, effectiveOptions.SmartStrength, foreground, _focus);
+                reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, reclaimContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
             if (reclaimed != 0)
             {
                 application = application with { MinimizeRequested = snapshot.First(w => w.Handle == reclaimed) };
@@ -792,7 +843,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         {
             _report(LayoutText.Format("ArrangeFailed", exception.Message));
         }
-        finally { _tidyRunning = false; }
+        finally
+        {
+            _tidyRunning = false;
+            finishOpening?.Invoke();
+        }
     }
 
     private static bool SameRect(RectI a, RectI b) =>

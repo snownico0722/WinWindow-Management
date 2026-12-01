@@ -6,8 +6,7 @@ namespace NeatWin.App;
 
 /// <summary>
 /// Tracks short-lived interaction context for Smart behavior B and requests follow-hand assistance
-/// after a real user move/resize. It never records keys, titles or screenshots. Pointer history is
-/// kept only in memory and high-frequency sampling runs only while a window is in a move/size loop.
+/// after a real user move/resize. Optional pointer approach sampling runs on the layout thread.
 /// </summary>
 internal sealed class AutoTidyManager : NativeWindow, IDisposable
 {
@@ -15,6 +14,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private const int MoveSizeEndMessage = 0x8000 + 72;
     private const int PointerReleasedMessage = 0x8000 + 74;
     private const int PointerInputMessage = 0x8000 + 73;
+    private const int PointerApproachResetMessage = 0x8000 + 75;
+    private const int WmXButtonDown = 0x020B;
     private const int GesturePreviewMilliseconds = 48;
     private const int SettledPreviewRefreshMilliseconds = 300;
     private const int AttentionSampleMilliseconds = 120;
@@ -26,13 +27,17 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private readonly System.Windows.Forms.Timer _releaseTimer;
     private readonly System.Windows.Forms.Timer _attentionTimer;
     private readonly System.Windows.Forms.Timer _dragTimer;
+    private readonly System.Windows.Forms.Timer _predictionTimer;
     private readonly nint _eventHook;
     private nint _mouseHook;
     private readonly Dictionary<nint, AttentionState> _attention = new();
     private long _suppressUntilTick;
     private bool _enabled;
-    private readonly Dictionary<int, PointerObservation> _pointerMessages = [];
+    private readonly Dictionary<int, (PointerObservation Input, int Generation)> _pointerMessages = [];
     private int _pointerSequence;
+    private int _predictionGeneration;
+    private bool _predictPointer;
+    private PointI? _lastPredictionPoint;
     private bool _tracePointer, _restorePointer;
     private bool _trackTaskInput, _previewEnabled, _awaitingPointerUp;
     private bool _disposed;
@@ -56,6 +61,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _attentionTimer.Tick += OnAttentionTick;
         _dragTimer = new System.Windows.Forms.Timer { Interval = DragSampleMilliseconds };
         _dragTimer.Tick += OnDragTick;
+        _predictionTimer = new System.Windows.Forms.Timer { Interval = 30 };
+        _predictionTimer.Tick += OnPredictionTick;
 
         _winEventProc = OnWinEvent;
         _eventHook = NativeMethods.SetWinEventHook(
@@ -78,12 +85,56 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal event Action<ManualWindowGesture>? GestureObserved;
     internal event Action<ManualWindowGesture>? TidyRequested;
     internal event Action<nint, uint, long, bool>? TaskInput;
+    internal event Action<PointI, long>? PointerMoved;
+    internal event Action<nint, uint, PointI, long>? PointerPressed;
+    internal event Action? PointerApproachReset;
+
+    internal void SetPointerPrediction(bool enabled)
+    {
+        if (_disposed) return;
+        // 同一开关可以跨自动档位保持开启；队列中的旧按键和旧轨迹不能进入新档位。
+        _predictionGeneration++;
+        _predictPointer = enabled;
+        ResetPointerApproach();
+        UpdatePointerTracking();
+    }
+
+    private void ResetPointerApproach()
+    {
+        _lastPredictionPoint = null;
+        PointerApproachReset?.Invoke();
+    }
+
+    private void OnPredictionTick(object? sender, EventArgs e) => RefreshPointerPrediction();
+
+    internal bool RefreshPointerPrediction()
+    {
+        // 布局线程忙时 WM_TIMER 自然合并。普通移动不经过消息投递，也不逐事件命中测试。
+        if (_disposed || !_predictPointer || _mouseHook == 0 || _activeGesture != null || _pointerMessages.Count != 0)
+            return false;
+        if (NativeWindowActivity.PointerBusy || NativeMethods.GetAsyncKeyState(0x04) < 0 ||
+            NativeMethods.GetAsyncKeyState(0x05) < 0 || NativeMethods.GetAsyncKeyState(0x06) < 0)
+        {
+            // 按下与其投递之间也可能经过提交检查；留住已发布的预测，交给真实左键事件核对。
+            if (_lastPredictionPoint.HasValue && _pointerMessages.Count == 0 && NativeMethods.GetAsyncKeyState(0x01) >= 0)
+                ResetPointerApproach();
+            return false;
+        }
+        if (!NativeMethods.GetCursorPos(out var cursor)) return false;
+        var point = new PointI(cursor.X, cursor.Y);
+        if (_lastPredictionPoint != point)
+        {
+            _lastPredictionPoint = point;
+            PointerMoved?.Invoke(point, Environment.TickCount64);
+        }
+        return true;
+    }
 
     internal event Action<PointerObservation>? PointerObserved;
     internal event Action<PointerObservation>? RestorePointer;
     internal void SetRestorePointer(bool enabled)
     {
-        if (_restorePointer == enabled) return;
+        if (_disposed || _restorePointer == enabled) return;
         _restorePointer = enabled;
         UpdatePointerTracking();
     }
@@ -133,7 +184,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
     private void UpdatePointerTracking()
     {
-        if (_enabled || _trackTaskInput || _tracePointer || _restorePointer)
+        if (_enabled || _trackTaskInput || _tracePointer || _restorePointer || _predictPointer)
         {
             if (_mouseHook == nint.Zero)
                 _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WhMouseLl, _mouseProc, nint.Zero, 0);
@@ -145,6 +196,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         if (_activeGesture != null && (_enabled || _previewEnabled)) _dragTimer.Start();
         else _dragTimer.Stop();
+        _predictionTimer.Enabled = _predictPointer && _mouseHook != 0;
         if (_enabled) _attentionTimer.Start();
         else
         {
@@ -218,12 +270,16 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _releaseTimer.Stop();
         _attentionTimer.Stop();
         _dragTimer.Stop();
+        _predictionTimer.Stop();
         _releaseTimer.Tick -= OnReleaseTick;
         _attentionTimer.Tick -= OnAttentionTick;
         _dragTimer.Tick -= OnDragTick;
+        _predictionTimer.Tick -= OnPredictionTick;
         _releaseTimer.Dispose();
         _attentionTimer.Dispose();
         _dragTimer.Dispose();
+        _predictionTimer.Dispose();
+        _pointerMessages.Clear();
 
         if (_eventHook != nint.Zero)
         {
@@ -272,6 +328,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         try
         {
             int kind = (int)message;
+            if (!_disposed && code >= NativeMethods.HcAction && _predictPointer && kind == WmXButtonDown)
+                _ = NativeMethods.PostMessage(Handle, PointerApproachResetMessage, _predictionGeneration, 0);
             if (!_disposed && code >= NativeMethods.HcAction && kind == NativeMethods.WmLButtonUp &&
                 (_activeGesture != null || _awaitingPointerUp))
                 _ = NativeMethods.PostMessage(Handle, PointerReleasedMessage, 0, 0);
@@ -284,11 +342,18 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 _ => null
             };
             if (!_disposed && code >= NativeMethods.HcAction && action != null &&
-                (_enabled || _trackTaskInput || _tracePointer || _restorePointer && kind is NativeMethods.WmLButtonDown or NativeMethods.WmLButtonUp))
+                (_enabled || _trackTaskInput || _tracePointer || _predictPointer ||
+                    _restorePointer && kind is NativeMethods.WmLButtonDown or NativeMethods.WmLButtonUp))
             {
                 var data = Marshal.PtrToStructure<NativeMethods.MsllHookStruct>(dataPointer);
-                if ((_trackTaskInput || _tracePointer) && (data.Flags & NativeMethods.MouseInputInjected) != 0)
-                    return NativeMethods.CallNextHookEx(_mouseHook, code, message, dataPointer);
+                bool injected = (data.Flags & NativeMethods.MouseInputInjected) != 0;
+                if (injected)
+                {
+                    if (_predictPointer)
+                        _ = NativeMethods.PostMessage(Handle, PointerApproachResetMessage, _predictionGeneration, 0);
+                    if (_trackTaskInput || _tracePointer)
+                        return NativeMethods.CallNextHookEx(_mouseHook, code, message, dataPointer);
+                }
                 var hit = NativeMethods.WindowFromPoint(data.Point);
                 var root = hit == 0 ? 0 : NativeMethods.GetAncestor(hit, NativeMethods.GaRoot);
                 var foreground = NativeMethods.GetForegroundWindow();
@@ -302,7 +367,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 // WH_MOUSE_LL 内保持轻量。用仅本线程可解析的序号投递，窗口销毁后不重新命中测试。
                 int id = unchecked(++_pointerSequence);
                 if (NativeMethods.PostMessage(Handle, PointerInputMessage, id, 0))
-                    _pointerMessages[id] = input;
+                    _pointerMessages[id] = (input, !injected && _predictPointer ? _predictionGeneration : -1);
             }
         }
         catch
@@ -317,6 +382,9 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     {
         switch (message.Msg)
         {
+            case PointerApproachResetMessage:
+                if (!_disposed && _predictPointer && (int)message.WParam == _predictionGeneration) ResetPointerApproach();
+                return;
             case MoveSizeStartMessage:
                 BeginGesture(message.WParam);
                 return;
@@ -329,7 +397,18 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 EndGesture(message.WParam, unchecked((uint)(int)message.LParam));
                 return;
             case PointerInputMessage:
-                if (!_pointerMessages.Remove((int)message.WParam, out var input)) return;
+                if (_disposed || !_pointerMessages.Remove((int)message.WParam, out var queued)) return;
+                var input = queued.Input;
+                if (_predictPointer && queued.Generation == _predictionGeneration)
+                {
+                    // 先核对按下时捕获的根窗与原始事件时刻，再向其他订阅者报告普通输入。
+                    if (input.Kind == "left-down")
+                    {
+                        _lastPredictionPoint = null;
+                        PointerPressed?.Invoke(input.Target, input.TargetPid, input.Point, input.Tick);
+                    }
+                    else if (input.Kind != "left-up") ResetPointerApproach();
+                }
                 if (_restorePointer && input.Kind is "left-down" or "left-up") RestorePointer?.Invoke(input);
                 if (_tracePointer || _trackTaskInput) PointerObserved?.Invoke(input);
                 if (input.Target == 0 || AutomationGuard.IsUtility(input.Target)) return;
@@ -370,6 +449,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _awaitingPointerUp = false;
         var active = new ActiveGesture(hwnd, pid, rect, GetWorkArea(hwnd), now, samples);
         _activeGesture = active;
+        if (_predictPointer) ResetPointerApproach();
         GestureStarted?.Invoke(hwnd);
         TouchManipulation(hwnd, now, impulse: 0.45);
         if (_enabled || _previewEnabled) _dragTimer.Start();

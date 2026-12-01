@@ -62,8 +62,13 @@ internal static class OpeningPlacementChecks
                 scheduler.Observe(scene, 5640, true, openingReady: true) == null &&
                 scheduler.Observe(scene, 5660, false, openingReady: true)?.Trigger == LayoutTrigger.WorkspaceChange,
                 "an opening can dispatch on the first free observation while navigation and pointer ownership still gate it");
-            history.Dispatched(opening!);
-            check(history.OpeningFor(scene, 5630) == null && !history.OpeningStillIdle(opening!, 5630, 5610),
+            scheduler.RequestCurrent(5670, WorkspaceChangeCause.Membership);
+            var retried = history.OpeningFor(scene, 5800);
+            check(retried == opening && scheduler.Observe(scene, 5800, false, openingReady: retried != null) != null &&
+                history.OpeningStillIdle(retried!, 5800, 5599) && !history.OpeningStillIdle(retried!, 5800, 5790),
+                "a deferred collision can retry inside the cooldown, with fresh input protecting the incoming window");
+            history.Dispatched(retried!);
+            check(history.OpeningFor(scene, 5810) == null && !history.OpeningStillIdle(opening!, 5810, 5790),
                 "an opening is single-use and a later keyboard pulse withdraws placement");
             history.Visit(2, 22, 6400);
             history.Visit(1, 11, 7000);

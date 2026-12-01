@@ -224,6 +224,25 @@ Smart v2.4 的普通候选可在 `Breakdown.Interruption` 查看已经计入总�
 
 本地求解从逐窗滚动和前台插入点连续移动估计搬动的打断成本。近期后台滚动还可以作为同屏参考窗的使用证据。个人模型只在原有手动摆放样本通过核实时用这些数据区分 ScrollReading 与 BackgroundReading 场景。候选成本可以回放；输入事件不能单独授权移动或训练几何偏好。
 
+### 按下左键前，鼠标正靠近哪扇窗
+
+标准档和完整档根据近期的鼠标移动，短时预测同屏一扇已露出的普通后台窗。自动整理若会移动该窗或遮住预计落点，会在提交前复核。移动鼠标本身不会发起整理。预测以窗为单位，命中只说明点中了同一扇窗，无法判断具体按钮、用户是否打算切换任务，或短暂保留原位是否帮到了用户。
+
+在快照的 `interactions-snapshot.jsonl` 或长期记录的 `interactions-*.jsonl` 中筛选 `Kind = "pointer-prediction"`。每条对应一次被观测的物理鼠标左键按下。外层 `Tick`、`Point`、`Handle`、`ProcessId` 来自按下事件。窗口身份取当时命中控件所属的根窗。内层 `PointerPrediction` 仅使用按下之前已发布且仍有效的预测。长期记录暂停时，已开启的快照追溯和正在采集的快照仍可保留事件。
+
+提交前因落点冲突而推迟布局时，另记一条 `pointer-layout-deferred`，保留决定时刻、预测窗口的句柄和 PID 及预计落点。可按会话、时刻和窗口身份与后续按下对照。这条记录只证明整理曾推迟，点击覆盖率和准确率均以实际按下为准。
+
+| `Outcome` | 含义 |
+|---|---|
+| `hit` | 预测的根窗句柄和 PID 均与实际命中相同。 |
+| `miss` | 有有效预测和实际标签，两者指向不同窗口。 |
+| `abstained` | 实际根窗和 PID 已知，按下前没有有效预测。点击前台窗口也可能落入这一项。 |
+| `unlabeled` | 实际根窗或 PID 未知，单列计数。 |
+
+快照 `summary.txt` 的 `Covered/labeled` 为 (hit + miss) / (hit + miss + abstained)。分母包括记录到的前台及其他已知根窗上的左键按下，因此它衡量的是所有已标注按下中的预测覆盖率。`Correct/guessed` 为 hit / (hit + miss)。两项均排除 unlabeled，分母为零表示没有可评估的样本。
+
+有预测时，`PredictedHandle` 和 `PredictedProcessId` 标识预测窗口，`PredictedPoint` 是当时估计的屏幕落点。`SampleTick` 为最近一次贡献轨迹的移动采样时刻。`FirstIssuedTick` 为同一段轨迹首次实际发布该目标预测的时刻。`LeadMs` 等于按下的 `Tick` 减去 `FirstIssuedTick`，连续更新同一目标不会重算起点。摘要给出命中样本的提前量中位数。复验时一起报告覆盖率、准确率和样本数，并查看快照的交互丢弃计数。旧录制和未捕获时段不提供这组指标。
+
 ## 第 12 版整理请求
 
 每组的 AxisCoverage 按 Ids 中从零起的 WindowIndex 保存 X、Y、Width、Height 候选值。Generated 是实际试过的值，Feasible 是至少有一个通过约束及反馈检查的方案含有该值。四个轴分别出现，不保证其组合是可行方案。缺字段表示当时没有完整观测。对保留原边界的候选，Held.Axes 表示试着恢复的坐标和尺寸，GainFromMoving 为保留原边界的成本减去对照方案成本。正值表示多动这些边界有模型收益，遇到约束则给出拒绝原因。接缝的评分单位是像素。

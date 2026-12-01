@@ -89,19 +89,27 @@ internal static class ReadingFocusChecks
         var firstHint = FirstHint(small);
         var firstPlan = LayoutDispatch.Create(LayoutRoute.Smart, new VisibilityAnalyzer().SelectForManualArrange([small], true),
             new(), null, [small], new(Focus: visit, Attention: active, WindowHints: [firstHint]));
-        check(first.TakeInitialPlacement(small, visit, 1500) && !first.TakeInitialPlacement(small, visit, 1550) &&
+        var deferred = first.PrepareInitialPlacement(small, visit, 1500);
+        var retried = first.PrepareInitialPlacement(small, visit, 1550);
+        retried?.Invoke();
+        check(deferred != null && retried != null && first.PrepareInitialPlacement(small, visit, 1600) == null &&
             firstHint is { InitialTextPlacement: true, TextFocus: false } &&
             firstPlan.Moves.Any(m => m.TargetVisualRect.Width > small.VisualRect.Width) &&
             FirstHint(small, 1) is { TextFocus: false, InitialTextPlacement: true } && FirstHint(main).TextFocus,
             "a genuinely new undersized document gets one placement at scheduler time including a default caret, while a readable frame stays protected");
         var input = NewVisit();
+        check(input.PrepareInitialPlacement(small, identity, 1150) != null,
+            "an idle new window can defer its original placement without consuming the opportunity");
         input.Interact(1, small.ProcessId, 1200);
         var returning = NewVisit();
         returning.Visit(2, source.ProcessId, 1120);
         returning.Visit(1, small.ProcessId, 1200);
-        check(!input.TakeInitialPlacement(small, identity, 1500) &&
-            !returning.TakeInitialPlacement(small, identity, 1500) && !NewVisit().TakeInitialPlacement(small, navigation, 1500) &&
-            !NewVisit().TakeInitialPlacement(small, identity, 3500) && !NewVisit().TakeInitialPlacement(small, identity, 1500, 1150),
+        var expired = NewVisit();
+        var rejected = NewVisit();
+        check(input.PrepareInitialPlacement(small, identity, 1500) == null &&
+            returning.PrepareInitialPlacement(small, identity, 1500) == null && rejected.PrepareInitialPlacement(small, navigation, 1500) == null &&
+            rejected.PrepareInitialPlacement(small, identity, 1600) == null && expired.PrepareInitialPlacement(small, identity, 1500) != null &&
+            expired.PrepareInitialPlacement(small, identity, 3500) == null && NewVisit().PrepareInitialPlacement(small, identity, 1500, 1150) == null,
             "input, a return visit, a linked opening or an expired birth preserves reading position");
 
         var data = RecordedTaskSignals.From(new(WindowHints: [Hint(WindowUseRole.Unknown, caret: 1)!]),

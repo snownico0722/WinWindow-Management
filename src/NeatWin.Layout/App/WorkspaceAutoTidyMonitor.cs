@@ -26,6 +26,8 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     internal nint WorkingForeground => _scheduler.WorkingForeground;
     internal bool WatchingWorkspace => _hooks.Count != 0;
     internal AutomaticLayoutMode Mode => _scheduler.Mode;
+    // 指针采样只读消息线程上最近一次实测的外框和层序；缺少现场时等待正常观察。
+    internal IReadOnlyList<WindowSnapshot> ObservedDesktop { get; private set; } = [];
 
     internal WorkspaceAutoTidyMonitor(Func<bool, IReadOnlyList<WindowSnapshot>> capture, Func<bool> busy, ForegroundHistory focus, TaskSurfaces surfaces,
         Func<WindowSnapshot, string, long?>? recordChange = null)
@@ -42,6 +44,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     {
         _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds;
         RemoveHooks();
+        ObservedDesktop = [];
         _focus.ResetRestoreMemory(); // 切档期间可能有未观察到的手摆或换屏。
         var baseline = _capture(true);
         _modeSince = Environment.TickCount64;
@@ -64,6 +67,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 }
                 _hooks.Add(hook);
             }
+            if (!NativeWindowActivity.SuspendsWorkspace(NativeMethods.GetForegroundWindow())) ObservedDesktop = baseline;
             if (arrangeNow && AutomaticLayoutPolicy.WatchesWorkspace(mode)) { _scheduler.RequestCurrent(Environment.TickCount64); _timer.Start(); }
         }
         return true;
@@ -71,21 +75,34 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
 
     internal void CancelLocalGesture() => _scheduler.CancelLocalGesture();
 
-    internal void GestureStarted(nint handle) => _scheduler.GestureStarted(handle);
+    internal void GestureStarted(nint handle)
+    {
+        ObservedDesktop = [];
+        _scheduler.GestureStarted(handle);
+    }
     internal void GestureCompleted(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> releasedDesktop)
     {
         if (_disposed || !AutomaticLayoutPolicy.UsesFullPlanner(Mode)) return;
         _scheduler.GestureCompleted(gesture, Environment.TickCount64);
         if (_scheduler.PendingRelease != null) ObserveAndDispatch(releasedDesktop);
-        else if (_scheduler.HasPending) ScheduleNextObservation();
+        else
+        {
+            if (WatchingWorkspace)
+                ObservedDesktop = NativeWindowActivity.SuspendsWorkspace(NativeMethods.GetForegroundWindow()) ? [] : releasedDesktop;
+            if (_scheduler.HasPending) ScheduleNextObservation();
+        }
     }
     internal void PointerReleased()
     {
         if (!_disposed && _scheduler.PendingRelease != null) ObserveAndDispatch();
     }
 
-    internal void ApplicationRequested(IReadOnlyList<WindowSnapshot> before, IntentLayoutPlan plan) =>
+    internal void ApplicationRequested(IReadOnlyList<WindowSnapshot> before, IntentLayoutPlan plan)
+    {
+        // 即将提交的移动或层序会使旧命中区域失效；不把计划坐标当作应用已接受的位置。
+        if (plan.Moves.Count > 0 || plan.Layers.Count > 0) ObservedDesktop = [];
         _scheduler.ApplicationRequested(before, plan, Environment.TickCount64);
+    }
 
     internal void RequestCurrent(WorkspaceChangeCause cause = WorkspaceChangeCause.Requested)
     {
@@ -126,6 +143,8 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             Interlocked.Exchange(ref _messageQueued, 0);
             if (!_disposed && (AutomaticLayoutPolicy.WatchesWorkspace(Mode) || AutomaticLayoutPolicy.WatchesOpenings(Mode)))
             {
+                // 现有位置或层序可能已变，等下一次合并采样再用于命中判断。
+                ObservedDesktop = [];
                 if (Interlocked.Exchange(ref _foregroundChanged, 0) != 0)
                 {
                     // 前台刚换过，短时缓存仍可能指向上一扇窗。下一次观察直接取现场，让进入的窗口尽早获得正确位置。
@@ -155,6 +174,8 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         {
             if (NativeWindowActivity.SuspendsWorkspace(NativeMethods.GetForegroundWindow()))
             {
+                ObservedDesktop = [];
+                _freshCapture = true;
                 _scheduler.Observe([], Environment.TickCount64, false, desktopFocused: true);
                 _timer.Stop();
                 return;
@@ -181,6 +202,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 }
             }
             var snapshot = releasedDesktop ?? _capture(_freshCapture);
+            if (WatchingWorkspace) ObservedDesktop = snapshot;
             _freshCapture = false;
             // An unexpired property can belong to an earlier layout, including one before a
             // mode switch. Only a NEW stamp attributes an otherwise unknown change to NeatWin;
@@ -216,7 +238,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             else { _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds; }
             if (request is not null) Requested?.Invoke(request with { Opening = opening, LocalOpening = localOpening });
         }
-        catch (Exception ex) { _timer.Stop(); Failed?.Invoke(ex); }
+        catch (Exception ex) { ObservedDesktop = []; _timer.Stop(); Failed?.Invoke(ex); }
     }
     private void RemoveHooks()
     {
@@ -227,6 +249,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     {
         if (_disposed) return;
         _disposed = true; _timer.Stop(); _timer.Dispose(); RemoveHooks();
+        ObservedDesktop = [];
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         SystemEvents.UserPreferenceChanged -= OnPreferencesChanged;
         DestroyHandle(); GC.SuppressFinalize(this);
