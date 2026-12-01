@@ -25,7 +25,7 @@ public sealed record WorkingSurfaceObjective(int Width, int Height, double Value
     internal static WorkingSurfaceObjective?[]? Compile(VisibleWindow[] group, TaskEvidence[] task,
         AttentionTarget[]? goals, TaskLayoutContext ctx, ContentViewport?[] content)
     {
-        if (goals == null || group.Length < 2 || ctx.GeometryOnlyWindow != 0 || ctx.GestureAnchor != 0) return null;
+        if (goals == null || group.Length < 2 || ctx.GeometryOnlyWindow != 0) return null;
         var members = Enumerable.Range(0, group.Length).Where(i =>
             goals[i].Role is AttentionRole.Main or AttentionRole.Reference or AttentionRole.Return ||
             IsGlanceSurface(group[i].Window.Handle, ctx)).ToArray();

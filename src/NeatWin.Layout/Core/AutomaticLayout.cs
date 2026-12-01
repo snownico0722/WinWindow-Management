@@ -1,7 +1,7 @@
 namespace NeatWin.Core;
 
-// 1 和 2 保留旧授权。仅在用户选择新的轻度模式时才启用开窗辅助。
-public enum AutomaticLayoutMode { Off = 0, LightAssist = 1, FullAssist = 2, AutoFullAssist = 3, Light = 5 }
+// 保留已保存的值。1 和 2 继续沿用旧版仅松手授权，5 是工作台上的标准档。
+public enum AutomaticLayoutMode { Off = 0, LightAssist = 1, FullAssist = 2, AutoFullAssist = 3, Standard = 5 }
 public enum LayoutTrigger { Manual, AfterGesture, WorkspaceChange, NewTaskOpening }
 [Flags]
 public enum WorkspaceChangeCause { None = 0, Focus = 1, Membership = 2, Geometry = 4, Order = 8, WindowState = 16, Requested = 32 }
@@ -35,17 +35,18 @@ public static class AutomaticLayoutPolicy
     }
     public static bool WatchesWorkspace(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
     internal static bool AllowsAutomaticDismissal(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
-    internal static bool WatchesOpenings(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.Light;
-    internal static bool UsesFollowHand(AutomaticLayoutMode mode) => mode is AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.Light;
+    internal static bool WatchesOpenings(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.Standard;
+    internal static bool UsesFollowHand(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.LightAssist;
     internal static AutomaticLayoutMode VisibleChoice(AutomaticLayoutMode mode) =>
-        mode is AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.FullAssist ? AutomaticLayoutMode.Light : mode;
-    public static bool UsesFullPlanner(AutomaticLayoutMode mode) => mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.AutoFullAssist;
+        mode is AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.FullAssist ? AutomaticLayoutMode.Standard : mode;
+    public static bool UsesFullPlanner(AutomaticLayoutMode mode) => mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.AutoFullAssist or AutomaticLayoutMode.Standard;
     public static LayoutRoute? Route(AutomaticLayoutMode mode, LayoutTrigger trigger) => trigger == LayoutTrigger.Manual
         ? LayoutRoute.ManualAlgorithm
         : mode switch
         {
-            AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.Light when trigger == LayoutTrigger.AfterGesture => LayoutRoute.LightAssist,
-            AutomaticLayoutMode.Light when trigger == LayoutTrigger.NewTaskOpening => LayoutRoute.LocalOpening,
+            AutomaticLayoutMode.LightAssist when trigger == LayoutTrigger.AfterGesture => LayoutRoute.LightAssist,
+            AutomaticLayoutMode.Standard when trigger == LayoutTrigger.AfterGesture => LayoutRoute.Smart,
+            AutomaticLayoutMode.Standard when trigger == LayoutTrigger.NewTaskOpening => LayoutRoute.LocalOpening,
             AutomaticLayoutMode.FullAssist when trigger == LayoutTrigger.AfterGesture => LayoutRoute.Smart,
             AutomaticLayoutMode.AutoFullAssist => LayoutRoute.Smart,
             _ => null,
@@ -64,7 +65,7 @@ public static class AutomaticLayoutPolicy
         AutomaticLayoutMode.LightAssist => "轻度辅助",
         AutomaticLayoutMode.FullAssist => "完整辅助",
         AutomaticLayoutMode.AutoFullAssist => "完整",
-        AutomaticLayoutMode.Light => "轻度",
+        AutomaticLayoutMode.Standard => "标准",
         _ => "关闭",
     };
     public static string Description(AutomaticLayoutMode mode) => mode switch
@@ -72,7 +73,7 @@ public static class AutomaticLayoutPolicy
         AutomaticLayoutMode.LightAssist => "拖动或缩放后，只小幅修正刚调整的窗口（原逻辑）。",
         AutomaticLayoutMode.FullAssist => "拖动或缩放结束后，运行与手点相同的完整 Smart 整理。",
         AutomaticLayoutMode.AutoFullAssist => "窗口开关、前后台、层级或位置改变后，自动整理工作区。",
-        AutomaticLayoutMode.Light => "拖动、缩放结束或打开新的任务窗口时，只调整这扇窗口的位置和大小。",
+        AutomaticLayoutMode.Standard => "拖动、缩放松手或打开独立任务窗时，整理焦点窗和已充分露出的窗。",
         _ => "不自动改变窗口；仍可点击整理按钮或使用快捷键。",
     };
 }
@@ -212,8 +213,8 @@ public sealed class AutomaticLayoutScheduler
         var changed = UpdateObserved(next, ignored, ignoredOrder);
         if (now >= _ownUntil) _own.Clear();
         bool menuOpen = Surfaces.HasOpenMenu(snapshot, _foreground);
-        // 轻度档只放行经独立开窗证据确认的事件。普通前台、层级或几何变化只更新现场。
-        if (AutomaticLayoutPolicy.WatchesOpenings(Mode) && newTaskOpeningReady && !busy && !_localForeground && !menuOpen &&
+        // 标准档的开窗触发需要独立任务证据。普通前台、层级和几何变化只更新现场。
+        if (_release == null && AutomaticLayoutPolicy.WatchesOpenings(Mode) && newTaskOpeningReady && !busy && !_localForeground && !menuOpen &&
             now >= navigationSettleUntil)
             return new(Mode, LayoutTrigger.NewTaskOpening) { Cause = WorkspaceChangeCause.Membership };
         if (changed != WorkspaceChangeCause.None)
@@ -342,7 +343,7 @@ public sealed class AutomaticLayoutScheduler
 internal static class LayoutDispatch
 {
     internal static string ModelVersion(TidyAlgorithmMode mode) =>
-        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.6";
+        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.7";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)
@@ -350,7 +351,8 @@ internal static class LayoutDispatch
         if (route == LayoutRoute.FullTiling) return FullTilingPlanner.Create(desktop, options);
         if (route == LayoutRoute.LocalOpening)
         {
-            if (context == null || context.LocalPlacementWindow == 0) return new([], [], []);
+            if (context == null || (context.StandardWorkspace ? context.FirstPlacementWindow : context.LocalPlacementWindow) == 0)
+                return new([], [], []);
             context = context with { VideoHint = null };
         }
         if (route is LayoutRoute.Smart or LayoutRoute.LocalOpening) options = options with { AlgorithmMode = TidyAlgorithmMode.Smart };
@@ -363,7 +365,14 @@ internal static class LayoutDispatch
             context = (scene?.Interpret(context, desktop.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0) ?? context)
                 with { Scene = scene };
         }
-        if (route == LayoutRoute.Smart && context != null && IntentLayoutPlanner.CoupledDivider(visible, desktop, context, options) is { } divider)
+        if (context is { AllowGestureAssist: true, GestureAnchor: not 0 })
+        {
+            // 同一松手先尝试手下这扇窗的补正，再决定是否由已有分栏的邻窗承接位移。
+            context = GesturePlacement.Resolve(context.WithCurrentCorrections(desktop), visible, options, reference);
+        }
+        if (context?.StandardWorkspace == true) visible = VisibilityAnalyzer.SelectStandardWorkspace(visible);
+        if (route == LayoutRoute.Smart && context != null && context.GestureTarget == null &&
+            IntentLayoutPlanner.CoupledDivider(visible, desktop, context, options) is { } divider)
             return divider with { Scene = context.Scene };
         var plan = IntentLayoutPlanner.CreateDetailedPlan(visible, options, reference, desktop, context);
         if (context?.VideoHint != null && (context.GeometryOnlyWindow == 0 || context.GeometryOnlyWindow == context.VideoHint.WindowHandle)) plan = VideoAspectPostProcessor.Select(visible, desktop, plan, options, context);

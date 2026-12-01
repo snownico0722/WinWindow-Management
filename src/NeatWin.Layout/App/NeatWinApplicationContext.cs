@@ -326,7 +326,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private bool ConfigureAutomation(AutomaticLayoutMode mode, bool arrangeNow = false)
     {
-        if ((AutomaticLayoutPolicy.UsesFollowHand(mode) || mode == AutomaticLayoutMode.FullAssist) && !_autoTidyManager.IsAvailable) return false;
+        if ((AutomaticLayoutPolicy.UsesFollowHand(mode) || mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.Standard) && !_autoTidyManager.IsAvailable) return false;
         _placementRetryPending = false;
         _gesturePreview.Clear();
         if (!_workspaceMonitor.SetMode(mode, arrangeNow))
@@ -390,7 +390,15 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             var hint = IntentEvidence.Resolve(_referenceStore.Read(), moved.Window.WorkArea, moved.Window.Dpi, DateTimeOffset.UtcNow);
             var personal = SmartPersonalizationState.Default with { PreferredGapPixels = hint.GapPixels };
             var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention);
-            var snapContext = new TaskLayoutContext(Focus: focus, Attention: attention, GestureAnchor: moved.Window.Handle);
+            var reading = ForegroundReading.Read(moved.Window);
+            var snapContext = new TaskLayoutContext(Profile: _taskPreferences.Profile, Focus: focus,
+                Attention: attention, GestureAnchor: moved.Window.Handle, SizeFloors: _recorder.BindSizeFloors(snapshot))
+            {
+                WindowHints = _recorder.LiveHints(snapshot).Select(h => h.Handle == moved.Window.Handle && reading.Caret
+                    ? h with { TextFocus = true } : h).ToArray(),
+            };
+            if (reading.Caret && snapContext.WindowHints.All(h => h.Handle != moved.Window.Handle))
+                snapContext = snapContext with { WindowHints = [.. snapContext.WindowHints, new(moved.Window.Handle, TextFocus: true)] };
             if (_useImportedPlacement && _referenceStore.Rules.Read() is { Scenes.Length: > 0 } rules)
             {
                 // 松手已有明确对象。实例用途只用来选择适用的个人场景，轻度辅助仍只调整手下这扇窗。
@@ -412,7 +420,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _autoTidyManager.SuppressFor(500);
             _workspaceMonitor.ApplicationRequested(snapshot, assisted);
             if (_stopping.IsCancellationRequested) return;
-            var application = _windowManager.ApplyLayout(assisted, interaction.ForegroundWindow, gestureWindow: gesture.WindowHandle, allowsMove: AllowsCurrentReturn);
+            var application = _windowManager.ApplyLayout(assisted, interaction.ForegroundWindow,
+                snapContext with { GestureTarget = target }, gestureWindow: gesture.WindowHandle, allowsMove: AllowsCurrentReturn);
             _focus.Submitted(application.Plan, snapshot, Environment.TickCount64);
             _placementShadow.Submitted(null, application.Plan, Environment.TickCount64);
             _journal.Record(snapshot, application, "follow-hand", releaseInput: gesture, reusedPreview: preview?.Used == true);
@@ -443,6 +452,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         {
             var tiling = route == LayoutRoute.FullTiling;
             bool localOnly = route == LayoutRoute.LocalOpening;
+            bool standardWorkspace = !showActivity && _automaticMode == AutomaticLayoutMode.Standard;
             if (localOnly && (localOpening == null || !AutomaticLayoutPolicy.WatchesOpenings(_automaticMode))) return;
             var effectiveOptions = route is LayoutRoute.Smart or LayoutRoute.LocalOpening
                 ? _tidyOptions with { AlgorithmMode = TidyAlgorithmMode.Smart } : _tidyOptions;
@@ -629,7 +639,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
                     OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
                     FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
-                    LocalPlacementWindow = localOpening?.Incoming.Handle ?? 0,
+                    StandardWorkspace = standardWorkspace,
                     NavigationObservedAt = focus.Navigation is { Length: > 0 } ? focusObservedAt : null,
                     Attention = attention,
                     WindowHints = liveHints,
@@ -683,7 +693,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             else plan = _tidyEngine.CreatePlan(visibleWorkingSet, effectiveOptions);
 
             detailed = detailed is null ? new(plan, [], []) : detailed with { Moves = plan };
-            // 计划的后处理和原生提交都只能使用这扇新窗的几何。不可借强度调节向邻窗或 Z 序扩权。
+            // 用户明确拉回系统动作时，后处理和提交仍受单窗权限约束。
             nint onlyWindow = reclaimContext?.GeometryOnlyWindow ?? 0;
             if (onlyWindow != 0)
             {

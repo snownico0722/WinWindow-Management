@@ -15,6 +15,12 @@ public sealed class VisibilityAnalyzer
         bool rescueOffscreenWindows) =>
         Select(windows, new(), includeStackAccess: false, includeCoveredWindows: true, rescueOffscreenWindows);
 
+    internal static IReadOnlyList<VisibleWindow> SelectStandardWorkspace(IReadOnlyList<VisibleWindow> windows) =>
+        windows.Where(v => v.Window.IsForeground ||
+            // Exclude a title strip or a tiny exposed corner. Both the window fraction and
+            // contiguous workspace area must be substantial enough to use as a work surface.
+            v.VisibleRatio >= .35 && v.LargestVisibleFragmentArea >= v.Window.WorkArea.Area * .05).ToArray();
+
     private static IReadOnlyList<VisibleWindow> Select(IReadOnlyList<WindowSnapshot> windows, VisibilityOptions options,
         bool includeStackAccess, bool includeCoveredWindows, bool rescueOffscreenWindows)
     {

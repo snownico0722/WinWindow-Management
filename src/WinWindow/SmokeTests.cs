@@ -1110,7 +1110,7 @@ internal static class SmokeTests
             "all three mode choices fit to the left of the desktop commands at minimum width");
         Assert(buttons[0].IsChecked == true && shell.Icon is not null, "the workbench starts in manual mode with its application icon");
         var settingsPath = Path.Combine(store.DirectoryPath, "Layout", "settings.json");
-        foreach (var mode in new[] { AutomaticLayoutMode.Light, AutomaticLayoutMode.AutoFullAssist, AutomaticLayoutMode.Off })
+        foreach (var mode in new[] { AutomaticLayoutMode.Standard, AutomaticLayoutMode.AutoFullAssist, AutomaticLayoutMode.Off })
         {
             var option = buttons.Single(b => (string)b.Tag == mode.ToString());
             var selection = (ISelectionItemProvider)new RadioButtonAutomationPeer(option).GetPattern(PatternInterface.SelectionItem)!;
@@ -1118,10 +1118,10 @@ internal static class SmokeTests
             await WaitAsync("footer applies and saves " + mode, () => option.IsChecked == true &&
                 new NeatWin.App.SettingsStore(settingsPath).LoadAutomaticLayoutMode() == mode);
             Assert(buttons.Count(b => b.IsChecked == true) == 1, "only " + mode + " is selected in the footer");
-            if (mode == AutomaticLayoutMode.Light)
+            if (mode == AutomaticLayoutMode.Standard)
             {
                 shell.UpdateLayout();
-                Capture(shell, Path.Combine(output, "footer-light-assist.png"));
+                Capture(shell, Path.Combine(output, "footer-standard.png"));
                 var reopened = new MainWindow(new StateStore(store.DirectoryPath), testMode: true);
                 try
                 {

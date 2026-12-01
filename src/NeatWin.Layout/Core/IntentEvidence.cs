@@ -97,13 +97,13 @@ public static class IntentEvidence
 
     public static IntentHint Resolve(IntentReferenceDocument? document, RectI area, uint dpi, DateTimeOffset now)
     {
-        var scale = Math.Clamp(dpi, 48u, 768u) / 96.0;
         var samples = Normalize(document, now).Samples.Where(s => s.Context == ContextFor(area)).ToArray();
         var related = Normalize(document, now).Relations?.Where(s => s.Context == ContextFor(area)).ToArray() ?? [];
         var dispersed = related.Length >= 6 && related.Select(s => s.Time.ToUnixTimeSeconds() / 300).Distinct().Count() >= 3;
         // Geometry observations are weak evidence; never infer satisfaction or semantic importance.
         var stackPreference = dispersed ? Math.Min(0.08, related.Where(s => s.Kind == "stack").Sum(s => Math.Pow(0.5, (now - s.Time).TotalDays / 14)) / 160.0) : 0;
-        var fallback = new IntentHint((int)Math.Round(8 * scale), 0, 0, 0.22, stackPreference);
+        // 普通相邻布局直接贴边。旧间隙样本仍可用于判断证据的分散程度。
+        var fallback = new IntentHint(0, 0, 0, 0.22, stackPreference);
         if (samples.Length < 6 || samples.Select(s => s.Time.ToUnixTimeSeconds() / 300).Distinct().Count() < 3)
             return fallback;
         var sorted = samples.Select(s => s.GapDip).Order().ToArray();
@@ -112,9 +112,8 @@ public static class IntentEvidence
         var effectiveCount = samples.Sum(s => Math.Pow(0.5, (now - s.Time).TotalDays / 14));
         var confidence = Math.Min(0.25, effectiveCount / 80) / (1 + deviation / 8);
         // At most 25% reference influence; never import learned preserve/movement/resize penalties.
-        var gapDip = Math.Clamp(8 + confidence * (median - 8), 6, 14);
         var horizontal = samples.Average(s => s.Horizontal ? 1.0 : -1.0);
-        return new((int)Math.Round(gapDip * scale), horizontal, confidence, 0.22, stackPreference);
+        return new(0, horizontal, confidence, 0.22, stackPreference);
     }
 
     internal static IEnumerable<RectI> StationaryNeighbors(WindowAdjustmentObservation observation)

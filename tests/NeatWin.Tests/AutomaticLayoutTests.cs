@@ -19,7 +19,7 @@ public sealed class AutomaticLayoutTests
     [InlineData(1, 1, LayoutRoute.LightAssist)] [InlineData(1, 2, null)]
     [InlineData(2, 1, LayoutRoute.Smart)] [InlineData(2, 2, null)]
     [InlineData(3, 1, LayoutRoute.Smart)] [InlineData(3, 2, LayoutRoute.Smart)]
-    [InlineData(5, 1, LayoutRoute.LightAssist)] [InlineData(5, 2, null)] [InlineData(5, 3, LayoutRoute.LocalOpening)]
+    [InlineData(5, 1, LayoutRoute.Smart)] [InlineData(5, 2, null)] [InlineData(5, 3, LayoutRoute.LocalOpening)]
     public void PublicModesAndLegacyValuesHaveDistinctTriggerContracts(int mode, int trigger, LayoutRoute? route) =>
         Assert.Equal(route, AutomaticLayoutPolicy.Route((AutomaticLayoutMode)mode, (LayoutTrigger)trigger));
 
@@ -31,7 +31,7 @@ public sealed class AutomaticLayoutTests
 
     [Theory]
     [InlineData(AutomaticLayoutMode.Off, false)]
-    [InlineData(AutomaticLayoutMode.Light, false)]
+    [InlineData(AutomaticLayoutMode.Standard, false)]
     [InlineData(AutomaticLayoutMode.LightAssist, false)]
     [InlineData(AutomaticLayoutMode.FullAssist, false)]
     [InlineData(AutomaticLayoutMode.AutoFullAssist, true)]
@@ -39,7 +39,7 @@ public sealed class AutomaticLayoutTests
         Assert.Equal(permitted, AutomaticLayoutPolicy.AllowsAutomaticDismissal(mode));
 
     [Fact]
-    public void LightRequiresAnIdleFirstForegroundVisitToANewIndependentWindow()
+    public void StandardRequiresAnIdleFirstForegroundVisitToANewIndependentWindow()
     {
         var old = W(1) with { IsForeground = false };
         var front = W(2, 300) with { IsForeground = true };
@@ -55,7 +55,7 @@ public sealed class AutomaticLayoutTests
         history.Visit(front.Handle, front.ProcessId, 1250);
         Assert.Null(history.NewTaskOpeningFor([old, front with { Owner = old.Handle }], 1260));
         var opening = Assert.IsType<ForegroundHistory.NewTaskOpening>(history.NewTaskOpeningFor(desktop, 1260));
-        var scheduler = Scheduler(AutomaticLayoutMode.Light, old);
+        var scheduler = Scheduler(AutomaticLayoutMode.Standard, old);
         scheduler.RequestCurrent(1260);
         Assert.Null(scheduler.Observe(desktop, 1260, false));
         Assert.False(scheduler.HasPending);

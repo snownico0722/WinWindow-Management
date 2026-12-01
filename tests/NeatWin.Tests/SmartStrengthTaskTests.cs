@@ -39,7 +39,7 @@ public sealed class SmartStrengthTaskTests
     public void AnAlignedDeskAndAnUnobstructedLoneWindowDoNotNeedAnotherLayout(SmartTidyStrength strength)
     {
         var first = Window(1, new(90, 80, 650, 580));
-        WindowSnapshot[] windows = [first, Window(2, new(748, 80, 650, 580))];
+        WindowSnapshot[] windows = [first, Window(2, new(740, 80, 650, 580))];
         Assert.Equal(windows, Arranged(windows, strength));
         Assert.Equal(new[] { first }, Arranged([first], strength));
     }

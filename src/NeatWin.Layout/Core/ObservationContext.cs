@@ -156,7 +156,9 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     RecordedDividerRelease? DividerRelease = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     Dictionary<int, string>? InstanceUses = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SolverRating[]? SolverRatings = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SolverRating[]? SolverRatings = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool StandardWorkspace = false)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -213,7 +215,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.RecentGesture is { Kind: ManualGestureKind.Resize or ManualGestureKind.MoveAndResize } release && release.WindowHandle == context.GestureAnchor
                 ? new(release.StartRect, release.EndRect, release.WorkArea) : null,
             context.InstanceUses?.Where(e => Id(e.Key) != 0).ToDictionary(e => Id(e.Key), e => e.Value),
-            context.SolverRatings is { Length: > 0 } ratings ? ratings : null);
+            context.SolverRatings is { Length: > 0 } ratings ? ratings : null, context.StandardWorkspace);
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -229,6 +231,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             Navigation?.Hops.Where(h => h.SourceRole is "waiting" or "return").Select(h => (nint)h.Source).ToArray(),
             Navigation?.Hops.Select(h => new NavigationHop(h.Source, h.Target, h.Evidence, h.AgeMilliseconds)).ToArray()),
         NavigationObservedAt = Navigation?.ObservedAt, FirstPlacementWindow = FirstPlacementWindow, OriginSide = OriginSide,
+        StandardWorkspace = StandardWorkspace,
         WorkspaceCause = Enum.TryParse<WorkspaceChangeCause>(WorkspaceCause, out var cause) ? cause : WorkspaceChangeCause.None,
         WindowHints = Hints.Select(h => new TaskWindowHint(h.Id, h.Passive, ProtectedRegions: h.Regions,
             Anchor: h.Anchor, MediaCompanion: h.Media, Role: h.Role, FloatingAffinity: h.FloatingAffinity, TextFocus: h.TextFocus, InitialTextPlacement: h.InitialTextPlacement)).ToArray(),

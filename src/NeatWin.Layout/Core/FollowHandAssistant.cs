@@ -2,7 +2,7 @@ namespace NeatWin.Core;
 
 /// <summary>
 /// Smart behavior B: interpret a just-finished manual move/resize and, only when the intent is
-/// sufficiently clear, complete a nearby spatial alignment at the released size. This follows the small snap
+/// sufficiently clear, complete a nearby spatial alignment at the released edge. This follows the small snap
 /// zones + speed gating used by mature window movers, then adds short kinematic evidence and a
 /// bounded personal target prior learned from the user's own raw mouse-up rectangles.
 /// </summary>
@@ -63,8 +63,31 @@ internal static class FollowHandAssistant
         var speedGate = SpeedGate(endSpeedDip);
         Candidate? best = null;
         double bestScore = double.NegativeInfinity, bestBias = 0, bestPenalty = 0;
-        foreach (var candidate in candidates)
+        bool keepWrap = task?.HoldsTextView(moved.Window) == true;
+        foreach (var generated in candidates)
         {
+            var candidate = generated;
+            if (keepWrap && (candidate.Target.Width != gesture.EndRect.Width || candidate.Target.Height != gesture.EndRect.Height))
+            {
+                // 手摆正在使用的正文时，松手的换行宽度应保留。只在能完整放回工作区时对齐外框。
+                var end = gesture.EndRect;
+                var edge = candidate.Target;
+                int dx = edge.Left - end.Left + edge.Right - end.Right;
+                int dy = edge.Top - end.Top + edge.Bottom - end.Bottom;
+                var aligned = end with { X = end.X + dx, Y = end.Y + dy };
+                var area = gesture.WorkArea;
+                if (aligned.Intersect(area) != aligned ||
+                    dx > 0 && end.Left == area.Left || dx < 0 && end.Right == area.Right ||
+                    dy > 0 && end.Top == area.Top || dy < 0 && end.Bottom == area.Bottom) continue;
+                candidate = candidate with { Target = aligned };
+            }
+            if (task != null && (candidate.Target.Width != gesture.EndRect.Width || candidate.Target.Height != gesture.EndRect.Height))
+            {
+                var floor = task.MinimumSize(moved.Window.Handle);
+                if (!task.Preferences.AllowUsefulResize ||
+                    candidate.Target.Width < Math.Min(gesture.EndRect.Width, Math.Max(floor.Width, options.MinimumWidth * scale)) ||
+                    candidate.Target.Height < Math.Min(gesture.EndRect.Height, Math.Max(floor.Height, options.MinimumHeight * scale))) continue;
+            }
             if (!IsUsable(candidate.Target, gesture.WorkArea))
             {
                 continue;
@@ -81,11 +104,7 @@ internal static class FollowHandAssistant
 
             var proximity = Math.Clamp(1.0 - (correction / Math.Max(8.0, radius * 2.2)), 0, 1);
             var kinematic = KinematicIntentBonus(gesture, candidate.Target);
-            var attentionPenalty = AttentionConflictPenalty(
-                moved,
-                candidate.Target,
-                visibleWindows,
-                interaction);
+            var attentionPenalty = AttentionConflictPenalty(moved, candidate.Target, visibleWindows, interaction, task);
             var personalBias = SmartPersonalizationLearner.FollowBias(personalization, candidate.Kind);
 
             var score =
@@ -293,7 +312,7 @@ internal static class FollowHandAssistant
             }
         }
         else if (moved.IsResizable && !gesture.WorkArea.IsEmpty)
-            AddResizeTranslations(choices, gesture, neighbor, gap, radius, scale);
+            AddResizeEdges(choices, gesture, neighbor, radius, scale);
     }
 
     private static void AddScreenCandidates(
@@ -379,58 +398,64 @@ internal static class FollowHandAssistant
         }
     }
 
-    // Keep the dimensions at mouse-up. A changed edge may approach a meaningful boundary or
-    // move the center off its previous alignment. Only translate along the edited dimension.
-    private static void AddResizeTranslations(ICollection<Candidate> candidates, ManualWindowGesture gesture,
-        RectI? neighbor, int gap, int radius, double scale)
+    // 只替用户收尾刚拖过的边。另一侧可能已经贴屏，整窗平移会破坏这个锚点。
+    private static void AddResizeEdges(ICollection<Candidate> candidates, ManualWindowGesture gesture,
+        RectI? neighbor, int radius, double scale)
     {
         var start = gesture.StartRect;
         var end = gesture.EndRect;
         var area = gesture.WorkArea;
-        void Consider(bool horizontal, double previous, double current, double anchor, FollowHandTargetKind kind, bool keepCenter = false)
+        void Consider(int previous, int current, int anchor, FollowHandTargetKind kind, Func<int, RectI> correct)
         {
-            int changed = Math.Abs(horizontal ? end.Width - start.Width : end.Height - start.Height);
-            int shift = (int)Math.Round(anchor - current);
-            if (changed < 16 * scale || Math.Abs(previous - current) < 4 * scale || shift == 0 ||
-                Math.Abs(shift) > Math.Min(radius, changed * .55 + 1)) return;
-            bool approached = Math.Abs(previous - anchor) >= Math.Abs(shift) + 4 * scale;
-            if (!approached && !(keepCenter && Math.Abs(previous - anchor) <= 4 * scale)) return;
-            var target = horizontal ? end with { X = end.X + shift } : end with { Y = end.Y + shift };
+            var travel = Math.Abs(current - previous);
+            var shift = Math.Abs(anchor - current);
+            if (travel < 8 * scale || shift == 0 || shift > Math.Min(radius, travel * .55 + 1) ||
+                Math.Abs(previous - anchor) < shift + 4 * scale) return;
+            var target = correct(anchor);
             if (target.Intersect(area) == target)
                 Add(candidates, kind, target, kind == FollowHandTargetKind.NeighborGap ? 1.08 : 1.0);
         }
 
-        if (neighbor == null)
+        void Left(int anchor, FollowHandTargetKind kind) => Consider(start.Left, end.Left, anchor, kind,
+            x => end with { X = x, Width = end.Right - x });
+        void Right(int anchor, FollowHandTargetKind kind) => Consider(start.Right, end.Right, anchor, kind,
+            x => end with { Width = x - end.Left });
+        void Top(int anchor, FollowHandTargetKind kind) => Consider(start.Top, end.Top, anchor, kind,
+            y => end with { Y = y, Height = end.Bottom - y });
+        void Bottom(int anchor, FollowHandTargetKind kind) => Consider(start.Bottom, end.Bottom, anchor, kind,
+            y => end with { Height = y - end.Top });
+
+        if (neighbor is not { } other)
         {
-            Consider(true, start.Left, end.Left, area.Left, FollowHandTargetKind.ScreenEdge);
-            Consider(true, start.Right, end.Right, area.Right, FollowHandTargetKind.ScreenEdge);
-            Consider(false, start.Top, end.Top, area.Top, FollowHandTargetKind.ScreenEdge);
-            Consider(false, start.Bottom, end.Bottom, area.Bottom, FollowHandTargetKind.ScreenEdge);
-            // Approaching both edges of one display corner supplies independent evidence on
-            // each axis. Complete both together within the same travel budget as a single edge.
-            var horizontalEdge = candidates.Where(c => c.Target.X != end.X).MinBy(c => Math.Abs(c.Target.X - end.X));
-            var verticalEdge = candidates.Where(c => c.Target.Y != end.Y).MinBy(c => Math.Abs(c.Target.Y - end.Y));
-            if (horizontalEdge != null && verticalEdge != null)
+            Left(area.Left, FollowHandTargetKind.ScreenEdge);
+            Right(area.Right, FollowHandTargetKind.ScreenEdge);
+            Top(area.Top, FollowHandTargetKind.ScreenEdge);
+            Bottom(area.Bottom, FollowHandTargetKind.ScreenEdge);
+            // 一次角拖会同时移动两边，可以一起对齐，并保留另一个角。
+            var horizontal = candidates.FirstOrDefault(c => c.Target.Width != end.Width)?.Target;
+            var vertical = candidates.FirstOrDefault(c => c.Target.Height != end.Height)?.Target;
+            if (horizontal is { } x && vertical is { } y)
             {
-                var corner = end with { X = horizontalEdge.Target.X, Y = verticalEdge.Target.Y };
+                var corner = new RectI(x.X, y.Y, x.Width, y.Height);
                 if (RectDistance(end, corner) <= radius)
                     Add(candidates, FollowHandTargetKind.ScreenEdge, corner, 1.65);
             }
-
-            Consider(true, CenterX(start), CenterX(end), CenterX(area), FollowHandTargetKind.EdgeAlignment, keepCenter: true);
-            Consider(false, CenterY(start), CenterY(end), CenterY(area), FollowHandTargetKind.EdgeAlignment, keepCenter: true);
+            // 固定边已经贴屏时，屏幕中线也是可见的分栏目标。
+            if (Math.Abs(end.Left - area.Left) <= 4 * scale) Right(area.Left + area.Width / 2, FollowHandTargetKind.WorkAreaRatio);
+            if (Math.Abs(end.Right - area.Right) <= 4 * scale) Left(area.Left + area.Width / 2, FollowHandTargetKind.WorkAreaRatio);
+            if (Math.Abs(end.Top - area.Top) <= 4 * scale) Bottom(area.Top + area.Height / 2, FollowHandTargetKind.WorkAreaRatio);
+            if (Math.Abs(end.Bottom - area.Bottom) <= 4 * scale) Top(area.Top + area.Height / 2, FollowHandTargetKind.WorkAreaRatio);
             return;
         }
-        var other = neighbor.Value;
         if (end.VerticalOverlapRatio(other) >= .25)
         {
-            Consider(true, start.Right, end.Right, other.Left - gap, FollowHandTargetKind.NeighborGap);
-            Consider(true, start.Left, end.Left, other.Right + gap, FollowHandTargetKind.NeighborGap);
+            Right(other.Left, FollowHandTargetKind.NeighborGap);
+            Left(other.Right, FollowHandTargetKind.NeighborGap);
         }
         if (end.HorizontalOverlapRatio(other) >= .25)
         {
-            Consider(false, start.Bottom, end.Bottom, other.Top - gap, FollowHandTargetKind.NeighborGap);
-            Consider(false, start.Top, end.Top, other.Bottom + gap, FollowHandTargetKind.NeighborGap);
+            Bottom(other.Top, FollowHandTargetKind.NeighborGap);
+            Top(other.Bottom, FollowHandTargetKind.NeighborGap);
         }
     }
 
@@ -472,31 +497,34 @@ internal static class FollowHandAssistant
         return Math.Clamp((cosine + 1.0) / 2.0, 0, 1);
     }
 
-    private static double AttentionConflictPenalty(
-        VisibleWindow moved,
-        RectI target,
-        IReadOnlyList<VisibleWindow> visibleWindows,
-        SmartInteractionContext interaction)
+    private static double AttentionConflictPenalty(VisibleWindow moved, RectI target,
+        IReadOnlyList<VisibleWindow> visibleWindows, SmartInteractionContext interaction, TaskLayoutContext? task)
     {
         var penalty = 0.0;
+        var source = moved.Window;
         foreach (var other in visibleWindows)
         {
-            if (other.Window.Handle == moved.Window.Handle)
-            {
-                continue;
-            }
+            var peer = other.Window;
+            if (peer.Handle == source.Handle) continue;
 
-            var overlap = target.Intersect(other.Window.VisualRect).Area;
-            if (overlap <= 0)
-            {
-                continue;
-            }
-
-            var smaller = Math.Max(1L, Math.Min(target.Area, other.Window.VisualRect.Area));
-            var ratio = (double)overlap / smaller;
-            penalty += ratio * (0.45 + interaction.AttentionFor(other.Window.Handle));
+            // 现有的叠放已经属于用户的落点。只计算候选新遮住的部分，并按被遮窗口的用途计价。
+            bool peerOnTop = peer.ZOrder < source.ZOrder;
+            var covered = peerOnTop ? source : peer;
+            var hint = task?.WindowHints?.FirstOrDefault(h => h.Handle == covered.Handle);
+            var regions = task == null ? [] : IntentLayoutPlanner.ProtectedRegions(covered, task);
+            var oldContent = covered.VisualRect;
+            var nextContent = peerOnTop ? target : oldContent;
+            var oldCover = peerOnTop ? peer.VisualRect : source.VisualRect;
+            var nextCover = peerOnTop ? peer.VisualRect : target;
+            static double Covered(RectI region, RectI cover) =>
+                region.Intersect(cover).Area / (double)Math.Max(1, region.Area);
+            var loss = regions.Length == 0
+                ? Covered(nextContent, nextCover) - Covered(oldContent, oldCover)
+                : regions.Max(r => Covered(r.Project(nextContent), nextCover) - Covered(r.Project(oldContent), oldCover));
+            var weight = covered.IsForeground ? 2.0 : hint is { PassiveVisual: true } or { MediaCompanion: true }
+                ? 1.2 : .30 + interaction.AttentionFor(covered.Handle);
+            penalty += Math.Max(0, loss) * weight;
         }
-
         return Math.Clamp(penalty, 0, 2.0);
     }
 

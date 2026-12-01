@@ -25,7 +25,7 @@ internal static class GesturePlacement
         var travel = Math.Max(Math.Max(Math.Abs(dx), Math.Abs(dy)), Math.Max(
             Math.Abs(a.Right - gesture.StartRect.Right), Math.Abs(a.Bottom - gesture.StartRect.Bottom)));
         // 轻微挪动常用于微调。按 DPI 换算位移，避免同一个动作在高缩放显示器上意外触发贴边或放大。
-        if (travel < 24 * scale) return context;
+        if (travel < (gesture.Kind == ManualGestureKind.Move ? 24 : 8) * scale) return context;
         var (left, right, center) = preview?.Exact(gesture) == true ? preview.Directions() : Directions(gesture, scale);
         int centerX = area.Left + area.Width / 2;
         RectI target;
@@ -82,12 +82,13 @@ internal static class GesturePlacement
         }
         else
         {
-            // Follow-hand can slide the released frame into alignment while keeping its new size.
+            // 缩放只修正已拖动的边。露出的邻窗可以提供边界，本身无需获得移动权限。
             var neighborhood = visible.Where(v => v.Window.MonitorHandle == window.MonitorHandle &&
-                (v.Window.Handle == window.Handle || v.Window.Handle == context.Focus?.Companion || context.HasRecentInput(v.Window.Handle))).ToArray();
+                (v.Window.Handle == window.Handle || v.Window.Handle == context.Focus?.Companion || context.HasRecentInput(v.Window.Handle) ||
+                    gesture.Kind != ManualGestureKind.Move && !v.Window.IsTopmost && v.VisibleRatio >= .25)).ToArray();
             var hint = IntentEvidence.Resolve(reference, area, window.Dpi == 0 ? 96u : window.Dpi, DateTimeOffset.UtcNow);
             var snap = FollowHandAssistant.Decide(gesture, neighborhood, options, SmartInteractionContext.Empty,
-                SmartPersonalizationState.Default with { PreferredGapPixels = hint.GapPixels }, preview);
+                SmartPersonalizationState.Default with { PreferredGapPixels = hint.GapPixels }, preview, context);
             if (!snap.ShouldApply || gesture.Kind == ManualGestureKind.Move &&
                 snap.TargetKind == FollowHandTargetKind.ScreenEdge) return context;
             target = snap.TargetRect;

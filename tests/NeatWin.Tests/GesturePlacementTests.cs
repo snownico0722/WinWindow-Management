@@ -58,13 +58,13 @@ public sealed class GesturePlacementTests
     }
 
     [Fact]
-    public void ResizingKeepsTheReleasedSizeAndFinishesTheApproachedScreenEdgeOnce()
+    public void ResizingKeepsTheOppositeEdgeAndFinishesTheApproachedScreenEdgeOnce()
     {
         var window = Window(1, new(1058, 190, 950, 517));
         var gesture = Drag(window, window.VisualRect with { Width = 810 }) with { Kind = ManualGestureKind.Resize };
         var (session, plan) = Arrange([window], gesture);
         var target = Assert.Single(plan.Moves).TargetVisualRect;
-        Assert.Equal(window.VisualRect with { X = Area.Right - window.VisualRect.Width }, target);
+        Assert.Equal(window.VisualRect with { Width = Area.Right - window.VisualRect.Left }, target);
         Assert.Equal(target, Light([window], gesture).TargetRect);
         session.Requested([window], plan, Now.AddSeconds(.5));
         var settled = TaskLayoutSession.Project([window], plan);
@@ -79,14 +79,13 @@ public sealed class GesturePlacementTests
     }
 
     [Fact]
-    public void ResizingTowardACompanionClosesTheGapWithOneTranslation()
+    public void ResizingTowardACompanionClosesTheGapFromTheEditedEdge()
     {
         var main = Window(1, new(200, 140, 705, 470));
         var peer = Window(2, new(925, 155, 590, 590)) with { IsResizable = false };
         var gesture = Drag(main, main.VisualRect with { Width = 604 }) with { Kind = ManualGestureKind.Resize };
         var projected = TaskLayoutSession.Project([main, peer], Arrange([main, peer], gesture).Plan);
-        var desiredX = peer.VisualRect.Left - (int)SmartPersonalizationState.Default.PreferredGapPixels - main.VisualRect.Width;
-        Assert.Equal(main.VisualRect with { X = desiredX }, projected[0].VisualRect);
+        Assert.Equal(main.VisualRect with { Width = peer.VisualRect.Left - main.VisualRect.Left }, projected[0].VisualRect);
         var light = Light([main, peer], gesture);
         Assert.Equal(FollowHandTargetKind.NeighborGap, light.TargetKind);
         Assert.Equal(projected[0].VisualRect, light.TargetRect);
@@ -94,34 +93,33 @@ public sealed class GesturePlacementTests
         var reference = new IntentReferenceDocument(1, Enumerable.Range(1, 32)
             .Select(i => new IntentReferenceSample(Now.AddMinutes(-6 * i), IntentEvidence.ContextFor(Area), 32, true)).ToArray());
         var expected = IntentEvidence.Resolve(reference, Area, main.Dpi, Now).GapPixels;
-        Assert.True(expected > SmartPersonalizationState.Default.PreferredGapPixels);
+        Assert.Equal(0, expected);
         var context = new TaskLayoutContext(Focus: new(main.Handle, peer.Handle, 3),
             GestureAnchor: main.Handle, RecentGesture: gesture);
         var visible = new VisibilityAnalyzer().SelectVisibleWorkingSet([main, peer]);
         var withHabit = GesturePlacement.Resolve(context, visible, new(), reference);
         Assert.Equal(expected, peer.VisualRect.Left - withHabit.GestureTarget!.Value.Right);
         var noPeer = GesturePlacement.Resolve(context with { Focus = new(main.Handle, 0, 0) }, visible, new(), reference);
-        Assert.Null(noPeer.GestureTarget);
+        Assert.Equal(withHabit.GestureTarget, noPeer.GestureTarget);
     }
 
     [Fact]
-    public void ResizingTowardTwoScreenEdgesCompletesTheCornerInOneTranslation()
+    public void ResizingTowardTwoScreenEdgesCompletesTheCornerWithoutShiftingTheOppositeCorner()
     {
         var main = Window(1, new(1215, 470, 790, 558));
         var gesture = Drag(main, main.VisualRect with { Width = 680, Height = 460 }) with { Kind = ManualGestureKind.Resize };
-        var corner = main.VisualRect with { X = Area.Right - main.VisualRect.Width, Y = Area.Bottom - main.VisualRect.Height };
+        var corner = main.VisualRect with { Width = Area.Right - main.VisualRect.Left, Height = Area.Bottom - main.VisualRect.Top };
         Assert.Equal(corner, Light([main], gesture).TargetRect);
         Assert.Equal(corner, Assert.Single(Arrange([main], gesture).Plan.Moves).TargetVisualRect);
     }
 
     [Fact]
-    public void ResizingOneSideOfACenteredWindowCanPreserveItsCenter()
+    public void ResizingOneSideDoesNotRecenterAnOtherwiseUnanchoredWindow()
     {
         var main = Window(1, new(800, 160, 554, 450));
         var gesture = Drag(main, main.VisualRect with { Width = 520 }) with { Kind = ManualGestureKind.Resize };
-        var target = Assert.Single(Arrange([main], gesture).Plan.Moves).TargetVisualRect;
-        Assert.Equal(main.VisualRect with { X = 783 }, target);
-        Assert.Equal(target, Light([main], gesture).TargetRect);
+        Assert.Empty(Arrange([main], gesture).Plan.Moves);
+        Assert.False(Light([main], gesture).ShouldApply);
     }
 
     [Theory]

@@ -41,7 +41,7 @@ internal static partial class IntentLayoutPlanner
                 return new([], [], []);
             var monitor = primary.Window.MonitorHandle;
             var taskWindows = visible.Where(v => v.Window.MonitorHandle == monitor && !v.Window.VisualRect.IsEmpty && !v.Window.WorkArea.IsEmpty &&
-                (v.Window.Handle == focus.Main || v.Window.Handle == focus.Companion || focus.IsNavigationAncestor(v.Window.Handle) ||
+                (taskContext.StandardWorkspace || v.Window.Handle == focus.Main || v.Window.Handle == focus.Companion || focus.IsNavigationAncestor(v.Window.Handle) ||
                  v.VisibleRatio > 0 && (taskContext.HasRecentInput(v.Window.Handle) ||
                     taskContext.Scene?.PrefersGlance(v.Window.Handle, taskContext) == true))).ToArray();
             // Only invite bystanders that physically cover a working surface (or its needed
@@ -209,7 +209,7 @@ internal static partial class IntentLayoutPlanner
                     if (groupContext.PairPlanningEnabled) AddWorkingPair(candidates, group, rescue, area, hint.GapPixels, groupContext, order);
                     if (group.Length <= 8)
                     {
-                        AddOverlapping(candidates, group, original, area, hint);
+                        AddOverlapping(candidates, group, original, area);
                         // 原位时所有实际交叠都已受保护，记录剪枝原因即可。
                         if (group.All(w => !w.Window.IsTopmost) && original.SelectMany((r, i) => original.Take(i).Select(a => r.Intersect(a))).Any(r => !r.IsEmpty))
                             generationNotes.Add(new("restack", null, "layer-preserve-foreground-or-occluded"));
@@ -288,7 +288,7 @@ internal static partial class IntentLayoutPlanner
                     if (group.Length > 2)
                         AddCoveredPairCandidates(completion, group, seed.Rects, task, area, hint.GapPixels, order);
                     AddTaskCandidates(completion, group, seed.Rects, area, task, groupContext, hint.GapPixels);
-                    AddOverlapping(completion, group, seed.Rects, area, hint);
+                    AddOverlapping(completion, group, seed.Rects, area);
                     foreach (var proposal in completion)
                         if (portfolio.Offer(proposal)) Evaluate(proposal, generation);
                     if (ReferenceEquals(seed, best)) break;

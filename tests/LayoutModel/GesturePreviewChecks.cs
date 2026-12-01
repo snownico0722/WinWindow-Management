@@ -6,7 +6,7 @@ internal static class GesturePreviewChecks
     {
         var area = new RectI(0, 0, 1920, 1040);
         var start = new RectI(200, 100, 540, 530);
-        var end = start with { X = 390 };
+        var end = start with { X = 395 };
         WindowSnapshot Window(int id, RectI rect) => new(id, rect, rect, area, 1, default, true, id == 1, true,
             id - 1, 96, (uint)id);
         var original = new[] { Window(1, start), Window(2, new(948, 140, 550, 525)), Window(3, new(1500, 790, 300, 245)) };
@@ -20,7 +20,7 @@ internal static class GesturePreviewChecks
         FollowHandDecision Decide(ManualWindowGesture g, IReadOnlyList<VisibleWindow> views, GesturePreview? cached) =>
             FollowHandAssistant.Decide(g, views, options, SmartInteractionContext.Empty, SmartPersonalizationState.Default, cached);
         check(preview.Matches(gesture, live, 1, 550) &&
-            preview.For(gesture, 2, options.SmartStrength, 8) is { Count: > 0 } &&
+            preview.For(gesture, 2, options.SmartStrength, 0) is { Count: > 0 } &&
             Decide(gesture, visible, preview) == Decide(gesture, visible, null) &&
             Decide(gesture, visible, preview).ShouldApply, "cold first drag precomputes concrete neighbor targets before release");
         var jitter = gesture with { EndRect = end with { X = end.X + 7 } };
@@ -57,9 +57,9 @@ internal static class GesturePreviewChecks
         var resizePreview = desktop.Prepare(resized, options.SmartStrength, 500)!;
         var rv = new VisibilityAnalyzer().SelectVisibleWorkingSet(At(resized.EndRect));
         var resizeDecision = Decide(resized, rv, resizePreview);
-        check(resizePreview.For(resized, 2, options.SmartStrength, 8) is { Count: > 0 } &&
-            resizeDecision == Decide(resized, rv, null) && resizeDecision.TargetRect.Width == resized.EndRect.Width,
-            "resize precomputes translations while preserving the final manual size");
+        check(resizePreview.For(resized, 2, options.SmartStrength, 0) is { Count: > 0 } &&
+            resizeDecision == Decide(resized, rv, null) && resizeDecision.ShouldApply && resizeDecision.TargetRect == resized.EndRect with { Width = 748 },
+            "resize precomputes the touched edge while preserving the opposite edge");
 
         // The broad phase may discard a distant peer. Compare to full enumeration across
         // monitor shapes, DPIs, nearby edges and release drift, including floating overlap.
@@ -78,7 +78,7 @@ internal static class GesturePreviewChecks
                 2 => new(sampleRect.Right + random.Next(-32, 33), sampleRect.Top + 11, 510, 535),
                 _ => new(random.Next(0, display.Width - 500), random.Next(55, 771), 480, 305)
             }) with { WorkArea = display, Dpi = dpi }).ToArray();
-            var personal = SmartPersonalizationState.Default with { PreferredGapPixels = dpi == 144 ? 12 : 8 };
+            var personal = SmartPersonalizationState.Default;
             var prepared = new GesturePreviewDesktop(rows, null).Prepare(sample, options.SmartStrength, 20)!;
             var endpoint = sampleRect with { X = sampleRect.X + random.Next(-14, 15), Width = sampleRect.Width + random.Next(-7, 8) };
             var release = sample with { EndRect = endpoint, EndSpeedPixelsPerSecond = random.Next(40, 2400) };

@@ -47,7 +47,7 @@ public sealed class IntentEvidenceTests
         var sample = IntentEvidence.Extract(Observation)!;
         var hint = IntentEvidence.Resolve(new(1, [sample]), Area, 96, Now);
         Assert.Equal(0, hint.Confidence);
-        Assert.Equal(8, hint.GapPixels);
+        Assert.Equal(0, hint.GapPixels);
     }
     [Fact]
     public void RepeatedMovesInOneBurstDoNotCreateConfidence()
@@ -70,15 +70,14 @@ public sealed class IntentEvidenceTests
         var document = ManySamples(48);
         var hint = IntentEvidence.Resolve(document, Area, 96, Now);
         Assert.InRange(hint.Confidence, 0, 0.25);
-        Assert.InRange(hint.GapPixels, 6, 14);
+        Assert.Equal(0, hint.GapPixels);
     }
     [Fact]
-    public void ContextAndDpiAreNotMixedBlindly()
+    public void AdjacentWindowsHaveZeroGapAtDifferentDpiAndAspectRatios()
     {
         var document = ManySamples(24);
-        Assert.Equal(8, IntentEvidence.Resolve(document, new RectI(0, 0, 5120, 1440), 96, Now).GapPixels);
-        Assert.Equal(IntentEvidence.Resolve(document, Area, 96, Now).GapPixels * 2,
-            IntentEvidence.Resolve(document, Area, 192, Now).GapPixels);
+        Assert.Equal(0, IntentEvidence.Resolve(document, new RectI(0, 0, 5120, 1440), 96, Now).GapPixels);
+        Assert.Equal(0, IntentEvidence.Resolve(document, Area, 192, Now).GapPixels);
     }
     [Fact]
     public void OldFutureAndNonFiniteEvidenceIsIgnored()
