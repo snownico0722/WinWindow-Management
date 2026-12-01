@@ -61,8 +61,9 @@ public sealed class AutomaticLayoutTests
         Assert.False(scheduler.HasPending);
         Assert.Null(scheduler.Observe(desktop, 1260, true, newTaskOpeningReady: true));
         Assert.Equal(LayoutTrigger.NewTaskOpening, scheduler.Observe(desktop, 1260, false, newTaskOpeningReady: true)!.Trigger);
-        Assert.False(history.ConsumeLocalOpening(opening, desktop, 1260, 1259));
-        Assert.True(history.ConsumeLocalOpening(opening, desktop, 1260, 1249));
+        Assert.False(history.CheckLocalOpening(opening, desktop, 1260, 1259, consume: false));
+        Assert.True(history.CheckLocalOpening(opening, desktop, 1260, 1249, consume: false));
+        Assert.True(history.CheckLocalOpening(opening, desktop, 1260, 1249, consume: true));
         Assert.Null(history.NewTaskOpeningFor(desktop, 1261));
     }
 

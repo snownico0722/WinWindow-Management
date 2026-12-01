@@ -21,7 +21,8 @@ public sealed partial class WindowManager
 
     internal LayoutApplication ApplyLayout(IntentLayoutPlan plan, nint? automaticForeground, TaskLayoutContext? context = null,
         nint gestureWindow = default, ForegroundReading? initialReading = null, ForegroundReading? workspaceReading = null,
-        Func<TidyMove, bool>? allowsMove = null, Func<IReadOnlyList<WindowSnapshot>, IReadOnlyList<WindowSnapshot>>? layoutView = null)
+        Func<TidyMove, bool>? allowsMove = null, Func<IReadOnlyList<WindowSnapshot>, IReadOnlyList<WindowSnapshot>>? layoutView = null,
+        Func<IReadOnlyList<WindowSnapshot>, IntentLayoutPlan, bool>? deferForPointer = null)
     {
         var current = Capture();
         var needed = plan.Moves.Select(m => m.Window).Concat(plan.Layers.SelectMany(l => l.FrontToBack))
@@ -61,6 +62,9 @@ public sealed partial class WindowManager
         if (plan.Scene is { } scene && (!scene.Allows(working, plan) ||
             plan.Layers.Count > 0 && !scene.Allows(working, plan with { Moves = [] })))
             return new(plan with { Moves = [], Layers = [] }, ["当前参照窗的可见区域已变化，本轮保留现场。"]);
+        // 鼠标正靠近的落点同时受几何与层序影响。在第一项变更前用实际桌面核对，避免只执行半组。
+        if (needed.Length != 0 && deferForPointer?.Invoke(current, plan) == true)
+            return new(plan with { Moves = [], Layers = [] }, ["指针正在靠近窗口，本轮未调整位置或层级。"]) { Interrupted = true };
         var targetRects = plan.Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
         var notes = ApplyLayers(plan.Layers, targetRects, automaticForeground).ToList();
         var afterLayers = plan.Layers.Count == 0 ? current : Capture();

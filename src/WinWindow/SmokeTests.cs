@@ -150,7 +150,20 @@ internal static class SmokeTests
         var before = windows.Capture();
         var sources = new[] { before.Single(w => w.Handle == first), before.Single(w => w.Handle == second) };
         var moves = sources.Select(w => new TidyMove(w, Shift(w))).ToArray();
-        var applied = windows.ApplyLayout(new(moves, [], []), null, gestureWindow: second);
+        var batch = new IntentLayoutPlan(moves, [], []);
+        // 整组都是真实的跨进程窗口；只固定预测器返回值，不移动系统指针或激活测试窗口。
+        bool checkedTarget = false;
+        var deferred = windows.ApplyLayout(batch, null, gestureWindow: second, deferForPointer: (live, proposed) =>
+        {
+            checkedTarget = live.Any(w => w.Handle == second && w.ProcessId == sources[1].ProcessId &&
+                w.VisualRect == sources[1].VisualRect) && proposed.Moves.Contains(moves[1]);
+            return checkedTarget;
+        });
+        Assert(checkedTarget && deferred.Interrupted && deferred.Plan.Moves.Count == 0 &&
+            deferred.FirstGeometrySubmittedTick == null && deferred.GestureWindowSubmittedTick == null &&
+            sources.All(w => Reached(new(w, w.VisualRect))),
+            "a predicted click on one native fixture defers both moves before submission");
+        var applied = windows.ApplyLayout(batch, null, gestureWindow: second, deferForPointer: (_, _) => false);
         Assert(applied is { Failures.Count: 0, Plan.Moves.Count: 2, Notes.Length: 0 } &&
             applied.FirstGeometrySubmittedTick is long submitted && applied.GestureWindowSubmittedTick == submitted,
             "responsive cross-process geometry batch succeeds without individual retries");

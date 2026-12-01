@@ -33,6 +33,21 @@ internal sealed partial class RecorderSession
             WheelDelta: pointer.Delta, Hit: H(pointer.Hit), Identity: _activity.RawIdentity(pointer.Target, pointer.TargetPid, false)));
     }
 
+    internal void RecordPointerPrediction(PointerAim? aim, nint actual, uint pid, PointI point, long tick, long? issuedTick)
+    {
+        if (!TraceInput) return;
+        PublishInteraction(new DesktopInteraction(_session, ++_sequence, tick, "pointer-prediction",
+            EventWindowId(actual, pid), pid, H(actual), Point: point)
+            { PointerPrediction = RecordedPointerPrediction.AtPress(aim, actual, pid, tick, issuedTick) });
+    }
+
+    internal void RecordPointerDeferral(PointerAim aim)
+    {
+        if (!TraceInput) return;
+        PublishInteraction(new(_session, ++_sequence, Environment.TickCount64, "pointer-layout-deferred",
+            EventWindowId(aim.Window, aim.ProcessId), aim.ProcessId, H(aim.Window), Point: aim.Point));
+    }
+
     internal bool TracksLayerReturns => TraceInput;
     internal void RecordLayerReturn(WindowSnapshot window, LayerReturnEvidence evidence)
     {

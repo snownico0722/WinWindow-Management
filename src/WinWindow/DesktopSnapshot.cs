@@ -101,6 +101,22 @@ internal static class DesktopSnapshot
                         writer.WriteLine($"Layout requests before click: {pastRequests} | After click: {liveRequests}");
                         writer.WriteLine($"Surface transitions before click: {pastSurfaces.Length} | After click: {liveSurfaces.Length} | Live limit drops: {droppedSurfaces}");
                         writer.WriteLine($"Interaction events: {interactions.Length} | Live drops: {droppedInteractions} | History lost through (ms): {interactionDropsThrough}");
+                        var predictions = interactions.Select(e => e.PointerPrediction).OfType<RecordedPointerPrediction>().ToArray();
+                        if (predictions.Length > 0)
+                        {
+                            int hits = predictions.Count(p => p.Outcome == "hit");
+                            int guesses = hits + predictions.Count(p => p.Outcome == "miss");
+                            int abstentions = predictions.Count(p => p.Outcome == "abstained");
+                            int labeled = guesses + abstentions;
+                            writer.WriteLine($"Left-click predictions in captured events | Covered/labeled: {guesses}/{labeled} | Correct/guessed: {hits}/{guesses} | Abstained: {abstentions} | Unlabeled: {predictions.Length - labeled}");
+                            var lead = predictions.Where(p => p.Outcome == "hit" && p.LeadMs.HasValue)
+                                .Select(p => p.LeadMs.GetValueOrDefault()).Order().ToArray();
+                            if (lead.Length > 0)
+                            {
+                                double median = (lead[(lead.Length - 1) / 2] + (double)lead[lead.Length / 2]) / 2;
+                                writer.WriteLine($"Correct predictions median lead: {median:0.#} ms");
+                            }
+                        }
                         writer.WriteLine($"Monitors: {displays.Length}");
                         foreach (var display in displays)
                             writer.WriteLine($"  {display.Name} | display: {display.Screen} | work area: {display.WorkArea} | primary: {display.Primary}");

@@ -8,6 +8,28 @@ internal sealed record DesktopInteraction(string Session, long Sequence, long Ti
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public LayerReturnEvidence? LayerReturn { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RecordedPointerPrediction? PointerPrediction { get; init; }
+}
+
+// 实际命中的物理根窗与按下坐标沿用事件外层字段。没有真实根窗时保留样本，但不能评判对错。
+internal sealed record RecordedPointerPrediction(string Outcome, string? PredictedHandle = null,
+    uint? PredictedProcessId = null, PointI? PredictedPoint = null, long? SampleTick = null,
+    long? FirstIssuedTick = null, long? LeadMs = null)
+{
+    internal static RecordedPointerPrediction AtPress(PointerAim? aim, nint actual, uint pid, long tick, long? issuedTick)
+    {
+        bool labeled = actual != 0 && pid != 0;
+        if (aim == null || aim.Window == 0 || aim.ProcessId == 0 || issuedTick is not long first ||
+            first >= tick || aim.Tick > tick || tick - aim.Tick > PointerAim.LifetimeMs)
+            return new(labeled ? "abstained" : "unlabeled");
+
+        // 连续更新同一目标时，提前量从首次实际发布算起，最后一个原始采样时间单独保留。
+        bool hit = aim.Window == actual && aim.ProcessId == pid;
+        return new(labeled ? (hit ? "hit" : "miss") : "unlabeled", $"0x{aim.Window:X}",
+            aim.ProcessId, aim.Point, aim.Tick, first, tick - first);
+    }
 }
 
 public sealed record ReadingInteraction(double Scrolling, double CaretMotion, long? ScrollEvent, long? CaretEvent, bool RepeatedScroll = false);

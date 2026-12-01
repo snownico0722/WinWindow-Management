@@ -14,6 +14,7 @@ AttentionWorkspaceChecks.Run(Check);
 VideoFitChecks.Run(Check);
 ReadingFocusChecks.Run(Check);
 DesktopInteractionChecks.Run(Check);
+PointerApproachChecks.Run(Check);
 OpeningPlacementChecks.Run(Check);
 TextViewChecks.Run(Check);
 NavigationChecks.Run(Check);

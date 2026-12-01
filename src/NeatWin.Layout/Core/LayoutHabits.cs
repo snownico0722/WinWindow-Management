@@ -324,14 +324,14 @@ public sealed class ForegroundHistory
         }
     }
 
-    internal bool ConsumeLocalOpening(NewTaskOpening opening, IReadOnlyList<WindowSnapshot> snapshot, long now, uint? lastInput)
+    internal bool CheckLocalOpening(NewTaskOpening opening, IReadOnlyList<WindowSnapshot> snapshot, long now, uint? lastInput, bool consume)
     {
         lock (_visits)
         {
             if (NewTaskOpeningFor(snapshot, now) != opening || !lastInput.HasValue ||
                 unchecked((uint)now - lastInput.Value) < now - opening.Visit) return false;
             var key = (opening.Incoming.Handle, opening.Incoming.ProcessId);
-            _created[key] = _created[key] with { PlacementSeen = true };
+            if (consume) _created[key] = _created[key] with { PlacementSeen = true };
             return true;
         }
     }

@@ -71,5 +71,16 @@ internal static class DesktopInteractionChecks
         var frame = new ObservationIdentityTracker().Capture([host], rawIdentity: _ => identity);
         check(JsonSerializer.Deserialize<WorkspaceFrame>(JsonSerializer.Serialize(frame))!.Windows.Single().Identity == identity,
             "raw identity, including case, full path and title, survives the recording round trip");
+
+        var aim = new PointerAim(2, 17, new(180, 120), 990);
+        var predicted = RecordedPointerPrediction.AtPress(aim, 2, 17, 1000, 960);
+        check(predicted is { Outcome: "hit", SampleTick: 990, LeadMs: 40 } &&
+            RecordedPointerPrediction.AtPress(aim, 2, 99, 1000, 960).Outcome == "miss" &&
+            RecordedPointerPrediction.AtPress(aim, 0, 0, 1000, 960).Outcome == "unlabeled",
+            "score physical root and PID; measure lead from first publication, keeping unknown labels separate");
+        check(RecordedPointerPrediction.AtPress(null, 2, 17, 1000, null).Outcome == "abstained" &&
+            RecordedPointerPrediction.AtPress(aim, 2, 17, 1000, 1001).Outcome == "abstained" &&
+            RecordedPointerPrediction.AtPress(aim, 2, 17, 1200, 960).Outcome == "abstained",
+            "abstention, late publication and expired predictions stay in the observed click denominator");
     }
 }
