@@ -461,7 +461,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             if (showActivity) _manualArrangeTimer.Start();
             return;
         }
-        Action? finishLocalOpening = null;
+        Action? finishOpening = null;
         if (showActivity) _manualArrangeTimer.Stop();
         _solverFeedback.Clear();
         _tidyRunning = true;
@@ -589,11 +589,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     if (front == null || reading.Root != front.Handle || focus.Main != front.Handle ||
                         !_focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: false)) return;
                     // 只有因指向保护而排队的重试可以再次使用这次开窗。重试仍须重新检查输入、焦点和生命期。
-                    finishLocalOpening = () => _focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: true);
+                    finishOpening = () => _focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: true);
                     if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
                         liveHints.Any(h => h.Anchor && h.Handle == front.Handle)) return;
                 }
-                if (opening != null)
+                else if (opening != null)
                 {
                     var incoming = opening.Incoming;
                     var resident = opening.Resident;
@@ -601,8 +601,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                         front.VisualRect == incoming.VisualRect && front.WorkArea == incoming.WorkArea &&
                         snapshot.Any(w => w.Handle == resident.Handle && w.ProcessId == resident.ProcessId && w.IsManageable &&
                             w.VisualRect == resident.VisualRect && w.MonitorHandle == front.MonitorHandle && w.WorkArea == front.WorkArea);
-                    // 前面短暂的输入、导航或测量门槛可以重试。到此已核对现场，本次开窗证据只能消费一次。
-                    _focus.Dispatched(opening);
+                    // 指向保护可能在提交前推迟本轮。届时保留配对，下次仍须从现场重新识别。
+                    finishOpening = () => _focus.Dispatched(opening);
                     if (!matches || focus.Main != incoming.Handle || focus.Navigation != null ||
                         focus.Companion != 0 && focus.Companion != resident.Handle)
                     {
@@ -628,9 +628,16 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, observedPair, instanceUses) : [];
                 // An interrupted opening may still expose the resident by adjusting it on
                 // its own side. Only an idle input queue authorizes moving the incoming frame.
-                bool firstPlacement = localOnly || trigger == "automatic-workspace" && front != null && reading.Root == front.Handle &&
-                    reading.LastInput.HasValue && (opening != null ? _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput) :
-                        _focus.TakeInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput));
+                bool firstPlacement = localOnly;
+                if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
+                {
+                    if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
+                    else
+                    {
+                        finishOpening = _focus.PrepareInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput);
+                        firstPlacement = finishOpening != null;
+                    }
+                }
                 liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
                     window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
                     reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile);
@@ -749,7 +756,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 _recorder.RecordPointerDeferral(deferredAim);
                 if (retryPointer)
                 {
-                    finishLocalOpening = null;
+                    finishOpening = null;
                     _pointerRetry = (foreground, localOpening?.Visit);
                     _workspaceMonitor.RequestCurrent(cause);
                 }
@@ -839,7 +846,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         finally
         {
             _tidyRunning = false;
-            finishLocalOpening?.Invoke();
+            finishOpening?.Invoke();
         }
     }
 

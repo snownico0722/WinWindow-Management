@@ -193,21 +193,28 @@ public sealed class ForegroundHistory
         }
     }
 
-    internal bool TakeInitialPlacement(WindowSnapshot window, LayoutFocus focus, long now, uint? lastInput = null)
+    internal Action? PrepareInitialPlacement(WindowSnapshot window, LayoutFocus focus, long now, uint? lastInput = null)
     {
         lock (_visits)
         {
             var key = (window.Handle, window.ProcessId);
-            if (!_created.TryGetValue(key, out var birth) || birth.PlacementSeen) return false;
-            _created[key] = birth with { PlacementSeen = true };
+            if (!_created.TryGetValue(key, out var birth) || birth.PlacementSeen) return null;
+            var visit = _visits.Count > 0 ? _visits[^1] : default;
+            // 只给仍可首次落位的窗口保留重试资格。切换、输入、过期或不合适的角色照常用掉此次机会。
             if (!window.IsForeground || !window.IsManageable || window.Owner != 0 || focus.Main != window.Handle ||
                 focus.Evidence is "handoff" or "navigation-return" || now - birth.Time is < 0 or > 1_500 ||
-                _visits.Count == 0) return false;
-            var visit = _visits[^1];
-            // LastInputInfo also catches keyboard activity in controls without a native caret.
-            // Compare elapsed durations so the 32-bit Windows input clock may wrap.
-            return visit.Handle == key.Handle && visit.Pid == key.ProcessId && visit.Time >= birth.Time &&
-                !ReceivedInput(visit, now) && (lastInput == null || unchecked((uint)now - lastInput.Value) >= now - visit.Time);
+                visit.Handle != key.Handle || visit.Pid != key.ProcessId || visit.Time < birth.Time ||
+                ReceivedInput(visit, now) || lastInput.HasValue && unchecked((uint)now - lastInput.Value) < now - visit.Time)
+            {
+                _created[key] = birth with { PlacementSeen = true };
+                return null;
+            }
+            return () =>
+            {
+                lock (_visits)
+                    if (_created.TryGetValue(key, out var current) && current.Time == birth.Time)
+                        _created[key] = current with { PlacementSeen = true };
+            };
         }
     }
 
