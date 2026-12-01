@@ -80,8 +80,9 @@ internal static partial class IntentLayoutPlanner
                 joint = Math.Max(joint, coVisible || configured ? .88 : .78);
                 parked = Math.Min(parked, coVisible || configured ? .18 : .45);
                 if (focus.Evidence == "handoff") { joint = .22; parked = .86; }
+                // 摆放习惯可以认出搭档，但同一对宽窗也可能轮流使用。保留两种解释供本轮比较。
                 purpose = focus.Evidence == "handoff" || focus.NavigationAncestors is { Length: > 0 } ? "alternate" :
-                    configured || focus.Evidence == "learned-working-pair" ? "read-together" : null;
+                    configured ? "read-together" : null;
                 // 往返说明两窗都重要。已有边缘叠放也支持“轮流使用”；不能用切换次数独自证明同时阅读。
                 if (purpose == null && focus.Switches >= 2)
                     parked = Math.Max(parked, Math.Min(.85, .25 + a.Intersect(b).Area / (double)Math.Max(1, Math.Min(a.Area, b.Area))));

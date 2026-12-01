@@ -1035,12 +1035,18 @@ public static class LayoutHabits
         var legacy = ResolveScope(history.Where(s => s.Usage == null), window, app, partner, partnerHandle, now, sessionOnly);
         if (usage == null) return legacy;
         var scoped = ResolveScope(history.Where(s => s.Usage == usage), window, app, partner, partnerHandle, now, sessionOnly);
-        if (scoped == null) return legacy;
-        // 缺少某一轴的用途样本时保留旧偏好。区域能在左右位置仍不确定时独立生效。
-        var position = scoped.PreferCenter ? scoped : legacy ?? scoped;
-        var width = scoped.PreferWidth ? scoped : legacy ?? scoped;
-        var height = scoped.Height != null ? scoped : legacy ?? scoped;
-        var region = scoped.RegionConfidence >= .40 ? scoped : legacy ?? scoped;
+        return scoped == null ? legacy : OverlayAxes(scoped with { Usage = usage }, legacy);
+    }
+
+    // 调用者先确定是同一个窗口和搭档。某一轴有新证据时只替换该轴，左右顺序和内缘重叠跟着位置走。
+    internal static PlacementPreference OverlayAxes(PlacementPreference current, PlacementPreference? prior)
+    {
+        if (prior == null || current.Usage != null && prior.Usage != null && current.Usage != prior.Usage)
+            return current;
+        var position = current.PreferCenter ? current : prior;
+        var width = current.PreferWidth ? current : prior;
+        var height = current.Height != null ? current : prior;
+        var region = current.RegionConfidence >= .40 ? current : prior;
         var confidence = new PlacementConfidence(position.PositionConfidence, width.WidthConfidence, height.HeightConfidence,
             region.RegionConfidence);
         return position with
@@ -1049,7 +1055,7 @@ public static class LayoutHabits
             Partner = position.Partner != 0 ? position.Partner : region.Partner,
             RevealedCell = region.RevealedCell,
             Confidence = Math.Max(region.RegionConfidence, Math.Max(confidence.Position, Math.Max(confidence.Width, confidence.Height))),
-            AxisConfidence = confidence, Usage = usage,
+            AxisConfidence = confidence, Usage = current.Usage ?? prior.Usage,
             Bands = PlacementBands.From(position.Bands?.Center, width.Bands?.Width, height.Bands?.Height),
         };
     }

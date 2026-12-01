@@ -62,7 +62,9 @@ internal static partial class IntentLayoutPlanner
         {
             var primary = mainHandle != 0 ? mainHandle : learned.Window;
             var companion = primary == learned.Window ? learned.Partner : learned.Window;
-            return context with { Focus = new(primary, companion, 0, "learned-working-pair") };
+            // 命中同一对窗口时，保留用户主动配置的配对含义。条件方位规则只在已有搭档时生效。
+            bool configured = context.RulePairs?.Any(r => !r.OnlyWhenPaired && r.Matches(primary, companion)) == true;
+            return context with { Focus = new(primary, companion, 0, configured ? "configured-pair" : "learned-working-pair") };
         }
         var members = windows.Select(w => w.Window.Handle).ToHashSet();
         var rules = context.RulePairs?.Where(r => members.Contains(r.First) && members.Contains(r.Second) &&

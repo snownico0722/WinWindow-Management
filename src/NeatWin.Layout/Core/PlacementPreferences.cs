@@ -2,11 +2,11 @@ namespace NeatWin.Core;
 
 internal static class PlacementPreferences
 {
-    internal const string ModelVersion = "v2.8";
+    internal const string ModelVersion = "v2.9";
 
     private const double MinimumConfidence = .40;
     private const double ConfidenceMargin = .08;
-    private sealed record Choice(PlacementPreference? Preference, bool Ambiguous, bool FromActivePair);
+    private sealed record Choice(PlacementPreference? Preference, bool Ambiguous, nint PeerScope);
 
     internal static PlacementPreference[] Bind((WindowSnapshot Window, string? App, string Instance)[] entries,
         LayoutFocus focus, IReadOnlyList<LayoutHabit> stored, IReadOnlyList<LayoutHabit> session, DateTimeOffset now,
@@ -29,6 +29,7 @@ internal static class PlacementPreferences
         }
         var choices = new Dictionary<nint, Choice>();
         var solo = new Dictionary<nint, PlacementPreference>();
+        var pairSizes = new Dictionary<(nint Window, nint Partner, bool Instance), PlacementPreference>();
         // Instance votes only describe this particular live window. Apply them after app-wide priors.
         Add(stored, instance: false);
         Add(session, instance: true);
@@ -46,8 +47,16 @@ internal static class PlacementPreferences
             var ranked = group.OrderByDescending(p => p.Confidence).Take(2).ToArray();
             if (IsClear(ranked)) accepted[group.Key] = ranked[0].Window;
         }
-        return preferred.Select(p => p.Partner == 0 || accepted.GetValueOrDefault(p.Partner) == p.Window
-                ? p : solo.GetValueOrDefault(p.Window)).OfType<PlacementPreference>().ToArray();
+        return preferred.Select(p =>
+        {
+            if (p.Partner == 0) return p;
+            if (accepted.GetValueOrDefault(p.Partner) != p.Window) return solo.GetValueOrDefault(p.Window);
+            // 配对双方都已通过仲裁，此时才应用该搭档的纯尺寸票。会话轴优先，纯宽高票不能替某方打破平局。
+            if (pairSizes.TryGetValue((p.Window, p.Partner, false), out var storedSize))
+                p = LayoutHabits.OverlayAxes(p, storedSize);
+            return pairSizes.TryGetValue((p.Window, p.Partner, true), out var sessionSize)
+                ? LayoutHabits.OverlayAxes(sessionSize, p) : p;
+        }).OfType<PlacementPreference>().ToArray();
 
         nint ActivePeer(nint window)
         {
@@ -81,29 +90,42 @@ internal static class PlacementPreferences
                     if (!matches.Any()) continue;
                     var votes = matches.ToLookup(item => item.Peer, item => item.Sample);
                     var own = Resolve(votes[null], null, 0);
-                    if (own != null) solo[window.Handle] = own;
+                    if (own != null)
+                        solo[window.Handle] = LayoutHabits.OverlayAxes(own, solo.GetValueOrDefault(window.Handle));
 
                     nint active = ActivePeer(window.Handle);
+                    var prior = choices.GetValueOrDefault(window.Handle);
                     PlacementPreference? best = null;
                     bool ambiguous = false;
                     if (active != 0)
                     {
                         if (keys.TryGetValue(active, out var peer)) best = Resolve(votes[peer], peer, active);
-                        if (best == null && choices.GetValueOrDefault(window.Handle)?.FromActivePair == true) continue;
+                        if (best == null && prior?.PeerScope == active) continue;
                     }
                     else
                     {
-                        // A size learned with a particular partner applies once that partner
-                        // is known. Width and height alone cannot identify the current partner.
-                        var ranked = votes.Where(g => g.Key != null && g.Key != key && live.ContainsKey(g.Key))
-                            .Select(g => Resolve(g, g.Key, live[g.Key!].Handle))
-                            .OfType<PlacementPreference>().Where(p => p.Partner != 0 && ActivePeer(p.Partner) == 0)
-                            .OrderByDescending(p => p.Confidence).Take(2).ToArray();
+                        var candidates = new List<PlacementPreference>();
+                        foreach (var group in votes)
+                        {
+                            if (group.Key == null || group.Key == key || !live.TryGetValue(group.Key, out var peer) ||
+                                ActivePeer(peer.Handle) != 0) continue;
+                            var match = Resolve(group, group.Key, peer.Handle);
+                            if (match == null) continue;
+                            if (match.Partner != 0) candidates.Add(match);
+                            else pairSizes[(window.Handle, peer.Handle, instance)] = match;
+                        }
+                        var ranked = candidates.OrderByDescending(p => p.Confidence).Take(2).ToArray();
                         ambiguous = ranked.Length > 0 && !IsClear(ranked);
                         if (ranked.Length > 0 && !ambiguous) best = ranked[0];
                     }
                     if (best != null || own != null || ambiguous)
-                        choices[window.Handle] = new(best ?? solo.GetValueOrDefault(window.Handle), ambiguous, active != 0 && best != null);
+                    {
+                        // 只有宽度票的配对不能自行认出搭档，公开的 Partner 仍是 0。用实际匹配的搭档核对两份证据。
+                        nint peerScope = best == null ? 0 : active != 0 ? active : best.Partner;
+                        if (best != null && prior?.PeerScope == peerScope)
+                            best = LayoutHabits.OverlayAxes(best, prior.Preference);
+                        choices[window.Handle] = new(best ?? solo.GetValueOrDefault(window.Handle), ambiguous, peerScope);
+                    }
 
                     PlacementPreference? Resolve(IEnumerable<LayoutHabit> history, string? peer, nint handle) =>
                         LayoutHabits.Resolve(history, window, key, peer, handle, now, instance,
