@@ -150,7 +150,10 @@ internal static partial class IntentLayoutPlanner
                 read *= .25 + .75 * (context.Attention.GetValueOrDefault(w.Handle)?.Weight ?? 0);
             bool alternate = context.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
                 (h.First == w.Handle || h.Second == w.Handle)) == true;
-            bool incidental = !main && !peer && !w.IsForeground &&
+            // 露得少只能描述几何。显式整理没有任务线索时，深层窗也可能是用户希望打开的工作面。
+            bool knownTask = context.PairPlanningEnabled && context.Focus is { Main: not 0 } &&
+                (context.IsAutomaticLayout || context.Focus.Companion != 0);
+            bool incidental = knownTask && !main && !peer && !w.IsForeground && !context.HasRecentInput(w.Handle) &&
                 visible.VisibleRatio < .08 && context.PairHints?.Any(h => h.First == w.Handle || h.Second == w.Handle) != true;
             double peerExposure = peer && context.PairPlanningEnabled && context.Focus?.Evidence != "handoff" &&
                 !alternate && context.Scene?.PrefersGlance(w.Handle, context) != true &&
