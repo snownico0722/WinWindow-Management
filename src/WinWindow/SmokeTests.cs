@@ -809,6 +809,7 @@ internal static class SmokeTests
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.Copy(source, path);
+            File.SetAttributes(path, FileAttributes.Normal);
         }
         var running = await FixtureAsync(output, false, executable: newPath);
         try
@@ -822,7 +823,20 @@ internal static class SmokeTests
                 Stop(running.Process);
                 await running.Process.WaitForExitAsync();
             }
-            Directory.Delete(root, recursive: true);
+            // Windows 可能在进程退出后短暂占用刚执行的映像。保留清理检查，给系统一点时间释放文件。
+            var cleanup = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    Directory.Delete(root, recursive: true);
+                    break;
+                }
+                catch (Exception ex) when (ex is (UnauthorizedAccessException or IOException) && cleanup.ElapsedMilliseconds < 3000)
+                {
+                    await Task.Delay(100);
+                }
+            }
         }
     }
 
