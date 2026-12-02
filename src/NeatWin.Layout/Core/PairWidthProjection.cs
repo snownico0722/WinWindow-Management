@@ -57,49 +57,133 @@ internal static class PairWidthProjection
 
 internal static partial class IntentLayoutPlanner
 {
+    private const double PreferredPairWidthSum = 1.30;
+
+    private static TaskEvidence? HorizontalReadingPair(VisibleWindow[] group, TaskEvidence[] relations,
+        AttentionTarget[]? goals, TaskLayoutContext context)
+    {
+        if (goals == null || context.GeometryOnlyWindow != 0 || context.GestureAnchor != 0 ||
+            context.Focus is not { OpeningResidentLeft: null } focus ||
+            focus.NavigationAncestors is { Length: > 0 } || focus.Navigation is { Length: > 0 }) return null;
+        int main = Array.FindIndex(goals, g => g.Role == AttentionRole.Main);
+        if (main < 0) return null;
+        TaskEvidence? selected = null;
+        foreach (var relation in relations)
+        {
+            int peer = relation.First == main ? relation.Second : relation.Second == main ? relation.First : -1;
+            if (peer < 0 || goals[peer].Role != AttentionRole.Reference ||
+                relation.Purpose is "alternate" or "keep-in-view") continue;
+            var a = group[main].Window;
+            var b = group[peer].Window;
+            var area = a.WorkArea;
+            // 已在两侧使用的工作面加上近期共同操作，可以继续分宽。单纯来回切换的同侧叠放保持轮用解释。
+            bool usingBothSides = focus.Companion == b.Handle &&
+                (CenterX(a.VisualRect) - CenterX(area)) * (CenterX(b.VisualRect) - CenterX(area)) < 0 &&
+                a.VisualRect.HorizontalOverlapRatio(b.VisualRect) <= OcclusionMetrics.HorizontalInsetFraction &&
+                a.VisualRect.VerticalOverlapRatio(b.VisualRect) >= .5 &&
+                context.Attention?.GetValueOrDefault(b.Handle)?.SharedUse >= .35;
+            if (relation.Purpose != "read-together" && !(context.ExplicitArrange && group.Length == 2) && !usingBothSides)
+                continue;
+            if (selected?.Purpose == "read-together" && relation.Purpose != "read-together") continue;
+            if (selected != null && selected.Purpose == relation.Purpose) return null;
+            selected = relation;
+        }
+        return selected;
+    }
+
+    private static double HorizontalSpaceLoss(RectI[] frames, RectI area, TaskEvidence? pair)
+    {
+        if (pair == null) return 0;
+        var a = frames[pair.First].Intersect(area);
+        var b = frames[pair.Second].Intersect(area);
+        double shared = Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left));
+        double covered = (a.Width + b.Width - shared) / area.Width;
+        double widthSum = (a.Width + b.Width) / (double)area.Width;
+        // 半屏后的整窗也不能靠重叠宽度凑满屏。130% 以上逐渐加价，固定尺寸和真实阅读需求仍可胜出。
+        return 2 * (1 - covered) + .5 * (1 - a.VerticalOverlapRatio(b)) +
+            3 * Math.Max(0, widthSum - PreferredPairWidthSum);
+    }
+
     private static void AddPairProjections(List<Candidate> candidates, VisibleWindow[] group, RectI[] original,
         TaskEvidence[] relations, WindowLayoutObjective[] objectives, AttentionTarget[]? goals,
-        RectI area, TaskLayoutContext context, int gap, int[] order, bool compareReading = false)
+        RectI area, TaskLayoutContext context, int gap, int[] order, (int Width, int Height)[] sizeFloors,
+        TaskEvidence? horizontalPair, bool compareReading = false)
     {
-        // 位置相近只能说明两窗有几何关系。共同阅读、学习到的搭档或个人任务指令才提供分宽的理由。
-        if (group.Length != 2 || goals == null || relations.Length != 1 ||
-            !compareReading && relations[0].Purpose != "read-together" ||
-            context.GeometryOnlyWindow != 0 || context.Focus?.NavigationAncestors is { Length: > 0 } ||
-            goals.Any(g => g.Role is not (AttentionRole.Main or AttentionRole.Reference)) ||
-            original[0].Top >= original[1].Bottom || original[1].Top >= original[0].Bottom) return;
-        var pair = PairPreferenceFor(group[0].Window.Handle, group[1].Window.Handle, context);
-        int left = pair?.Order switch { -1 => 0, 1 => 1, _ => CenterX(original[0]) <= CenterX(original[1]) ? 0 : 1 };
-        int right = 1 - left;
+        if (goals == null || context.GeometryOnlyWindow != 0 || context.Focus?.NavigationAncestors is { Length: > 0 }) return;
+        var relation = horizontalPair ?? (group.Length == 2 && relations.Length == 1 &&
+            (compareReading || relations[0].Purpose == "read-together") &&
+            goals.All(g => g.Role is AttentionRole.Main or AttentionRole.Reference) ? relations[0] : null);
+        if (relation == null) return;
+        int first = relation.First, second = relation.Second;
+        if (original[first].VerticalOverlapRatio(original[second]) == 0) return;
+        var preference = PairPreferenceFor(group[first].Window.Handle, group[second].Window.Handle, context);
+        int left = preference?.Order switch { -1 => first, 1 => second,
+            _ => CenterX(original[first]) <= CenterX(original[second]) ? first : second };
+        int right = left == first ? second : first;
         // 先保尺寸试平移，再把可读目标交给同一投影。已足够的间距不会因美观被收紧。
         Propose(false, gap);
         Propose(true, gap);
-        int allowance = pair?.Overlap is double share
+        int allowance = preference?.Overlap is double share
             ? (int)Math.Floor(Math.Min(original[left].Width, original[right].Width) * share)
             : Math.Max(0, goals[left].FrameWidth - goals[left].Width) + Math.Max(0, goals[right].FrameWidth - goals[right].Width);
         if (allowance > 0 && !context.Preferences.ProtectWindowEdges)
             Propose(true, -Math.Min(allowance, Math.Min(goals[left].Width, goals[right].Width) - 1));
+        if (horizontalPair == null) return;
 
-        void Propose(bool resize, int separation)
+        // 单独比较铺满两侧的水平方案。使用事前工作尺寸，避免其它候选先分摊的宽度抹掉真实需求。
+        var leftSlot = Slot(left, true, true);
+        var rightSlot = Slot(right, true, true);
+        Fill(0);
+        if (context.Preferences.ProtectWindowEdges ||
+            context.WindowHints?.Any(h => (h.Handle == group[left].Window.Handle || h.Handle == group[right].Window.Handle) &&
+                (h.ProtectPeriphery || h.ProtectedRegions is { Length: > 0 })) == true) return;
+        int needed = Math.Max(0, leftSlot.MinimumWidth + rightSlot.MinimumWidth - area.Width);
+        int desired = Math.Max(0, leftSlot.PreferredWidth + rightSlot.PreferredWidth - area.Width);
+        int overlap = Math.Max(needed, Math.Min(desired, (int)Math.Floor(area.Width * (PreferredPairWidthSum - 1))));
+        if (preference?.Overlap != null) overlap = Math.Min(overlap, allowance);
+        if (overlap > 0) Fill(overlap);
+
+        HorizontalSlot Slot(int i, bool resize, bool fill)
         {
-            HorizontalSlot Slot(int i)
+            var g = goals[i];
+            int width = original[i].Width;
+            bool canResize = resize && g.Movable && g.Resizable;
+            int floor = canResize ? Math.Max(1, Math.Max(fill ? sizeFloors[i].Width : context.MinimumSize(group[i].Window.Handle).Width,
+                g.MinimumFrameWidth)) : width;
+            int target = canResize ? (fill ? objectives[i].WorkingSurface?.Width ?? g.Width : Math.Max(g.Width, g.FrameWidth)) : width;
+            // 正定代价用于分摊宽度和位移，最终仍以完整二维投影计分。
+            double resistance = (1 + objectives[i].Motion.Resistance * objectives[i].Motion.Timing) / Math.Max(1, width);
+            return new(original[i].X, Math.Clamp(target, Math.Min(floor, area.Width), area.Width), floor, g.Movable, resistance);
+        }
+
+        void Fill(int overlap)
+        {
+            int spare = area.Width + overlap - leftSlot.PreferredWidth - rightSlot.PreferredWidth;
+            var l = leftSlot;
+            var r = rightSlot;
+            if (spare > 0)
             {
-                var g = goals[i];
-                int width = original[i].Width;
-                bool canResize = resize && g.Resizable;
-                int target = canResize ? Math.Max(g.Width, g.FrameWidth) : width;
-                int floor = canResize ? Math.Max(1, Math.Max(context.MinimumSize(group[i].Window.Handle).Width,
-                    g.MinimumFrameWidth)) : width;
-                // 同样的像素位移，在窄窗和正在阅读的窗上更明显。几何投影使用正定代价，最终仍以完整二维投影计分。
-                double resistance = (1 + objectives[i].Motion.Resistance * objectives[i].Motion.Timing) / Math.Max(1, width);
-                return new(original[i].X, target, floor, g.Movable, resistance);
+                // 用剩余空间补足可伸展的工作面；需求不对称时沿用各自的宽度比例。
+                int leftShare = !l.Movable || !goals[left].Resizable ? 0 : !r.Movable || !goals[right].Resizable ? spare :
+                    (int)Math.Round(spare * (double)l.PreferredWidth / (l.PreferredWidth + r.PreferredWidth));
+                if (l.Movable && goals[left].Resizable) l = l with { PreferredWidth = l.PreferredWidth + leftShare };
+                if (r.Movable && goals[right].Resizable) r = r with { PreferredWidth = r.PreferredWidth + spare - leftShare };
             }
-            var result = PairWidthProjection.Solve(area.Left, area.Right, Slot(left), Slot(right), separation);
-            if (result is not { } p || !goals[left].Resizable && p.LeftWidth != original[left].Width ||
-                !goals[right].Resizable && p.RightWidth != original[right].Width) return;
+            Offer(l, r, -overlap, "horizontal-reading-pair");
+        }
+
+        void Propose(bool resize, int separation) =>
+            Offer(Slot(left, resize, false), Slot(right, resize, false), separation, "weighted-pair-projection");
+
+        void Offer(HorizontalSlot l, HorizontalSlot r, int separation, string kind)
+        {
+            var result = PairWidthProjection.Solve(area.Left, area.Right, l, r, separation);
+            if (result is not { } p || (!goals[left].Movable || !goals[left].Resizable) && p.LeftWidth != original[left].Width ||
+                (!goals[right].Movable || !goals[right].Resizable) && p.RightWidth != original[right].Width) return;
             var frames = (RectI[])original.Clone();
             frames[left] = frames[left] with { X = p.LeftX, Width = p.LeftWidth };
             frames[right] = frames[right] with { X = p.RightX, Width = p.RightWidth };
-            candidates.Add(new("weighted-pair-projection", frames, order));
+            candidates.Add(new(kind, frames, order));
         }
     }
 }

@@ -102,6 +102,7 @@ internal static partial class IntentLayoutPlanner
                 var goals = AttentionLayout.Targets(group, groupContext, strength);
                 var alternative = AmbiguousPair.Create(group, task, goals, groupContext);
                 var demands = CompileObjectives(group, task, groupContext, goals);
+                var horizontalPair = localOnly ? null : HorizontalReadingPair(group, task, goals, groupContext);
                 var order = Enumerable.Range(0, group.Length).ToArray();
                 int localPlacement = groupContext.GeometryOnlyWindow == 0 ? -1 :
                     Array.FindIndex(group, v => v.Window.Handle == groupContext.GeometryOnlyWindow);
@@ -125,7 +126,8 @@ internal static partial class IntentLayoutPlanner
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
                 var stackSignal = StackSignal(group, original);
                 TaskCostBreakdown StandardCost(Candidate c) => EffectiveBreakdown(
-                    TaskCost(group, original, c, task, demands, area, groupContext, hint, obstacles, goals, beforeExposure), options.SmartStrength, task);
+                    TaskCost(group, original, c, task, demands, area, groupContext, hint, obstacles, goals, beforeExposure, horizontalPair),
+                    options.SmartStrength, task);
                 bool priceExternal = demands.Any(o => o.WorkingSurface != null);
                 IEnumerable<Candidate> BuildBoundaryRepairs(Candidate candidate, ReferenceExposure violated, double lost)
                 {
@@ -242,7 +244,9 @@ internal static partial class IntentLayoutPlanner
                 }
                 var viewingModel = groupContext.Calibration?.Matches(area, group[0].Window.Dpi) == true
                     ? "calibrated-flat-screen-angle" : "normalized-distance-not-gaze";
-                if (scene?.Settings?.ReconsiderSettled != true && AttentionLayout.SettledWorkspaceReason(group, goals, beforeExposure, obstacles, groupContext) is { } reason)
+                if (scene?.Settings?.ReconsiderSettled != true &&
+                    AttentionLayout.SettledWorkspaceReason(group, goals, beforeExposure, obstacles, groupContext,
+                        HorizontalSpaceLoss(original, area, horizontalPair)) is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
                     traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), "keep", stackSignal,
@@ -324,7 +328,8 @@ internal static partial class IntentLayoutPlanner
                 if (!localOnly)
                 {
                     alternative?.Propose(candidates, original, goals!, area, order);
-                    AddPairProjections(candidates, group, original, task, demands, goals, area, groupContext, hint.GapPixels, order, alternative != null);
+                    AddPairProjections(candidates, group, original, task, demands, goals, area, groupContext, hint.GapPixels,
+                        order, sizeFloors, horizontalPair, alternative != null);
                     AddOrderedChain(candidates, group, original, goals, demands, groupContext, area, hint.GapPixels, order);
                 }
                 if (goals != null)

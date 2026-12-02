@@ -53,6 +53,7 @@ internal static class LayeredWorkspaceChecks
         CheckHandoffAndVideo(check);
         CheckReturnAfterResize(check);
         CheckBackgroundBrowser(check);
+        CheckHorizontalReading(check);
 
         var surface = new WorkingSurfaceObjective(1200, 800, 1, .2);
         var screen = new RectI(0, 0, 1920, 1080);
@@ -64,6 +65,56 @@ internal static class LayeredWorkspaceChecks
         check(Math.Abs(surface.ExposureLoss(background, seen) - surface.ExposureLoss(shrunk, exposed)) < 1e-8 &&
             surface.FrameLoss(background) < surface.FrameLoss(shrunk),
             "equal visible pixels receive equal exposure credit while the wider return frame retains separate value");
+    }
+
+    private static void CheckHorizontalReading(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        foreach (bool mirror in new[] { false, true })
+        {
+            WindowSnapshot Window(int id, RectI frame, bool resizable = true)
+            {
+                if (mirror) frame = frame with { X = area.Right - frame.Right };
+                return new(id, frame, frame, area, 1, default, resizable, id == 1, true, id - 1, 96, (uint)id);
+            }
+
+            var context = new TaskLayoutContext(Focus: new(1, 2, 3), UseWorkingPairs: true,
+                PairHints: [new(1, 2, TaskRelation.JointView)],
+                Attention: new Dictionary<nint, LayoutAttention> { [1] = new(1, .8, .8, 0, true), [2] = new(.9, .8, .8, .8, false) })
+                { IsWorkspaceObservation = true, WorkspaceCause = WorkspaceChangeCause.Geometry };
+            IntentLayoutPlan Plan(WindowSnapshot[] desktop, TaskLayoutContext task) =>
+                LayoutDispatch.Create(LayoutRoute.Smart, new VisibilityAnalyzer().SelectForManualArrange(desktop, true),
+                    new(), null, desktop, task);
+            int Coverage(RectI a, RectI b) => a.Width + b.Width -
+                Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left));
+
+            WindowSnapshot[] crowded = [Window(1, new(60, 60, 1340, 900)), Window(2, new(585, 85, 1290, 875))];
+            var plan = Plan(crowded, context);
+            var arranged = TaskLayoutSession.Project(crowded, plan).Select(w => w.VisualRect).ToArray();
+            check(plan.Groups.Any(g => g.Candidates.Any(c => c.Kind == "horizontal-reading-pair" && c.Rejection == null) &&
+                    g.Candidates.Any(c => c.Kind == "keep" && c.Breakdown?.HorizontalSpace > 0)) &&
+                Coverage(arranged[0], arranged[1]) >= area.Width - 8 &&
+                arranged.Sum(r => r.Width) < crowded.Sum(w => w.VisualRect.Width) &&
+                arranged.Zip(crowded).All(p => p.First.Height >= p.Second.VisualRect.Height),
+                $"two jointly read windows use both sides and give up excess width first (mirrored={mirror})");
+
+            WindowSnapshot[] fixedWidth = [Window(1, new(0, 50, 1290, 940), false), Window(2, new(470, 80, 1260, 890), false)];
+            var fixedPlan = Plan(fixedWidth, context);
+            var fixedFrames = TaskLayoutSession.Project(fixedWidth, fixedPlan).Select(w => w.VisualRect).ToArray();
+            check(fixedFrames.Zip(fixedWidth).All(p => p.First.Width == p.Second.VisualRect.Width) &&
+                Coverage(fixedFrames[0], fixedFrames[1]) == area.Width && !fixedFrames[0].Intersect(fixedFrames[1]).IsEmpty,
+                $"minimum widths above 130 percent can still use both sides with overlap (mirrored={mirror})");
+
+            WindowSnapshot[] columns = [Window(1, new(960, 100, 960, 865)),
+                Window(2, new(945, 145, 965, 840)), Window(3, new(0, 75, 955, 900))];
+            var alternating = Plan(columns, context with
+            {
+                PairHints = null,
+                WorkspaceCause = WorkspaceChangeCause.Focus | WorkspaceChangeCause.Order,
+            });
+            check(alternating.Moves.Count == 0 && alternating.Layers.Count == 0,
+                $"a readable opposite column is preserved when foreground and companion alternate on one side (mirrored={mirror})");
+        }
     }
 
     private static void CheckBackgroundBrowser(Action<bool, string> check)

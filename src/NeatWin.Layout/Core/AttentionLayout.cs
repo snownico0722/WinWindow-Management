@@ -213,7 +213,7 @@ internal static class AttentionLayout
     // visibility on every observation so a covered title, a new task or lost space
     // immediately opens the normal search again.
     internal static string? SettledWorkspaceReason(VisibleWindow[] group, AttentionTarget[]? targets,
-        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context)
+        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context, double horizontalLoss = 0)
     {
         if (targets == null || context.ExplicitArrange || !context.IsWorkspaceObservation ||
             context.Focus?.Navigation is { Length: > 0 } ||
@@ -222,11 +222,18 @@ internal static class AttentionLayout
         var area = group[0].Window.WorkArea;
         // 只切回几乎铺满、已清楚可见的前台窗时，藏在后面的资料也无需跟着重新分栏。
         const WorkspaceChangeCause activation = WorkspaceChangeCause.Focus | WorkspaceChangeCause.Order;
-        if (context.WorkspaceCause != WorkspaceChangeCause.None && (context.WorkspaceCause & ~activation) == 0)
+        bool focusChange = context.WorkspaceCause != WorkspaceChangeCause.None && (context.WorkspaceCause & ~activation) == 0;
+        if (focusChange)
         {
             int front = Array.FindIndex(group, v => v.Window.IsForeground && context.HoldsWorkAreaFrame(v.Window));
             if (front >= 0 && exposed[front].Visible >= .95) return "existing-work-area-frame";
+            // 第三扇窗可以与主窗同栏轮流用。对侧已经有可读工作面时，切回这一栏无需把第三扇拆走。
+            if (group.Length > 2 && context.GestureAnchor == 0 && horizontalLoss <= .2 &&
+                HasReadableColumns(group, targets, exposed, obstacles, context))
+                return "existing-readable-columns";
         }
+        // 横向明显未铺开时，让有并读依据的两窗继续比较分宽方案。
+        if (horizontalLoss > .2) return null;
         if (context.Scene?.Lane is { Restore: { } remembered } restoring &&
             HorizontalSide(restoring.Front.VisualRect, area) != HorizontalSide(remembered, area)) return null;
         // 同侧打开的正文可以沿用原位叠放。开窗碰撞、最近来回切换，都不能单独证明另一栏空闲。
@@ -248,7 +255,7 @@ internal static class AttentionLayout
         }
         // 工作区观察有时仍带着上一手的锚点。上面的同侧叠放依旧有效，真正的松手辅助由独立手势请求处理。
         if (context.GestureAnchor != 0 || context.Focus?.OpeningResidentLeft != null) return null;
-        if (HasReadableColumns(group, targets, exposed, obstacles, context)) return "existing-readable-columns";
+        if (group.Length <= 2 && HasReadableColumns(group, targets, exposed, obstacles, context)) return "existing-readable-columns";
         // 已在屏内、接近目标阅读尺寸的单窗，焦点恢复不应触发细微扩张。
         if (group.Length == 1)
         {
@@ -300,7 +307,7 @@ internal static class AttentionLayout
     private static bool HasReadableColumns(VisibleWindow[] group, AttentionTarget[] targets,
         OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context)
     {
-        if (group.Length > 2 || context.Focus is not { } focus ||
+        if (context.Focus is not { } focus ||
             context.WindowHints?.Any(h => h.InitialTextPlacement) == true) return false;
         int main = Array.FindIndex(group, v => v.Window.Handle == focus.Main && v.Window.IsForeground);
         if (main < 0) return false;
@@ -315,6 +322,9 @@ internal static class AttentionLayout
             return targets[other].Role is AttentionRole.Reference or AttentionRole.Return &&
                 ColumnsFit(peer) && BothReadable(peer, exposed[other]);
         }
+        if (group.Length > 2)
+            return Enumerable.Range(0, group.Length).Any(i => i != main && ColumnsFit(group[i].Window) &&
+                BothReadable(group[i].Window, exposed[i]));
         // 副窗的输入分数会随时间衰减。即使这一轮只给主窗排位，移向中央仍可能盖住用户正在看的另一栏。
         if (focus.Companion != 0) return false;
         foreach (var peer in obstacles)

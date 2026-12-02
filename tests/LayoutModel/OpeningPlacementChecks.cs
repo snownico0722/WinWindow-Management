@@ -73,6 +73,13 @@ internal static class OpeningPlacementChecks
             history.Visit(2, 22, 6400);
             history.Visit(1, 11, 7000);
             check(history.OpeningFor(scene, 7020) == null, "quick round trips do not reopen a placed pair");
+            history.Visit(2, 22, 8000);
+            history.Visit(1, 11, 18000);
+            check(history.OpeningFor(scene, 18020) == null,
+                "returning to an existing side window after a long visit is still a focus change");
+            history.Shown(1, 11, 17995);
+            check(history.OpeningFor(scene, 18020) != null,
+                "a real show event can reopen placement for the same window instance");
         }
     }
     private static void CheckOccupiedSide(Action<bool, string> check)
