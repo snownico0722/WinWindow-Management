@@ -39,20 +39,87 @@ internal readonly record struct PointerObservation(string Kind, nint Target, uin
 
 internal sealed record ContextPress(nint Root, uint Pid, PointI Point, long Tick, long Sequence, long? ReleaseSequence = null);
 
+// 归一化用户实测的 4x4 窗口内交互热区，保留均匀底噪避免偶然未触及的正文格权重归零。
+internal static class UserCellWeights
+{
+    internal const int GridCount = 16;
+    private const double UniformFloor = 0.20;
+
+    internal static bool IsValid(IReadOnlyList<double>? values)
+    {
+        if (values is not { Count: GridCount }) return false;
+        double sum = 0;
+        for (int i = 0; i < GridCount; i++)
+        {
+            double v = values[i];
+            if (!double.IsFinite(v) || v < 0) return false;
+            sum += v;
+        }
+        return double.IsFinite(sum) && sum > 1e-6;
+    }
+
+    internal static double[]? Normalize(IReadOnlyList<double>? raw, double uniformFloor = UniformFloor)
+    {
+        if (!IsValid(raw)) return null;
+        uniformFloor = Math.Clamp(uniformFloor, 0, 0.5);
+        double sum = 0;
+        for (int i = 0; i < GridCount; i++) sum += raw![i];
+        var normalized = new double[GridCount];
+        double baseCell = uniformFloor / GridCount;
+        double empiricalScale = (1 - uniformFloor) / sum;
+        for (int i = 0; i < GridCount; i++)
+            normalized[i] = baseCell + raw![i] * empiricalScale;
+        return normalized;
+    }
+
+    internal static int CellOf(RectI frame, PointI screenPoint)
+    {
+        if (frame.Width < 80 || frame.Height < 60 ||
+            screenPoint.X < frame.Left || screenPoint.X >= frame.Right ||
+            screenPoint.Y < frame.Top || screenPoint.Y >= frame.Bottom) return -1;
+        // 与 WindowExposure.Cell 使用相同的整数格界，避免奇数像素大小下边界错一格。
+        int col = (int)((((long)screenPoint.X - frame.Left + 1) * 4 - 1) / frame.Width);
+        int row = (int)((((long)screenPoint.Y - frame.Top + 1) * 4 - 1) / frame.Height);
+        return row * 4 + col;
+    }
+}
+
 // 每次求解只读取当时已发生的输入。静默后权重自动衰减，无定时排布，也不把系统挪窗当作用户偏好。
 internal sealed class DesktopInteractionHistory
 {
+    private const long CellSessionHorizonMs = 4 * 60 * 60_000L;
+    private const double MinimumCellEvidence = 4.0;
+
     private sealed class Use
     {
         internal (long Tick, long Sequence)? Scroll, Caret;
         internal long? PreviousCaret, PreviousScroll;
         internal RectI? CaretRect;
-        internal long Last => Math.Max(Scroll?.Tick ?? 0, Caret?.Tick ?? 0);
+        internal double[]? Cells;
+        internal double CellSamples;
+        internal long LastCellTick;
+        internal long Last => Math.Max(LastCellTick, Math.Max(Scroll?.Tick ?? 0, Caret?.Tick ?? 0));
+
+        internal void AddCell(int cell, double weight, long tick)
+        {
+            if (cell is < 0 or >= UserCellWeights.GridCount || weight <= 0) return;
+            if (Cells != null && tick < LastCellTick) return;
+            if (Cells == null || tick - LastCellTick > CellSessionHorizonMs)
+            {
+                Cells = new double[UserCellWeights.GridCount];
+                CellSamples = 0;
+            }
+            for (int i = 0; i < Cells.Length; i++) Cells[i] *= 0.985;
+            Cells[cell] += weight;
+            CellSamples = Math.Min(256, CellSamples * 0.985 + weight);
+            LastCellTick = tick;
+        }
     }
+
     private readonly Dictionary<(nint, uint), Use> _uses = [];
     private ContextPress? _context;
 
-    internal void Pointer(string kind, nint root, uint pid, long tick, long sequence, PointI point)
+    internal void Pointer(string kind, nint root, uint pid, long tick, long sequence, PointI point, RectI? frame = null, bool clientClick = false)
     {
         if (kind == "right-down") _context = new(root, pid, point, tick, sequence);
         if (kind == "right-up" && _context is { } down)
@@ -68,16 +135,24 @@ internal sealed class DesktopInteractionHistory
             var use = Get(root, pid);
             use.PreviousScroll = use.Scroll?.Tick;
             use.Scroll = (tick, sequence);
+            if (frame is { } box) use.AddCell(UserCellWeights.CellOf(box, point), 0.75, tick);
+        }
+        else if (clientClick && kind is ("left-down" or "right-down") && frame is { } box)
+        {
+            Get(root, pid).AddCell(UserCellWeights.CellOf(box, point), 1.0, tick);
         }
     }
 
-    internal void CaretMoved(nint root, uint pid, long tick, long sequence, RectI clientRect)
+    internal void CaretMoved(nint root, uint pid, long tick, long sequence, RectI clientRect,
+        RectI? rootFrame = null, PointI? screenCaret = null)
     {
         var use = Get(root, pid);
         if (use.CaretRect == clientRect) return;
         use.CaretRect = clientRect;
         use.PreviousCaret = use.Caret?.Tick;
         use.Caret = (tick, sequence);
+        if (rootFrame is { } box && screenCaret is { } pt)
+            use.AddCell(UserCellWeights.CellOf(box, pt), 0.90, tick);
     }
 
     private Use Get(nint root, uint pid)
@@ -104,6 +179,22 @@ internal sealed class DesktopInteractionHistory
         }
         return result;
     }
+
+    // 读取本会话积累的窗口内 4x4 真实交互分布，仅在观测样本充足时输出，不猜测未交互窗口。
+    internal Dictionary<nint, double[]>? ReadCellWeights(IReadOnlyList<WindowSnapshot> windows, long now)
+    {
+        Dictionary<nint, double[]>? result = null;
+        foreach (var w in windows)
+        {
+            if (!_uses.TryGetValue((w.Handle, w.ProcessId), out var use) ||
+                use.Cells == null || use.CellSamples < MinimumCellEvidence ||
+                now < use.LastCellTick || now - use.LastCellTick > CellSessionHorizonMs) continue;
+            if (UserCellWeights.Normalize(use.Cells) is { } weights)
+                (result ??= [])[w.Handle] = weights;
+        }
+        return result;
+    }
+
     private static double Strength(long? then, long now, int duration) =>
         then is long t && now >= t ? Math.Max(0, 1 - (now - t) / (double)duration) : 0;
 

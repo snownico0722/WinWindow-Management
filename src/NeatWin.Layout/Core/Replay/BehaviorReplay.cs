@@ -1,12 +1,13 @@
 using System.IO.Compression;
 using System.Text.Json;
-using NeatWin.Core;
+
+namespace NeatWin.Core;
 
 internal static class BehaviorReplay
 {
     internal sealed record Prediction(string Rule, int Window, string App, WindowBehaviorAction Action, long Tick);
 
-    internal static void Run(string zip, string candidate, string? sessionFilter)
+    internal static void Run(string zip, string candidate, string? sessionFilter, TextWriter output)
     {
         var rules = JsonSerializer.Deserialize<WindowBehaviorRules>(File.ReadAllText(candidate), WindowBehaviorRules.Json);
         if (rules?.IsValid() != true) throw new InvalidDataException("Invalid candidate behavior rules.");
@@ -45,7 +46,7 @@ internal static class BehaviorReplay
                         ? "follow-up-unknown" : "no-matching-dismissal";
                 return new { p.Rule, p.App, p.Tick, Outcome = outcome, ObservedDelay = match.Item is null ? (long?)null : match.Tick - p.Tick };
             }).ToArray();
-            Console.WriteLine(JsonSerializer.Serialize(new
+            output.WriteLine(JsonSerializer.Serialize(new
             {
                 segment.Key.Session, segment.Key.Segment, Frames = ordered.Length,
                 Counts = results.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count()),

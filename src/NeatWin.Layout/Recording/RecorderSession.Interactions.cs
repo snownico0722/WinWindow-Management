@@ -25,11 +25,30 @@ internal sealed partial class RecorderSession
     internal void PointerObserved(PointerObservation pointer)
     {
         var sequence = ++_sequence;
-        if (pointer.Target != 0 && pointer.TargetPid != 0 && !AutomationGuard.IsUtility(pointer.Target))
-            InputHistory.Pointer(pointer.Kind, pointer.Target, pointer.TargetPid, pointer.Tick, sequence, pointer.Point);
-        if (!TraceInput) return;
+        bool tracksWindow = pointer.Target != 0 && pointer.TargetPid != 0 && !AutomationGuard.IsUtility(pointer.Target);
+        bool click = pointer.Kind is "left-down" or "right-down";
+        bool wheel = pointer.Kind is "wheel" or "horizontal-wheel";
+        bool trace = TraceInput;
+        RectI? frame = tracksWindow && (click || wheel || trace) &&
+            NativeMethods.GetWindowThreadProcessId(pointer.Target, out var pid) != 0 && pid == pointer.TargetPid &&
+            WindowManager.TryGetVisualRect(pointer.Target, out var visual) ? visual : null;
+        if (tracksWindow)
+        {
+            // 客户区边界由系统提供。标题栏样式、软件名和窗口内容不参与点击归类。
+            bool clientClick = false;
+            if (click && frame.HasValue && NativeMethods.GetClientRect(pointer.Target, out var clientBounds))
+            {
+                var origin = new NativeMethods.Point { X = clientBounds.Left, Y = clientBounds.Top };
+                clientClick = NativeMethods.ClientToScreen(pointer.Target, ref origin) &&
+                    PointerAim.Contains(new(origin.X, origin.Y, clientBounds.Right - clientBounds.Left,
+                        clientBounds.Bottom - clientBounds.Top), pointer.Point);
+            }
+            InputHistory.Pointer(pointer.Kind, pointer.Target, pointer.TargetPid, pointer.Tick, sequence, pointer.Point,
+                frame, clientClick);
+        }
+        if (!trace) return;
         PublishInteraction(new(_session, sequence, pointer.Tick, pointer.Kind, EventWindowId(pointer.Target, pointer.TargetPid),
-            pointer.TargetPid, H(pointer.Target), Foreground: H(pointer.Foreground), Point: pointer.Point,
+            pointer.TargetPid, H(pointer.Target), Frame: frame, Foreground: H(pointer.Foreground), Point: pointer.Point,
             WheelDelta: pointer.Delta, Hit: H(pointer.Hit), Identity: _activity.RawIdentity(pointer.Target, pointer.TargetPid, false)));
     }
 
@@ -102,17 +121,18 @@ internal sealed partial class RecorderSession
             foreach (var key in _geometryEvents.Keys.Where(k => k.Handle == hwnd).ToArray()) _geometryEvents.Remove(key);
 
         var seq = ++_sequence;
-        var caretRect = caret ? NativeWindowActivity.CaretClientRect(root) : null;
-        if (caretRect is { } rect && pid != 0) InputHistory.CaretMoved(target, pid, tick, seq, rect);
+        var (caretRect, caretScreen) = caret ? NativeWindowActivity.CaretGeometry(root) : default;
+        RectI? caretFrame = caretScreen.HasValue && WindowManager.TryGetVisualRect(target, out var visual) ? visual : null;
+        if (caretRect is { } rect && pid != 0) InputHistory.CaretMoved(target, pid, tick, seq, rect, caretFrame, caretScreen);
         if (!TraceInput) return;
         // 销毁通知可能晚于 HWND 失效。保留原句柄和时钟；未知身份不回填成新窗口的身份。
         bool present = pid != 0 && type != 0x8001;
         var identity = present ? _activity.RawIdentity(target, pid, !caret && bounds == null) : null;
         PublishInteraction(new(_session, seq, tick, kind, present ? EventWindowId(target, pid) : 0, present ? pid : 0,
             H(target), identity?.ClassName,
-            bounds ?? (present && !caret && WindowManager.TryGetRect(target, out var outer) ? outer : null),
+            bounds ?? caretFrame ?? (present && !caret && WindowManager.TryGetRect(target, out var outer) ? outer : null),
             present && !caret ? H(NativeMethods.GetWindow(target, NativeMethods.GwOwner)) : null, H(NativeMethods.GetForegroundWindow()),
-            Identity: identity, CaretClientRect: caretRect));
+            Point: caretScreen, Identity: identity, CaretClientRect: caretRect));
     }
 
     private void PublishInteraction(DesktopInteraction item)

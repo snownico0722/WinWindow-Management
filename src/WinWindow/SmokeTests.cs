@@ -239,6 +239,7 @@ internal static class SmokeTests
                 CheckNativeResource("x86", Machine.I386);
                 CheckNativeResource("x64", Machine.Amd64);
             }
+            await CheckHeadlessReplayAsync(output);
             CheckSmartArrangeScenarios();
             Assert(StateStore.RequestAdministratorOnLaunch(data), "new installations request administrator startup by default");
             Directory.CreateDirectory(data);
@@ -1825,6 +1826,34 @@ internal static class SmokeTests
         }
     }
 
+    private static async Task CheckHeadlessReplayAsync(string output)
+    {
+        var rules = Path.Combine(output, $"replay-rules-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(rules, JsonSerializer.Serialize(CompiledLayoutRules.Default));
+        try
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (var arg in new[] { "--replay", "--validate", rules }) start.ArgumentList.Add(arg);
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Unable to start replay.");
+            try
+            {
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                await process.WaitForExitAsync(timeout.Token);
+                Assert(process.ExitCode == 0, "the application replay entry point exits successfully: " + await stderr);
+                using var result = JsonDocument.Parse(await stdout);
+                Assert(result.RootElement.GetProperty("Version").GetInt32() == CompiledLayoutRules.Default.Version,
+                    "the application replay entry point writes the expected JSON to a redirected stream");
+            }
+            finally { Stop(process); }
+        }
+        finally { File.Delete(rules); }
+    }
+
     private static async Task CheckMixedSessionRestoreAsync(nint hwnd, string output)
     {
         // Hosted Windows runners may have no render endpoint. Drive the same
@@ -1843,8 +1872,8 @@ internal static class SmokeTests
         await manager.SetMuteAsync(item, true, updateRule: false);
         Assert(sessions.Values.All(muted => muted), "modeled sessions both muted through the manager");
         sessions["late"] = false;
-        await manager.RefreshAsync();
-        Assert(sessions["late"], "a new audio session joins the existing mute");
+        await manager.OnAudioEndpointChangedAsync();
+        Assert(sessions["late"], "an audio endpoint change mutes the new session without a window refresh");
         await manager.SetMuteAsync(item, false, updateRule: false);
         Assert(sessions["music"] && !sessions["voice"] && !sessions["late"],
             "mute off restores the independent baseline of each modeled session");

@@ -3,35 +3,66 @@ namespace NeatWin.Core;
 /// <summary>
 /// A geometry-only prior, NOT an estimate of semantic importance or gaze. Count the union of
 /// foreground occluders so three-way overlap is not charged twice. Access and useful exposed
-/// width are distinct from total exposed area. All distances below are in screen pixels.
+/// width are distinct from total exposed area. When empirical user interaction cell weights exist,
+/// WeightedVisible prices occlusion by where the user actually interacts rather than assuming center.
 /// </summary>
 internal static class OcclusionMetrics
 {
     internal const double HorizontalInsetFraction = .18;
     internal const double UsefulHeightFraction = .45;
 
-    internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth)
+    internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth, double? EmpiricalVisible = null)
     {
+        internal double WeightedVisible => EmpiricalVisible ?? (.65 * CenterVisible + .35 * Visible);
+
         internal double UsefulHeight(RectI frame) =>
             Math.Min(frame.Height, frame.Area * Visible / Math.Max(1, UsefulWidth));
     }
 
-    internal static Exposure Measure(RectI rect, IEnumerable<RectI> occluders, uint dpi)
+    internal static Exposure Measure(RectI rect, IEnumerable<RectI> occluders, uint dpi, double[]? cellWeights = null)
     {
-        if (rect.IsEmpty) return new(0, 0, 0, 0);
+        if (rect.IsEmpty) return new(0, 0, 0, 0, cellWeights is { Length: 16 } ? 0 : null);
         var blockers = occluders.Where(r => !rect.Intersect(r).IsEmpty).OrderBy(r => r.Left).ToArray();
-        if (blockers.Length == 0) return new(1, 1, rect.Width, rect.Width);
+        if (blockers.Length == 0) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null);
         var pieces = VisiblePieces(rect, blockers);
         var insetX = (int)Math.Round(rect.Width * HorizontalInsetFraction);
         var insetY = (int)Math.Round(rect.Height * 0.08);
         var center = RectI.FromEdges(rect.Left + insetX, rect.Top + insetY,
             rect.Right - insetX, rect.Bottom - insetY);
+
+        // center 严格包含于 rect，直接对不重叠可见碎片求交集面积之和即可，无需重复执行多边形切割。
+        long visibleArea = 0, centerVisibleArea = 0;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            var piece = pieces[i];
+            visibleArea += piece.Area;
+            if (!center.IsEmpty) centerVisibleArea += piece.Intersect(center).Area;
+        }
+
+        double? empirical = null;
+        if (cellWeights is { Length: 16 })
+        {
+            double weightedSum = 0;
+            for (int c = 0; c < 16; c++)
+            {
+                double w = cellWeights[c];
+                if (w <= 0) continue;
+                var cell = WindowExposure.Cell(rect, c);
+                if (cell.IsEmpty) continue;
+                long cellVisible = 0;
+                for (int p = 0; p < pieces.Count; p++)
+                    cellVisible += pieces[p].Intersect(cell).Area;
+                weightedSum += w * (cellVisible / (double)cell.Area);
+            }
+            empirical = Math.Clamp(weightedSum, 0, 1);
+        }
+
         var band = new RectI(rect.X, rect.Y, rect.Width,
             Math.Min(rect.Height, Math.Max(1, (int)Math.Round(28 * dpi / 96.0))));
         int access = ClearWidth(band, blockers, .65);
         int useful = ClearWidth(rect, blockers, UsefulHeightFraction);
-        return new(pieces.Sum(r => r.Area) / (double)rect.Area,
-            VisiblePieces(center, blockers).Sum(r => r.Area) / (double)Math.Max(1, center.Area), access, useful);
+        return new(visibleArea / (double)rect.Area,
+            center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical);
     }
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。

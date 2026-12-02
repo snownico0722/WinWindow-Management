@@ -748,6 +748,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     Diagnostics = new(TraceCandidateAxes: _recorder.CanWriteDiagnostics || _recorder.SnapshotWantsGestures?.Invoke() == true),
                     ObservedChangeEvents = changeEvents, OmittedChanges = omittedChanges,
                     ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
+                    InteractionCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt),
                     OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
                     FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
                     StandardWorkspace = standardWorkspace,

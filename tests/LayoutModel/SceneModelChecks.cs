@@ -2,6 +2,44 @@ using NeatWin.Core;
 
 internal static class SceneModelChecks
 {
+    internal static void CheckBoundaryRepair(Action<bool, string> check)
+    {
+        const string primary = "AAAAAAAAAAAAAAAAAAAAAAAA", peer = "BBBBBBBBBBBBBBBBBBBBBBBB", notes = "CCCCCCCCCCCCCCCCCCCCCCCC";
+        const double lossLimit = .04;
+        var area = new RectI(0, 0, 1920, 1040);
+        WindowSnapshot W(int id, RectI rect, bool mirrored)
+        {
+            if (mirrored) rect = rect with { X = area.Right - rect.Right };
+            return new(id, rect, rect, area, 1, default, true, id == 1, true, id - 1, 96, (uint)id);
+        }
+
+        var rules = new CompiledLayoutRules(Version: 7,
+            Scenes: [new LayoutScene("protect-notes", "workspace", [primary], ReferenceApp: notes,
+                MinWindows: 3, MinVisible: .12, MaxVisibleLoss: lossLimit)]);
+        var context = new TaskLayoutContext(Focus: new(1, 2, 4), UseWorkingPairs: true,
+            Attention: new Dictionary<nint, LayoutAttention> { [1] = new(1, 1, 1, 0, true), [2] = new(.85, .85, .85, .9, false) })
+        {
+            IsWorkspaceObservation = true,
+            Rules = rules,
+            AppKeys = new Dictionary<nint, string?> { [1] = primary, [2] = peer, [3] = notes },
+        };
+        foreach (bool mirrored in new[] { false, true })
+        {
+            WindowSnapshot[] desktop = [W(1, new(160, 80, 1320, 840), mirrored),
+                W(2, new(400, 40, 1200, 680), mirrored), W(3, new(1360, 40, 280, 440), mirrored)];
+            var visible = new VisibilityAnalyzer().SelectForManualArrange(desktop, true);
+            var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(SmartStrength: SmartTidyStrength.Assertive),
+                null, desktop, context);
+            var before = new ReferenceExposure(desktop[2], desktop, "protect-notes", lossLimit);
+            var (_, lost) = before.Measure(TaskLayoutSession.Project(desktop, plan), w => w.VisualRect, w => w.ZOrder);
+            check(plan.Groups.Any(g => g.Selected == "active-boundary-repair" ||
+                    mirrored && g.Candidates.Any(c => c.Kind == "active-boundary-repair" && c.Cost.HasValue)) &&
+                plan.Groups.SelectMany(g => g.Candidates).Any(c => c.Rejection == "visible-reference:protect-notes") &&
+                lost <= lossLimit + 1e-9,
+                $"boundary retraction rescues a feasible compact arrangement while protecting the reference (mirrored={mirrored})");
+        }
+    }
+
     internal static void Run(Action<bool, string> check)
     {
         const string chat = "AAAAAAAAAAAAAAAAAAAAAAAA", game = "BBBBBBBBBBBBBBBBBBBBBBBB";

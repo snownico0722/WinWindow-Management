@@ -428,7 +428,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
     private void BeginGesture(nint hwnd)
     {
-        if (_disposed || AutomationGuard.IsUtility(hwnd) || !TryGetVisualRect(hwnd, out var rect))
+        if (_disposed || AutomationGuard.IsUtility(hwnd) || !WindowManager.TryGetVisualRect(hwnd, out var rect))
         {
             return;
         }
@@ -463,7 +463,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _activeGesture = null;
         _dragTimer.Stop();
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid != active.ProcessId || !TryGetVisualRect(hwnd, out var endRect)) return;
+        if (pid != active.ProcessId || !WindowManager.TryGetVisualRect(hwnd, out var endRect)) return;
         AddPointerSample(active);
         var observedAt = Environment.TickCount64;
         long releasedAt = observedAt - unchecked((uint)observedAt - eventTime);
@@ -505,7 +505,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         AddPointerSample(active);
         long now = Environment.TickCount64;
         if (!_previewEnabled || now - active.PreviewTick < GesturePreviewMilliseconds ||
-            !TryGetVisualRect(active.WindowHandle, out var rect)) return;
+            !WindowManager.TryGetVisualRect(active.WindowHandle, out var rect)) return;
         NativeMethods.GetWindowThreadProcessId(active.WindowHandle, out var pid);
         if (active.ProcessId != pid || NativeMethods.GetForegroundWindow() != active.WindowHandle) return;
         PublishPreview(active, rect, now);
@@ -673,29 +673,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         var dx = end.Point.X - start.Point.X;
         var dy = end.Point.Y - start.Point.Y;
         return Math.Sqrt((dx * dx) + (dy * dy)) / dt;
-    }
-
-    private static bool TryGetVisualRect(nint hwnd, out RectI rect)
-    {
-        var status = NativeMethods.DwmGetWindowAttribute(
-            hwnd,
-            NativeMethods.DwmwaExtendedFrameBounds,
-            out NativeMethods.Rect nativeRect,
-            Marshal.SizeOf<NativeMethods.Rect>());
-        if (status == 0)
-        {
-            rect = RectI.FromEdges(nativeRect.Left, nativeRect.Top, nativeRect.Right, nativeRect.Bottom);
-            return !rect.IsEmpty;
-        }
-
-        if (NativeMethods.GetWindowRect(hwnd, out nativeRect))
-        {
-            rect = RectI.FromEdges(nativeRect.Left, nativeRect.Top, nativeRect.Right, nativeRect.Bottom);
-            return !rect.IsEmpty;
-        }
-
-        rect = default;
-        return false;
     }
 
     private static RectI GetWorkArea(nint hwnd)

@@ -121,14 +121,14 @@ internal static partial class IntentLayoutPlanner
 
     // Off-screen pixels must never earn visible-information utility.
     internal static OcclusionMetrics.Exposure ScreenExposure(RectI rect, IEnumerable<RectI> occluders,
-        RectI area, uint dpi)
+        RectI area, uint dpi, double[]? cellWeights = null)
     {
         var blockers = occluders.ToList();
         if (rect.Left < area.Left) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, area.Left, rect.Bottom));
         if (rect.Right > area.Right) blockers.Add(RectI.FromEdges(area.Right, rect.Top, rect.Right, rect.Bottom));
         if (rect.Top < area.Top) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, rect.Right, area.Top));
         if (rect.Bottom > area.Bottom) blockers.Add(RectI.FromEdges(rect.Left, area.Bottom, rect.Right, rect.Bottom));
-        return OcclusionMetrics.Measure(rect, blockers, dpi);
+        return OcclusionMetrics.Measure(rect, blockers, dpi, cellWeights);
     }
 
     private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context)
@@ -154,13 +154,15 @@ internal static partial class IntentLayoutPlanner
     }
 
     private static OcclusionMetrics.Exposure[] MeasureBeforeExposure(VisibleWindow[] windows,
-        RectI[] original, RectI area, WindowSnapshot[]? obstacles)
+        RectI[] original, RectI area, WindowSnapshot[]? obstacles,
+        IReadOnlyDictionary<nint, double[]>? interactionCells = null)
     {
         var front = new List<RectI>();
         return original.Select((r, i) =>
         {
             var result = ScreenExposure(r, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[i].Window.ZOrder && !w.IsLocalTo(windows[i].Window))
-                .Select(w => w.VisualRect)), area, windows[i].Window.Dpi);
+                .Select(w => w.VisualRect)), area, windows[i].Window.Dpi,
+                interactionCells?.GetValueOrDefault(windows[i].Window.Handle));
             front.Add(r); return result;
         }).ToArray();
     }
@@ -186,7 +188,7 @@ internal static partial class IntentLayoutPlanner
                     dy * (CenterY(candidate.Rects[main]) - CenterY(candidate.Rects[j])) < 0) return false;
             }
         }
-        var previous = beforeExposure ?? MeasureBeforeExposure(windows, original, area, obstacles);
+        var previous = beforeExposure ?? MeasureBeforeExposure(windows, original, area, obstacles, context.InteractionCells);
         var front = new List<RectI>();
         foreach (var i in candidate.Order)
         {
@@ -252,7 +254,8 @@ internal static partial class IntentLayoutPlanner
                 widthFloor = Math.Max(widthFloor, Math.Min(a.Width, budget.MinimumFrameWidth));
             if (a.Width <= area.Width && (b.Width < widthFloor || !gestureEndpoint && b.Width > Math.Max(a.Width * 1.50, Math.Max(goals?[i].FrameWidth ?? 0, goals?[i].Width ?? 0)))) return false;
             if (a.Height <= area.Height && (b.Height < heightFloor || !gestureEndpoint && b.Height > Math.Max(a.Height * 1.50, goals?[i].Height ?? 0))) return false;
-            var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi);
+            var cellWeights = context.InteractionCells?.GetValueOrDefault(window.Handle);
+            var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi, cellWeights);
             if (goals?[i].Role is not (AttentionRole.Return or AttentionRole.Waiting) && context.Attention != null && (context.Focus?.Main == window.Handle ||
                 context.Focus?.Companion == window.Handle || context.HasRecentInput(window.Handle)))
             {
@@ -281,7 +284,9 @@ internal static partial class IntentLayoutPlanner
                 }
                 // 松手目标已经核对用户刚调整的轴。保住实际露出的内容，让已学到的宽高能在落点生效。
                 bool shrinksReadableArea = !gestureEndpoint && (b.Width + 3 < usefulWidth || b.Height + 3 < usefulHeight);
-                bool revealsSubstantialContent = before.CenterVisible < .85 && after.CenterVisible >= before.CenterVisible + .15 &&
+                double beforeFocusVisible = cellWeights != null ? before.WeightedVisible : before.CenterVisible;
+                double afterFocusVisible = cellWeights != null ? after.WeightedVisible : after.CenterVisible;
+                bool revealsSubstantialContent = beforeFocusVisible < .85 && afterFocusVisible >= beforeFocusVisible + .15 &&
                     after.Visible * b.Area > before.Visible * a.Area;
                 double centerFloor = goals?[i].Role == AttentionRole.Reference ? .6 : .95;
                 // 未标注内容的交替参考窗可以露任意一侧。正文锁定、显式并读与已标注的监看区域仍有各自的检查。
@@ -289,7 +294,7 @@ internal static partial class IntentLayoutPlanner
                     !textView && !context.Preferences.ProtectWindowEdges && hint?.ProtectPeriphery != true)
                     centerFloor *= surface.Simultaneous;
                 if ((shrinksReadableArea && !revealsSubstantialContent) ||
-                    after.CenterVisible + .05 < Math.Min(centerFloor, before.CenterVisible)) return false;
+                    afterFocusVisible + .05 < Math.Min(centerFloor, beforeFocusVisible)) return false;
             }
             if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
             var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
@@ -326,8 +331,9 @@ internal static partial class IntentLayoutPlanner
             var scale = w.Dpi / 96.0;
             var intent = objectives[i];
             double simultaneous = intent.WorkingSurface?.Simultaneous ?? 1;
+            var cellWeights = context.InteractionCells?.GetValueOrDefault(w.Handle);
             var blockers = obstacles.Where(o => o.ZOrder < windows[rank].Window.ZOrder && !o.IsLocalTo(w)).Select(o => o.VisualRect);
-            var exposure = ScreenExposure(b, front.Concat(blockers), area, w.Dpi);
+            var exposure = ScreenExposure(b, front.Concat(blockers), area, w.Dpi, cellWeights);
             bool automaticBackground = context.IsAutomaticBackground(w);
             // 已经露出的正文可以作返回入口。原先完全被埋住的窗口仍优先露出标题，方便安全地激活。
             bool bodyReachable = automaticBackground && goals?[i].Role == AttentionRole.Return &&
@@ -419,8 +425,9 @@ internal static partial class IntentLayoutPlanner
             }
             var capacity = Math.Pow(Math.Min(1, proposedContent.Width / Math.Max(1, needWidth)), .65) *
                 Math.Pow(Math.Min(1, proposedContent.Height / Math.Max(1, needHeight)), .35);
-            var contentVisibility = (context.Preferences.ProtectWindowEdges || windowHint?.ProtectPeriphery == true) ? contentExposure.Visible :
-                .65 * contentExposure.CenterVisible + .35 * contentExposure.Visible;
+            // 有真实用户窗内交互热区时按 16 宫格交互密度加权；无交互先验时退回几何中心先验。
+            var contentVisibility = (context.Preferences.ProtectWindowEdges || windowHint?.ProtectPeriphery == true)
+                ? contentExposure.Visible : contentExposure.WeightedVisible;
             // 后台缩窗会改变可见比例的分母。以原工作面的面积为下限，实际多露出的内容才有收益。
             double extent = automaticBackground ? Math.Min(1, proposedContent.Area /
                 (double)Math.Max(1, (content?.Content(a) ?? a).Area)) : 1;
@@ -452,8 +459,8 @@ internal static partial class IntentLayoutPlanner
                 }
                 if (remainingFront is not null)
                 {
-                    var remaining = ScreenExposure(proposedContent, remainingFront.Concat(blockers), area, w.Dpi);
-                    thirdPartyLoss = 1 - extent * (.65 * remaining.CenterVisible + .35 * remaining.Visible);
+                    var remaining = ScreenExposure(proposedContent, remainingFront.Concat(blockers), area, w.Dpi, content == null ? cellWeights : null);
+                    thirdPartyLoss = 1 - extent * remaining.WeightedVisible;
                     occlusionLoss = Math.Min(occlusionLoss, thirdPartyLoss + .12 * allowedFraction);
                 }
             }
@@ -644,7 +651,7 @@ internal static partial class IntentLayoutPlanner
                     if (!obstacle.IsLocalTo(group[i].Window) && after[i].Intersect(obstacle.VisualRect).Area >
                         before[i].Intersect(previousObstacleRects.GetValueOrDefault(obstacle.Handle)).Area) return false;
             var hint = new IntentHint((int)Math.Round(8 * group[0].Window.Dpi / 96.0), 0, 0);
-            var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray());
+            var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray(), context.InteractionCells);
             var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles, goals, observedExposure), options.SmartStrength, task);
             var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext, hint, beforeObstacles, goals, observedExposure), options.SmartStrength, task);
             if (demands.Any(o => o.WorkingSurface != null) && groupContext.Scene is { } scene)

@@ -123,6 +123,16 @@ internal static class Native
     [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHDefExtractIconW(string file, int index, uint flags, out nint largeIcon, nint smallIcon, uint size);
+    [DllImport("kernel32.dll")] private static extern bool AttachConsole(int processId);
+    [DllImport("kernel32.dll")] private static extern nint GetStdHandle(int handle);
+
+    internal static void AttachParentConsoleForReplay()
+    {
+        // 继承了输出管道时保留重定向，普通终端启动才连接父进程控制台。
+        var stdout = GetStdHandle(-11);
+        if (stdout == 0 || stdout == -1) _ = AttachConsole(-1);
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)] private static extern nint OpenProcess(uint access, bool inherit, uint id);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(nint process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetProcessTimes(nint process, out long creation, out long exit, out long kernel, out long user);
@@ -157,11 +167,87 @@ internal static class Native
         public string ExeFile;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey
+    {
+        public Guid FormatId;
+        public uint PropertyId;
+    }
+
+    [ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMNotificationClient
+    {
+        [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, uint newState);
+        [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+        [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+        [PreserveSig] int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string? defaultDeviceId);
+        [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, PropertyKey key);
+    }
+
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator
     {
         [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection? devices);
         [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice? endpoint);
+        [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice? device);
+        [PreserveSig] int RegisterEndpointNotificationCallback(IMMNotificationClient client);
+        [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
+    }
+
+    private sealed class AudioEndpointSubscription : IMMNotificationClient, IDisposable
+    {
+        private readonly Action _onChanged;
+        private IMMDeviceEnumerator? _enumerator;
+        private int _disposed;
+
+        public AudioEndpointSubscription(IMMDeviceEnumerator enumerator, Action onChanged)
+        {
+            _enumerator = enumerator;
+            _onChanged = onChanged;
+        }
+
+        public int OnDeviceStateChanged(string deviceId, uint newState) => 0;
+        public int OnDeviceAdded(string deviceId) => 0;
+        public int OnDeviceRemoved(string deviceId) => 0;
+        public int OnDefaultDeviceChanged(int flow, int role, string? defaultDeviceId)
+        {
+            // flow == 0 (eRender)
+            if (flow == 0) Notify();
+            return 0;
+        }
+        public int OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) => 0;
+
+        private void Notify()
+        {
+            if (Volatile.Read(ref _disposed) == 0) _onChanged();
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            var enumerator = Interlocked.Exchange(ref _enumerator, null);
+            if (enumerator is null) return;
+            try { _ = enumerator.UnregisterEndpointNotificationCallback(this); }
+            catch (COMException) { }
+            finally { ReleaseCom(enumerator); }
+        }
+    }
+
+    internal static IDisposable? WatchAudioEndpointChanges(Action onChanged)
+    {
+        object? instance = null;
+        try
+        {
+            var clsid = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+            instance = clsid is null ? null : Activator.CreateInstance(clsid);
+            if (instance is not IMMDeviceEnumerator enumerator) return null;
+            var subscription = new AudioEndpointSubscription(enumerator, onChanged);
+            if (enumerator.RegisterEndpointNotificationCallback(subscription) != 0) return null;
+            instance = null; // 订阅成功后由 Dispose 注销回调并释放枚举器。
+            return subscription;
+        }
+        catch (COMException) { return null; }
+        finally { ReleaseCom(instance); }
     }
 
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

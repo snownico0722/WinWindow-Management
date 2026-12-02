@@ -170,7 +170,9 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     RecordedWindowGesture? Release = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool SingleWindowRelease = false)
+    bool SingleWindowRelease = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Dictionary<int, double[]>? InteractionCells = null)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -231,7 +233,10 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.AllowGestureAssist && Id(context.GestureAnchor) != 0 && context.RecentGesture is { } g &&
                 g.WindowHandle == context.GestureAnchor && double.IsFinite(g.EndSpeedPixelsPerSecond)
                 ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond) : null,
-            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor);
+            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor,
+            context.InteractionCells is { Count: > 0 } cells
+                ? cells.Where(e => Id(e.Key) != 0 && UserCellWeights.IsValid(e.Value)).ToDictionary(e => Id(e.Key), e => e.Value)
+                : null);
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -266,6 +271,8 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         DisableContinuation = context.DisableContinuation || recordVersion < LayoutRunObservation.ContinuationVersion,
         ReadingInput = ReadingInput?.Where(e => e.Key > 0 && e.Value is { Scrolling: >= 0 and <= 1, CaretMotion: >= 0 and <= 1 })
             .ToDictionary(e => (nint)e.Key, e => e.Value),
+        InteractionCells = InteractionCells?.Where(e => e.Key > 0 && UserCellWeights.IsValid(e.Value))
+            .ToDictionary(e => (nint)e.Key, e => UserCellWeights.Normalize(e.Value, uniformFloor: 0)!),
         ObservedChangeEvents = ObservedChangeEvents, OmittedChanges = OmittedChanges,
         // 旧档只保存暗带和算出的比例。可以审查历史决定，但没有足够证据给新引擎重新授权缩窗。
         VideoFits = recordVersion < 10 ? null : VideoFits?.Where(pair => pair.Key > 0 && pair.Value is { IsValid: true })

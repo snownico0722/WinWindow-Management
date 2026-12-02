@@ -36,6 +36,12 @@ public partial class App : Application
                     NeatWin.App.BrowserBridge.DefaultDirectory, Console.OpenStandardInput(), Console.OpenStandardOutput())));
                 return;
             }
+            if (e.Args.FirstOrDefault() == "--replay")
+            {
+                Native.AttachParentConsoleForReplay();
+                Shutdown(await Task.Run(() => NeatWin.Core.LayoutReplayEngine.RunCli(e.Args[1..])));
+                return;
+            }
             if (e.Args.FirstOrDefault() == "--fixture") { OpenFixture(e.Args); return; }
             if (e.Args.FirstOrDefault() == "--self-test")
             {

@@ -311,3 +311,13 @@ Smart v3.7 的决策可在 `Signals.StandardWorkspace` 核对标准档的可动�
 - `timing-sample` 保存调度先验、个性化权重、真实续接间隔及删失。分析工具按同一观测比较旧等待、通用等待和个人等待，属于离线时标对照。用户在改用其他调度策略后的真实行为需由安装后记录检验。
 - 后台影子回放保存批次、来源请求和松手、排队和求解耗时、基线和替代目标以及发布的规则。规则被采用时可通过求解输入中的批次编号关联。行为学习事件补记规则的状态转移和等待参数变化。长期导出含行为拟合状态及本地时间模型。
 - `layout-coverage.json` 保存实际打包的流、未能复制的轮换段、本进程轮换计数和诊断队列丢弃或写入失败。快照时间线头部保存诊断事件容量计数。分析脚本先汇总分会话、分流覆盖和计划、生命周期、实际验证的关联缺口，再报告时长分位数。
+
+### 从应用执行离线回放
+
+已安装运行时的标准版和自包含版均可从终端启动回放。PowerShell 可用 `Start-Process` 等待退出并保存原样输出。
+
+```powershell
+Start-Process .\WinWindow-win-x64.exe -ArgumentList '--replay', 'Recorder.zip' -Wait -NoNewWindow -RedirectStandardOutput replay.jsonl -RedirectStandardError replay-error.txt
+```
+
+追加 `--session-rollout` 到 `--replay` 与 ZIP 路径之间可连续回放。系统会在实际历史外框连续时传播反事实坐标，手动拖动、窗口消失或工作区变化时以新观测为准。焦点、输入和层序来自原记录，模拟不验证窗口是否接受原生提交。请求与原规则的逐步对照仍可使用原有命令。新增记录中的 `Signals.InteractionCells` 和 `Input.Context.InteractionCells` 保存有效的 4×4 交互分布。

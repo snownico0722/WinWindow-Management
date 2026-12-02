@@ -46,7 +46,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                     ? ["InstanceUses", "AppKeys", "SolverRatings", "ShadowAxes", "ShadowTime", "AllowGestureAssist",
                         "VideoFits", "OriginSide", "IsWorkspaceObservation", "VerifiedTaskRepeat", "VerifiedTaskMembers",
                         "FirstPlacementWindow", "LocalPlacementWindow", "StandardWorkspace", "ReadingInput", "WorkspaceCause",
-                        "NavigationObservedAt", "ObservedChangeEvents", "OmittedChanges"]
+                        "NavigationObservedAt", "ObservedChangeEvents", "OmittedChanges", "InteractionCells"]
                     : [];
             foreach (string name in names)
             {

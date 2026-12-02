@@ -52,12 +52,15 @@ internal sealed class ReferenceExposure
     internal double Limit { get; }
     private readonly List<RectI> _exposed;
     internal double Before { get; }
+    internal RectI ExposedBounds { get; }
 
     internal ReferenceExposure(WindowSnapshot w, IReadOnlyList<WindowSnapshot> desktop, string rule, double limit)
     {
         Window = w; Rule = rule; Limit = limit;
         _exposed = Visible(w.VisualRect, w.ZOrder, desktop, v => v.VisualRect, v => v.ZOrder);
         Before = _exposed.Sum(p => p.Area) / (double)w.VisualRect.Area;
+        ExposedBounds = _exposed.Count == 0 ? default : RectI.FromEdges(
+            _exposed.Min(r => r.Left), _exposed.Min(r => r.Top), _exposed.Max(r => r.Right), _exposed.Max(r => r.Bottom));
     }
 
     private List<RectI> Visible(RectI rect, int rank, IReadOnlyList<WindowSnapshot> desktop,

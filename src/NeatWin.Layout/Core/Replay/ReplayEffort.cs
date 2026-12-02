@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
-using NeatWin.Core;
+
+namespace NeatWin.Core;
 
 // Follow-ups describe observed effort. They never become inputs to the replayed solve.
 internal sealed class ReplayEffort

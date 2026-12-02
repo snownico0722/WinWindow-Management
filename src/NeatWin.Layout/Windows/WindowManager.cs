@@ -366,6 +366,12 @@ public sealed partial class WindowManager
         return status == 0;
     }
 
+    internal static bool TryGetVisualRect(nint hwnd, out RectI rect)
+    {
+        if (!TryGetExtendedFrameRect(hwnd, out rect) && !TryGetRect(hwnd, out rect)) return false;
+        return !rect.IsEmpty;
+    }
+
     internal static bool TryGetRect(nint hwnd, out RectI rect)
     {
         if (NativeMethods.GetWindowRect(hwnd, out var nativeRect))

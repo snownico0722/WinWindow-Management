@@ -103,6 +103,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         Attention?.GetValueOrDefault(GestureAnchor)?.RecentReturn?.MatchesRelease(g) == true ? GestureAnchor : 0;
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
+    internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
     internal long[]? ObservedChangeEvents { get; init; }
     internal WorkspaceChangeCause WorkspaceCause { get; init; }
 

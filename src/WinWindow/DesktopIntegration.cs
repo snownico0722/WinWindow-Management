@@ -26,6 +26,8 @@ internal sealed class DesktopIntegration : IDisposable
     private readonly Forms.ContextMenuStrip _menu = new();
     private readonly Native.EventProc _eventCallback;
     private readonly List<nint> _hooks = new();
+    private readonly IDisposable? _audioEndpointWatch;
+    private int _audioEndpointQueued;
     private Dictionary<int, string> _actions = new();
     private Dictionary<string, string> _hotkeys = new();
     private bool _disposed, _eventQueued, _foregroundPending;
@@ -88,6 +90,16 @@ internal sealed class DesktopIntegration : IDisposable
         AddTrayAction("RestoreAll", "recover");
         _menu.Items.Add(new Forms.ToolStripSeparator());
         AddTrayAction("Quit", "quit");
+        _audioEndpointWatch = Native.WatchAudioEndpointChanges(() =>
+        {
+            var dispatcher = _window.Dispatcher;
+            if (dispatcher.HasShutdownStarted || System.Threading.Interlocked.Exchange(ref _audioEndpointQueued, 1) != 0) return;
+            _ = dispatcher.BeginInvoke(new Action(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref _audioEndpointQueued, 0);
+                if (!_disposed && manager.HasManagedWindows) _ = manager.OnAudioEndpointChangedAsync();
+            }));
+        });
         var initialForeground = Native.GetForegroundWindow();
         Native.GetWindowThreadProcessId(initialForeground, out uint lastForegroundProcess);
         _window.LayoutFocus.Visit(initialForeground, lastForegroundProcess, Environment.TickCount64);
@@ -310,6 +322,7 @@ internal sealed class DesktopIntegration : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _audioEndpointWatch?.Dispose();
         foreach (int id in _actions.Keys) Native.UnregisterHotKey(_hwnd, id);
         foreach (nint hook in _hooks) Native.UnhookWinEvent(hook);
         _source.RemoveHook(Message);

@@ -475,7 +475,28 @@ internal sealed class WindowManager
     private WindowItem? AudioOwner(WindowIdentity identity) =>
         AudioRows(identity).FirstOrDefault(row => row.Original?.OriginalAudioMutes is not null);
 
-    private async Task RefreshAudioMutesAsync()
+    private Task? _audioRefresh;
+    private int _audioEndpointGeneration;
+
+    internal async Task OnAudioEndpointChangedAsync()
+    {
+        if (_stopping) return;
+        int generation = ++_audioEndpointGeneration;
+        await RefreshAudioMutesAsync();
+        // 输出变化后应用可能异步重建 WASAPI 会话，短时间内补两轮，避免等到下一次窗口事件。
+        foreach (int delay in new[] { 250, 750 })
+        {
+            if (_stopping || generation != _audioEndpointGeneration) return;
+            await Task.Delay(delay);
+            if (_stopping || generation != _audioEndpointGeneration) return;
+            await RefreshAudioMutesAsync();
+        }
+    }
+
+    private Task RefreshAudioMutesAsync() =>
+        _audioRefresh is { IsCompleted: false } pending ? pending : _audioRefresh = RefreshAudioMutesCoreAsync();
+
+    private async Task RefreshAudioMutesCoreAsync()
     {
         var targets = Items.Where(x => x.IsManaged && x.Identity is not null)
             .Select(x => x.Identity!).DistinctBy(id => (id.ProcessId, id.ProcessStarted)).ToArray();
