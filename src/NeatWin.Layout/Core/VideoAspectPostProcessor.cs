@@ -66,7 +66,7 @@ public static class VideoAspectPostProcessor
             .Select(v => v.Window.Handle).ToHashSet();
         var neighbors = projected.Where(w => peers.Contains(w.Handle)).Select(w => w.VisualRect).ToArray();
         var group = plan.Groups.FirstOrDefault(g => g.Handles.Contains(browser.Handle));
-        var floor = context.MinimumSize(browser.Handle);
+        var floor = context.MinimumLayoutSize(browser, options);
         int chromeX = frame.Width - view.Width, chromeY = frame.Height - view.Height;
         double PicturePixels(RectI rect, IEnumerable<RectI> covers)
         {
@@ -96,8 +96,7 @@ public static class VideoAspectPostProcessor
             string kind = tendency == VideoBlackBarTendency.Shrink ? "video-aspect-shrink" : "video-aspect-expand";
             // 从实测视口计算宽高，沿用普通布局已经确定的位置。上下黑边只收高度时，左右边界自然保持原位。
             var target = TryBuildTarget(frame, start, area, view.Width, view.Height, chromeX, chromeY, hint, tendency,
-                Math.Max(floor.Width, (int)Math.Round(options.MinimumWidth * browser.Dpi / 96d)),
-                Math.Max(floor.Height, (int)Math.Round(options.MinimumHeight * browser.Dpi / 96d)));
+                floor.Width, floor.Height);
             if (target is not { } rect) continue;
             if (!HasMeaningfulChange(start, rect) || AspectError(rect) >= baselineError) continue;
             // 减少黑边可以缩小外框，但画面要保住。逐窗比较新增遮挡，避免一边腾出的面积抵消另一边刚被挡住的内容。

@@ -14,6 +14,31 @@ spec.loader.exec_module(analysis)
 
 
 class RecordingAnalysisTests(unittest.TestCase):
+    def test_lifecycle_does_not_treat_missing_verification_as_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "recording.zip"
+            dispatch = {"Session": "s", "LayoutId": "cycle", "Attempt": 1, "Tick": 100, "Stage": "dispatch"}
+            sample = {"Session": "s", "Tick": 150, "Stage": "timing-sample",
+                      "Detail": {"GapMs": 50, "Prediction": {"SharedWaitMs": 32, "WaitMs": 64}}}
+            proposed = {"Session": "s", "LayoutId": "cycle", "Attempt": 1, "RequestId": "r", "Version": 18,
+                        "Trigger": "automatic-workspace", "Targets": [{"Id": 1}], "Timing": {"SolveMs": 2.75},
+                        "Outcome": "requested-not-yet-verified"}
+            missing = {**proposed, "Outcome": "verification-overflow"}
+            with ZipFile(path, "w") as archive:
+                archive.writestr("layout-lifecycle.jsonl", "\n".join(map(json.dumps, [dispatch, sample])))
+                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [proposed, missing])))
+                archive.writestr("layout-coverage.json", json.dumps({"Diagnostics": {"QueueDropped": 1}}))
+            report = analysis.analyze([path])
+        session = report["Sessions"]["s"]
+        self.assertEqual(session["Plans"]["r"]["Outcome"], "verification-overflow")
+        self.assertEqual(session["LayoutCoverage"]["MissingActual"], 1)
+        self.assertEqual(session["LayoutCoverage"]["DispatchedWithoutPlan"], 0)
+        self.assertEqual(session["LayoutCoverage"]["TimingMs"]["SolveMs"]["P95"], 2.75)
+        self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Shared"]["InsideWait"], 0)
+        self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Personal"]["InsideWait"], 1)
+        self.assertEqual(report["Archives"][0]["LayoutCoverageManifest"]["Diagnostics"]["QueueDropped"], 1)
+
+
     def test_semantic_objectives_keep_group_order_and_unknown_legacy_fields(self):
         recording = analysis.Recording()
         evidence = {"Relations": [{"First": 0, "Second": 1, "Purpose": "read-together"}],

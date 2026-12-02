@@ -25,6 +25,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private readonly Func<bool> _automaticDismissalAllowed;
     private readonly Func<nint, uint, long, string, bool>? _keepRunning;
     private readonly ForegroundHistory _focus;
+    private readonly Action<string, object?>? _diagnostic;
+    private readonly Dictionary<string, BehaviorDecision?> _lastDecisions = [];
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 550 };
     private readonly Dictionary<uint, ProcessIdentity> _processes = [];
     private Dictionary<int, Observed> _previous = [];
@@ -44,7 +46,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     internal WindowBehaviorMonitor(WindowManager windows, IntentReferenceStore store, SettingsStore settings,
         RecorderSession recorder, Func<bool> busy, ForegroundHistory focus, Func<nint, uint, long, string, bool>? keepRunning,
-        Func<bool> automaticDismissalAllowed)
+        Func<bool> automaticDismissalAllowed, Action<string, object?>? diagnostic = null)
     {
         _windows = windows;
         _store = store;
@@ -53,7 +55,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         _busy = busy;
         _automaticDismissalAllowed = automaticDismissalAllowed;
         _keepRunning = keepRunning;
-        _focus = focus;
+        _focus = focus; _diagnostic = diagnostic;
         _restoreCallback = (hook, _, hwnd, _, _, _, _) =>
         {
             // A user restore ends ownership, even if they minimize the window again before undo.
@@ -79,6 +81,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     internal void SetLearning(bool value)
     {
         Apply(_configuration with { Learn = value });
+        _lastDecisions.Clear();
         _discovery.Reset();
     }
 
@@ -302,12 +305,21 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             {
                 bool enabled = IsEnabled(entry.Rule);
                 if (!enabled && !_configuration.Learn) continue;
-                var update = entry.Sequence.Observe(tick, now.UtcTicks, observations, departures, Fit(entry.Rule),
+                var previousFit = Fit(entry.Rule);
+                var update = entry.Sequence.Observe(tick, now.UtcTicks, observations, departures, previousFit,
                     _configuration.Learn, enabled && canAct, automaticDepartures, preserved);
+                var decision = entry.Sequence.Decision;
+                if (_lastDecisions.GetValueOrDefault(entry.Rule.Id) != decision)
+                {
+                    _lastDecisions[entry.Rule.Id] = decision;
+                    _diagnostic?.Invoke("behavior-decision", new { Rule = entry.Rule.Id, Decision = decision, Enabled = enabled, CanAct = canAct,
+                        DelayMs = previousFit.DelayFor(entry.Rule) });
+                }
                 if (entry.Rule.IsLocal && update.Reopened is null) update = update with { Fit = null };
                 if (update.Fit is { } fit)
                 {
                     _fits[entry.Rule.FitKey] = fit;
+                    _diagnostic?.Invoke("behavior-fit-updated", new { Rule = entry.Rule.Id, Before = previousFit, After = fit, update.Reopened });
                     changed = true;
                 }
                 if (update.Reopened is not null && foreground is not null)
@@ -429,6 +441,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     {
         _previous.Clear();
         _processes.Clear();
+        _lastDecisions.Clear();
         _discovery.Reset();
         foreach (var entry in _entries) entry.Sequence.Reset();
     }

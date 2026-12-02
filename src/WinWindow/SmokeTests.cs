@@ -905,13 +905,19 @@ internal static class SmokeTests
         var coverage = new NeatWin.Core.FocusCoverage(tick, tick + 1, 1, 2, "observed", [new(tick + 1, 2)], 0, null, null);
         recorder.AppendFocusBoundary("fixture", "export", coverage);
         recorder.AppendGestures(new(1, "fixture", DateTimeOffset.UtcNow, [], 0));
+        using var diagnostics = new NeatWin.Reference.LayoutDiagnosticWriter(recorder);
+        var scheduledId = Guid.NewGuid();
+        diagnostics.Enqueue("layout-lifecycle", new LayoutDiagnostic("fixture", tick, DateTimeOffset.UtcNow, "queued", scheduledId, 1));
+        diagnostics.Enqueue("layout-lifecycle", new LayoutDiagnostic("fixture", tick + 1, DateTimeOffset.UtcNow, "desktop-focus", scheduledId, 1));
+        diagnostics.Flush();
         var path = Path.Combine(root, "activity-fixture.zip");
-        recorder.ExportRecords(path);
+        recorder.ExportRecords(path, diagnostics.Coverage());
         using (var archive = System.IO.Compression.ZipFile.OpenRead(path))
             Assert(archive.Entries.Any(e => e.Name.StartsWith("activity-")) && archive.Entries.Any(e => e.Name.StartsWith("gestures-")) &&
                 archive.Entries.Any(e => e.Name.StartsWith("focus-")) && archive.GetEntry("identity.key") == null &&
-                archive.GetEntry("compiled-rules.json") != null && archive.GetEntry("layout-guide.md") != null,
-                "export includes activity but excludes the installation identity secret");
+                archive.GetEntry("compiled-rules.json") != null && archive.GetEntry("layout-guide.md") != null &&
+                archive.GetEntry("layout-coverage.json") != null && archive.Entries.Any(e => e.Name.StartsWith("layout-lifecycle-")),
+                "export includes activity and queued diagnostics but excludes the installation identity secret");
         recorder.Clear();
     }
 
@@ -924,15 +930,19 @@ internal static class SmokeTests
         var stack = new[] { Window(0, rect), Window(1, rect with { X = 270, Y = 170 }),
             Window(2, rect with { X = 290, Y = 190 }) };
         var analyzer = new VisibilityAnalyzer();
-        IntentLayoutPlan Manual(NeatWin.Core.WindowSnapshot[] windows, bool allowResize = true) => LayoutDispatch.Create(
+        IntentLayoutPlan Manual(NeatWin.Core.WindowSnapshot[] windows, bool allowResize = true, TaskLayoutContext? context = null) => LayoutDispatch.Create(
             LayoutRoute.ManualAlgorithm, analyzer.SelectForManualArrange(windows, true), new(), null,
-            windows, new(Profile: new(AllowUsefulResize: allowResize), ExplicitArrange: true));
+            windows, context ?? new(Profile: new(AllowUsefulResize: allowResize), ExplicitArrange: true));
+        static OcclusionMetrics.Exposure Exposure(NeatWin.Core.WindowSnapshot window, IReadOnlyList<NeatWin.Core.WindowSnapshot> desktop) =>
+            IntentLayoutPlanner.ScreenExposure(window.VisualRect, desktop.Where(w => w.ZOrder < window.ZOrder).Select(w => w.VisualRect),
+                window.WorkArea, window.Dpi);
 
         var spread = Manual(stack);
-        var targets = stack.Select(w => spread.Moves.FirstOrDefault(m => m.Window.Handle == w.Handle)?.TargetVisualRect ?? w.VisualRect).ToArray();
-        Assert(targets.All(r => r.Intersect(area) == r) &&
-            targets.SelectMany((r, i) => targets.Skip(i + 1).Select(b => r.Intersect(b))).All(r => r.IsEmpty),
-            "explicit Smart fits a three-window cascade into readable nonoverlapping rows");
+        var placed = TaskLayoutSession.Project(stack, spread);
+        Assert(placed.All(w => w.VisualRect.Intersect(area) == w.VisualRect) &&
+            Exposure(placed[0], placed).Visible == 1 &&
+            placed.Skip(1).All(w => Exposure(w, placed).AccessWidth > Exposure(stack.Single(old => old.Handle == w.Handle), stack).AccessWidth),
+            "explicit Smart keeps the front window visible and improves access to both background windows");
         Assert(Manual(stack, allowResize: false).Moves.All(m => m.TargetVisualRect.Width == m.Window.VisualRect.Width &&
             m.TargetVisualRect.Height == m.Window.VisualRect.Height), "manual arrange respects disabled resizing");
         Assert(analyzer.SelectForManualArrange(stack, true).Count == 3 &&
@@ -940,7 +950,6 @@ internal static class SmokeTests
             "full desktop and gesture-only assistance have distinct working sets");
         var session = new TaskLayoutSession();
         var now = DateTimeOffset.UtcNow;
-        var placed = stack.Select((w, i) => w with { VisualRect = targets[i] }).ToArray();
         session.Requested(stack, spread, now);
         session.Verify(placed);
         Assert(session.Capture(placed, new(), [], null, now).VerifiedRepeat &&
@@ -959,13 +968,22 @@ internal static class SmokeTests
         var smallArea = new RectI(0, 0, 1024, 720);
         RectI[] mixedRects = [new(87, 90, 482, 413), new(87, 90, 482, 413), new(36, 104, 1074, 628),
             new(2, 52, 1074, 628), new(318, 319, 406, 185)];
-        var mixed = mixedRects.Select((r, i) => Window(i, r) with { WorkArea = smallArea }).ToArray();
-        var moves = Manual(mixed).Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        var first = moves.GetValueOrDefault(mixed[0].Handle, mixedRects[0]);
-        var second = moves.GetValueOrDefault(mixed[1].Handle, mixedRects[1]);
-        Assert(first.Intersect(second).IsEmpty && mixed.Skip(2).Take(2).All(w =>
-            moves.TryGetValue(w.Handle, out var dest) && dest.Intersect(smallArea) == dest),
-            "one arrange uncovers the front pair and rescues the larger background windows");
+        var mixed = mixedRects.Select((r, i) => Window(i, r) with { WorkArea = smallArea, IsForeground = i == 0 }).ToArray();
+        var rescued = TaskLayoutSession.Project(mixed, Manual(mixed));
+        Assert(rescued.All(w => w.VisualRect.Intersect(smallArea) == w.VisualRect),
+            "one arrange rescues the larger background windows");
+
+        // 有明确并读关系时，被遮住的第二扇窗也需要露出正文。
+        var jointReading = new TaskLayoutContext(ExplicitArrange: true, UseWorkingPairs: true,
+            Focus: new(mixed[0].Handle, mixed[1].Handle, 3, "recent-switch-pair"),
+            PairHints: [new(mixed[0].Handle, mixed[1].Handle, TaskRelation.JointView)]);
+        var mixedPlan = TaskLayoutSession.Project(mixed, Manual(mixed, context: jointReading));
+        var front = Exposure(mixedPlan.Single(w => w.Handle == mixed[0].Handle), mixedPlan);
+        var peer = Exposure(mixedPlan.Single(w => w.Handle == mixed[1].Handle), mixedPlan);
+        Assert(mixedPlan.All(w => w.VisualRect.Intersect(smallArea) == w.VisualRect) &&
+            front.Visible >= Exposure(mixed[0], mixed).Visible &&
+            peer.UsefulWidth > Exposure(mixed[1], mixed).UsefulWidth && peer.AccessWidth > 0,
+            "one arrange exposes an explicit reading pair while rescuing the larger background windows");
 
         // Removing one of the larger background windows used to leave 78 px of overlap.
         var four = new[] { mixed[0], mixed[1], mixed[3], mixed[4] };
@@ -1283,6 +1301,77 @@ internal static class SmokeTests
         }
     }
 
+    private static async Task CheckUnpinInputAsync(MainWindow shell, WindowItem source, nint toolbar, Native.Rect work,
+        string output, List<Process> processes)
+    {
+        var clicked = await FixtureAsync(output, false);
+        processes.Add(clicked.Process);
+        var other = await FixtureAsync(output, false);
+        processes.Add(other.Process);
+        WindowItem? otherItem = null;
+        try
+        {
+            if (!Native.GetWindowRect(source.Hwnd, out var sourceBounds))
+                throw new InvalidOperationException("Cannot read the unpin fixture bounds.");
+            int left = sourceBounds.Right - 96;
+            int width = Math.Min(240, work.Right - left - 8);
+            int top = sourceBounds.Top + 50;
+            Assert(width >= 150 && await Task.Run(() =>
+                Native.SetWindowPos(clicked.Hwnd, 0, left, top, width, 160, Native.NoActivate) &&
+                Native.SetWindowPos(other.Hwnd, 0, work.Left + 12, work.Top + 12, 180, 160, Native.NoActivate)),
+                "place the clicked fixture across the old window edge with an exposed client area");
+            otherItem = shell.Manager.SelectTarget(other.Hwnd);
+            Native.SetForegroundWindow(other.Hwnd);
+            await WaitAsync("the other fixture is foreground before its initial pin", () => Native.GetForegroundWindow() == other.Hwnd);
+            await shell.Manager.SetPinAsync(otherItem, true);
+            Native.SetForegroundWindow(source.Hwnd);
+            await WaitAsync("the overlapping fixture is foreground before its initial pin", () => Native.GetForegroundWindow() == source.Hwnd);
+            await shell.Manager.SetPinAsync(source, true);
+            Native.SetForegroundWindow(clicked.Hwnd);
+            await WaitAsync("the exposed fixture is already in the foreground", () => Native.GetForegroundWindow() == clicked.Hwnd);
+
+            bool nativeInput = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+            if (nativeInput) shell.EnableNativeUnpinInputForTest();
+            await shell.ExecuteRowAsync(source, "pin");
+            await shell.ExecuteRowAsync(otherItem, "pin");
+            Assert(!Native.IsTopmost(other.Hwnd) && !Native.IsTopmost(source.Hwnd) &&
+                Native.GetForegroundWindow() == clicked.Hwnd &&
+                Native.CoversForegroundAfterUnpin(source.Identity!, clicked.Hwnd) &&
+                !Native.CoversForegroundAfterUnpin(otherItem.Identity!, clicked.Hwnd),
+                "two consecutive pin changes leave the first unpinned window overlapping the same foreground");
+
+            if (!nativeInput)
+            {
+                shell.ObserveUnpinClickForTest(clicked.Hwnd);
+                await WaitAsync("consecutive toggles preserve the first window's click correction", ClickRevealedTarget);
+                return;
+            }
+
+            // CI 使用专用桌面，走 SendInput 和产品鼠标钩子。普通本地自测不挪真实鼠标。
+            Assert(Native.GetCursorPos(out var previous), "save the desktop cursor before sending input");
+            try
+            {
+                var point = new Native.Point { X = left + width - 28, Y = top + 90 };
+                Assert(Native.SendClickForTest(point, clicked.Hwnd), "send a Win32 left click to the exposed client area");
+                await WaitAsync("the production mouse hook observes the sent click and the foreground rises without reactivation",
+                    () => shell.LastUnpinClickForTest == clicked.Hwnd && ClickRevealedTarget());
+                Report("PASS: end-to-end Win32 mouse input after consecutive pin toggles");
+            }
+            finally { Native.SetCursorPos(previous.X, previous.Y); }
+
+            bool ClickRevealedTarget() => Native.GetForegroundWindow() == clicked.Hwnd &&
+                Native.IsAbove(clicked.Hwnd, toolbar) && Native.IsAbove(toolbar, source.Hwnd) &&
+                !Native.IsTopmost(clicked.Hwnd);
+        }
+        finally
+        {
+            if (otherItem is not null && shell.Manager.Items.Contains(otherItem)) await shell.Manager.RemoveAsync(otherItem);
+            Stop(other.Process);
+            Stop(clicked.Process);
+            await Task.WhenAll(other.Process.WaitForExitAsync(), clicked.Process.WaitForExitAsync());
+        }
+    }
+
     private static async Task CheckTitleBarOverlayAndLaunchAsync(MainWindow shell, WindowItem chosen, StateStore store, string output, List<Process> processes)
     {
         if (Native.IsTopmost(chosen.Hwnd)) await shell.Manager.SetPinAsync(chosen, false, updateRule: false);
@@ -1303,7 +1392,13 @@ internal static class SmokeTests
             .Single(window => new WindowInteropHelper(window).Handle == barHwnd).Content;
         var toolbarButtons = ((Panel)toolbar.Child).Children;
         var collapseButton = toolbarButtons.OfType<Button>().Single();
-        var opacityButton = toolbarButtons.OfType<ToggleButton>().Last();
+        var pinButton = (ToggleButton)toolbarButtons[1];
+        var opacityButton = (ToggleButton)toolbarButtons[2];
+        var pinPath = (System.Windows.Shapes.Path)((Viewbox)pinButton.Content).Child;
+        var pinGlyph = pinPath.Data;
+        chosen.Changed(nameof(chosen.Opacity));
+        Assert(pinGlyph.IsFrozen && ReferenceEquals(pinGlyph, pinPath.Data),
+            "a refresh with unchanged button state reuses the frozen pin geometry");
         Assert(opacityButton.Content is Viewbox { Child: System.Windows.Shapes.Path } &&
             opacityButton.ToolTip is string tip && !tip.Contains('%'), "the toolbar opacity button displays only its icon");
         bool ToolbarConsumesRelease(int horizontalDelta, bool shouldDrag)
@@ -1359,6 +1454,37 @@ internal static class SmokeTests
                 Native.GetForegroundWindow() == coverHwnd &&
                 Native.GetWindowRect(barHwnd, out var synced) && Native.NearFrame(synced, originalBar),
                 "foreground changes correct only the toolbar Z order before overlay polling resumes");
+
+            await shell.Manager.SetPinAsync(chosen, false);
+            Native.SetForegroundWindow(chosen.Hwnd);
+            await WaitAsync("target starts in the foreground before the pin click", () => Native.GetForegroundWindow() == chosen.Hwnd);
+            Native.SetTopmost(chosen.Hwnd, true);
+            Assert(!chosen.Pinned && Native.IsTopmost(chosen.Hwnd), "the target can change topmost before the toolbar refreshes");
+            Task opacity = shell.Manager.SetOpacityAsync(chosen, 80);
+            chosen.Changed(nameof(chosen.Opacity));
+            Assert(chosen.IsBusy && pinButton.IsEnabled, "an opacity operation leaves the toolbar pin click available");
+            pinButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            cover.Activate();
+            await WaitAsync("another window takes foreground after the queued click", () => Native.GetForegroundWindow() == coverHwnd);
+            await opacity;
+            await WaitAsync("queued pin click unpins the live target without changing the foreground", () =>
+                !chosen.IsBusy && !Native.IsTopmost(chosen.Hwnd) && Native.GetForegroundWindow() == coverHwnd);
+            shell.OnDesktopWindowsChanged(foreground: true);
+            Assert(Native.IsAbove(chosen.Hwnd, coverHwnd),
+                "unpin alone does not move the old target behind the active overlapping window");
+            await shell.Manager.SetOpacityAsync(chosen, 0);
+            Assert(!Native.CoversForegroundAfterUnpin(chosen.Identity!, coverHwnd),
+                "a fully transparent window cannot justify raising the clicked foreground");
+            await shell.Manager.SetOpacityAsync(chosen, 80);
+            shell.RefreshUnpinDuringForegroundTransitionForTest();
+            shell.ObserveUnpinClickForTest(chosen.Hwnd);
+            Assert(Native.IsAbove(chosen.Hwnd, coverHwnd), "a click on a different window cannot raise the current foreground");
+            shell.ObserveUnpinClickForTest(coverHwnd);
+            await WaitAsync("click on the already-focused window brings it in front of the old target and toolbar", () =>
+                !chosen.IsBusy && !Native.IsTopmost(chosen.Hwnd) && Native.IsAbove(coverHwnd, barHwnd) &&
+                Native.IsAbove(barHwnd, chosen.Hwnd) && Native.GetForegroundWindow() == coverHwnd);
+            await shell.Manager.ReinforcePinnedAsync();
+            Assert(!chosen.WantsPin && !Native.IsTopmost(chosen.Hwnd), "a completed unpin clears the reinforcement request");
         }
         finally { cover.Close(); }
 
@@ -1373,6 +1499,7 @@ internal static class SmokeTests
         int height = (screen.Work.Bottom - screen.Work.Top) / 2;
         Assert(await Task.Run(() => Native.SetWindowPos(chosen.Hwnd, 0, x, y, width, height, Native.NoActivate | noZOrder)),
             "position the restored fixture within the work area");
+        await CheckUnpinInputAsync(shell, chosen, barHwnd, screen.Work, output, processes);
         bool ToolbarMatchesTrack(int offset) => Native.GetWindowRect(barHwnd, out var bar) &&
             Native.TryGetTitleBarOverlayTrack(chosen.Hwnd, barHwnd, 78, 26, out var track, out _) &&
             bar.Left == track.Left + offset && bar.Top == track.Top;
@@ -1385,6 +1512,30 @@ internal static class SmokeTests
         await WaitAsync("a real window location event moves its toolbar with the saved offset while polling is paused", () =>
             Native.GetWindowRect(barHwnd, out var bar) &&
             bar.Left != beforeFollow.Left && bar.Top != beforeFollow.Top && ToolbarMatchesTrack(72));
+        if (!Native.GetWindowRect(barHwnd, out var settledBounds))
+            throw new InvalidOperationException("Cannot read the settled toolbar bounds.");
+        const uint stackOnly = Native.NoMove | Native.NoSize | Native.NoActivate;
+        Assert(Native.PositionWindowControl(barHwnd, chosen.Hwnd, settledBounds), "settle the toolbar layer before inserting a helper");
+        using (var helper = new HwndSource(new HwndSourceParameters("Hidden toolbar fixture", 1, 1)
+        {
+            WindowStyle = unchecked((int)0x80000000)
+        }))
+        {
+            Assert(!Native.IsWindowVisible(helper.Handle) &&
+                Native.SetWindowPos(helper.Handle, barHwnd, 0, 0, 0, 0, stackOnly) &&
+                NeatWin.Windows.NativeMethods.GetWindow(barHwnd, 2) == helper.Handle && Native.IsAbove(helper.Handle, chosen.Hwnd),
+                "an invisible helper sits between the toolbar and the target");
+            Assert(Native.PositionWindowControl(barHwnd, chosen.Hwnd, settledBounds) &&
+                NeatWin.Windows.NativeMethods.GetWindow(barHwnd, 2) == helper.Handle,
+                "the invisible helper does not cause an unnecessary toolbar restack");
+        }
+        Assert(Native.SetWindowPos(barHwnd, chosen.Hwnd, 0, 0, 0, 0, stackOnly) && Native.IsAbove(chosen.Hwnd, barHwnd),
+            "the target is temporarily above the toolbar at the end of a move");
+        var settledGlyph = pinPath.Data;
+        shell.FinishTitleOverlayMoveForTest(chosen);
+        Assert(Native.IsAbove(barHwnd, chosen.Hwnd) && Native.GetWindowRect(barHwnd, out var endBounds) &&
+            endBounds.Equals(settledBounds) && ReferenceEquals(settledGlyph, pinPath.Data),
+            "move end repairs the toolbar layer without polling, changing geometry or redrawing its pin");
         Native.ShowWindowAsync(chosen.Hwnd, Native.Maximized);
         await WaitAsync("fixture returns to maximized before collapse",
             () => Native.GetPlacement(chosen.Hwnd).ShowCmd == Native.Maximized);

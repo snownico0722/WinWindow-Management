@@ -119,7 +119,7 @@ internal sealed class BrowserObservations(string directory) : IDisposable
         return BrowserPageEvidence.CanUseContent(sample, viewport) ? video.Project(viewport) : null;
     }
 
-    internal TaskWindowHint[] Bind(IReadOnlyList<WindowSnapshot> desktop, TaskWindowHint[] hints, nint initialPlacement)
+    internal TaskWindowHint[] Bind(IReadOnlyList<WindowSnapshot> desktop, TaskWindowHint[] hints, nint initialPlacement, List<BrowserLayoutEvidence>? evidence = null)
     {
         var byWindow = hints.ToDictionary(h => h.Handle);
         foreach (var window in desktop.Where(w => w.IsManageable && (_accessibility.ContainsKey(w.Handle) || _samples.ContainsKey(w.Handle))))
@@ -128,22 +128,32 @@ internal sealed class BrowserObservations(string directory) : IDisposable
             if (viewport.IsEmpty) continue;
             RectI reading = default, video = default;
             bool editing = false, playing = false, audible = false;
+            string? readingSource = null, editingSource = null;
+            bool matched = false;
+            long now = Environment.TickCount64, utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (ReadNative(window) is { } native && native.Viewport == viewport)
             {
                 reading = native.Reading;
                 editing = window.IsForeground && native.Editing;
+                readingSource = reading.IsEmpty ? null : "native";
+                editingSource = "native";
             }
-            if (_samples.TryGetValue(window.Handle, out var extension) && extension.IsFresh(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+            if (_samples.TryGetValue(window.Handle, out var extension) && extension.IsFresh(utc))
             {
                 audible = extension.Audible && !window.IsForeground;
                 if (BrowserPageEvidence.CanUseContent(extension, viewport))
                 {
+                    matched = true;
                     reading = extension.Reading?.Project(viewport) ?? reading;
+                    if (extension.Reading != null) readingSource = "extension";
+                    editingSource = "extension";
                     video = extension.Video?.Project(viewport) ?? default;
                     editing = extension.Editing;
                     playing = extension.Playing && !video.IsEmpty;
                 }
             }
+            evidence?.Add(new(window.Handle.ToInt64(), _accessibility.TryGetValue(window.Handle, out var nativeCache) ? now - nativeCache.At : null,
+                extension == null ? null : utc - extension.SampledAt, readingSource, editingSource, matched, viewport));
             var hint = byWindow.GetValueOrDefault(window.Handle) ?? new(window.Handle, Role: WindowUseRole.Browser);
             // 标签页声音可以佐证已有的画面活动。纯音频页没有必须露出的播放器。
             bool audiblePicture = audible && hint.PassiveVisual;

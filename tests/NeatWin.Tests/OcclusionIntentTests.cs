@@ -62,10 +62,14 @@ public sealed class OcclusionIntentTests
     [Fact]
     public void CrowdedThreeWindowGroupHasAnActualStackCandidate()
     {
-        var p = Plan(W(1, new(1120, 240, 1320, 1090)), W(2, new(540, 100, 1280, 1190)), W(3, new(0, 80, 1380, 1200)));
+        WindowSnapshot[] windows = [W(1, new(1120, 240, 1320, 1090)), W(2, new(540, 100, 1280, 1190)), W(3, new(0, 80, 1380, 1200))];
+        var p = Plan(windows);
         Assert.Contains(p.Groups.SelectMany(g => g.Candidates), c => c.Kind == "stack" && c.Rejection is null);
         Assert.Contains(p.Groups.SelectMany(g => g.Candidates), c => c.Kind is "columns" or "grid" && c.Rejection is null);
-        Assert.NotEmpty(p.Moves);
+        Assert.All(p.Groups.SelectMany(g => g.Task!.Relations), r => Assert.Equal(r.Joint, r.Parked));
+        var reading = IntentLayoutPlanner.CreateDetailedPlan(windows.Select(V).ToArray(), new(), desktop: windows,
+            taskContext: new(PairHints: [new(1, 2, TaskRelation.JointView), new(1, 3, TaskRelation.JointView)]));
+        Assert.NotEmpty(reading.Moves);
     }
 
     [Fact]

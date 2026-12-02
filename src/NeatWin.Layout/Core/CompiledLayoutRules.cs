@@ -35,7 +35,7 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
         if (SurfaceRules != null && (Version < 4 || SurfaceRules.Length > 64 || SurfaceRules.Any(r => r == null || !r.IsValid()) ||
             SurfaceRules.Select(r => r.Id).Distinct().Count() != SurfaceRules.Length)) return false;
         if (Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7) || Scenes != null && (Version < 4 || Scenes.Length > 64 ||
-            Scenes.Any(s => s == null || !s.IsValid() || Version < 7 && s.HasSemanticFields) || Scenes.Select(s => s.Id).Distinct().Count() != Scenes.Length) || MediaOverlap is not (>= 0 and <= .40) ||
+            Scenes.Any(s => s == null || !s.IsValid() || Version < 7 && s.HasSemanticFields) || Scenes.Select(s => s.Id).Distinct().Count() != Scenes.Length) || MediaOverlap is not (>= 0 and <= 1) ||
             AudioPeakThreshold is not (> 0 and <= 1) || FragmentChangeThreshold is not (> 0 and <= 1) ||
             Pairs?.Length > 64 || RolePairs?.Length > 32 || AppSlots?.Length > 64) return false;
         bool ValidUse(string? use) => use == null || Version >= 6 && IsInstanceUse(use);
@@ -46,7 +46,7 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
                 ((pair.FirstWidth != null || pair.SecondWidth != null) && Version < 5) ||
                 pair.FirstWidth is not (null or >= .18 and <= .88) || pair.SecondWidth is not (null or >= .18 and <= .88) ||
                 pair.FirstSide is not ("left" or "right" or "either") ||
-                pair.Overlap is not (null or (>= 0 and <= .40))) return false;
+                pair.Overlap is not (null or (>= 0 and <= 1))) return false;
             if (!ValidUse(pair.FirstUse) || !ValidUse(pair.SecondUse) ||
                 string.Equals(pair.FirstApp, pair.SecondApp, StringComparison.OrdinalIgnoreCase) &&
                 (pair.FirstUse == null || pair.SecondUse == null)) return false;
@@ -58,7 +58,7 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
             if (rolePair is null || !ValidRoles.Contains(rolePair.FirstRole) || !ValidRoles.Contains(rolePair.SecondRole) ||
                 (rolePair.FirstRole == "any" && rolePair.SecondRole == "any") ||
                 rolePair.FirstSide is not ("left" or "right" or "either") ||
-                rolePair.Overlap is not (null or (>= 0 and <= .40))) return false;
+                rolePair.Overlap is not (null or (>= 0 and <= 1))) return false;
         }
         var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var slot in AppSlots ?? [])
@@ -142,10 +142,11 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
             result[slot.Window] = position with
             {
                 Width = size.Width, PreferWidth = size.PreferWidth, Height = prior.Height,
-                Partner = position.Partner != 0 || region.RegionConfidence == 0 ? position.Partner : region.Partner,
+                Partner = position.Partner == 0 && (region.RegionConfidence > 0 || region.OverlapConfidence > 0) ? region.Partner : position.Partner,
+                InnerOverlap = region.InnerOverlap,
                 RevealedCell = region.RevealedCell,
-                Confidence = Math.Max(region.RegionConfidence, Math.Max(position.PositionConfidence, Math.Max(size.WidthConfidence, prior.HeightConfidence))),
-                AxisConfidence = new(position.PositionConfidence, size.WidthConfidence, prior.HeightConfidence, region.RegionConfidence),
+                Confidence = Math.Max(region.OverlapConfidence, Math.Max(region.RegionConfidence, Math.Max(position.PositionConfidence, Math.Max(size.WidthConfidence, prior.HeightConfidence)))),
+                AxisConfidence = new(position.PositionConfidence, size.WidthConfidence, prior.HeightConfidence, region.RegionConfidence, region.InnerOverlap.HasValue ? region.OverlapConfidence : null),
                 Usage = prior.Usage,
                 Bands = PlacementBands.From(position.Bands?.Center, size.Bands?.Width, prior.Bands?.Height),
             };

@@ -8,7 +8,10 @@ public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverB
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ContinuationDecision? Continuation { get; init; }
+    public SolverSearchTrace? Search { get; init; }
 }
+public sealed record SolverSearchTrace(int Offers, int Unique, int Scored, int GenerationPasses,
+    string CompletionStop, string Continuation, int ContinuationCandidates, IReadOnlyDictionary<string, int> Rejected);
 public sealed record IntentAlternative(string Intent, double Weight);
 public sealed record SolverRating(string Context, string Family, double Balance, double Evidence, DateTimeOffset Updated)
 {
@@ -43,8 +46,17 @@ internal static partial class IntentLayoutPlanner
         }
         private readonly Dictionary<Candidate, int> _ids = new(new GeometryEquality());
         private readonly List<Entry> _entries = [];
+        private int _offers, _scored;
+        internal int GenerationPasses { get; set; }
+        internal string CompletionStop { get; set; } = "not-started";
 
         internal bool Offer(Candidate c)
+        {
+            _offers++;
+            return Intern(c);
+        }
+
+        private bool Intern(Candidate c)
         {
             bool fresh = !_ids.TryGetValue(c, out int id);
             if (fresh)
@@ -58,7 +70,8 @@ internal static partial class IntentLayoutPlanner
 
         internal void Scored(Candidate c, double rank, bool eligible)
         {
-            Offer(c);
+            _scored++;
+            Intern(c);
             var e = _entries[_ids[c]];
             e.Rank = Math.Min(e.Rank ?? double.PositiveInfinity, rank);
             e.Eligible |= eligible;
@@ -66,7 +79,8 @@ internal static partial class IntentLayoutPlanner
 
         internal (Candidate Chosen, SolverPortfolio Portfolio) Finish(Candidate best, double bestRank, string context,
             double maxSpread, SolverRating[]? ratings, DateTimeOffset now, IntentAlternative[]? hypotheses,
-            PairContinuation? continuation = null, double continuationBudget = 0)
+            PairContinuation? continuation = null, double continuationBudget = 0,
+            IReadOnlyList<LayoutCandidateTrace>? audits = null)
         {
             int original = _ids[best], selected = original;
             var reps = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -97,6 +111,8 @@ internal static partial class IntentLayoutPlanner
             }
 
             ContinuationDecision? future = null;
+            int continuationCandidates = 0;
+            string continuationStatus = "not-applicable";
             if (continuation != null)
             {
                 var placements = _entries.Select((entry, id) => (entry, id))
@@ -104,8 +120,11 @@ internal static partial class IntentLayoutPlanner
                     .Select(p => new ContinuationPlacement(p.id, p.entry.Candidate.Rects[continuation.Main],
                         p.entry.Candidate.Rects[continuation.Peer])).ToArray();
                 // 超过预算时不截断候选，避免把漏算的后继当成不可达。
+                continuationCandidates = placements.Length;
+                continuationStatus = placements.Length > 128 ? "budget-exceeded" : "leader-ineligible";
                 if (placements.Length <= 128 && placements.Any(p => p.Id == selected))
                 {
+                    continuationStatus = "evaluated";
                     var reachable = continuation.Evaluate(placements);
                     var immediate = selected;
                     var originalMain = _entries[0].Candidate.Rects[continuation.Main];
@@ -137,7 +156,9 @@ internal static partial class IntentLayoutPlanner
                 e.Sources.ToArray(), e.Rank.HasValue, e.Eligible, e.Rank)).ToArray();
             return (selected == original ? best : _entries[selected].Candidate,
                 new SolverPortfolio(context, rectangles.ToArray(), ballots, reps, original, selected, maxSpread, hypotheses)
-                    { Continuation = future });
+                    { Continuation = future, Search = audits == null ? null : new(_offers, _entries.Count, _scored,
+                        GenerationPasses, CompletionStop, continuationStatus, continuationCandidates,
+                        audits.Where(a => a.Rejection != null).GroupBy(a => a.Rejection!).ToDictionary(g => g.Key, g => g.Count())) });
         }
     }
 

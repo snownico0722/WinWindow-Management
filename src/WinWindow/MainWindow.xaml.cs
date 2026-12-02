@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private const string PinInactiveGeometry = "M5.2,2.2 L10.8,2.2 M10,2.2 L10,6.8 L12.4,9.5 L9.6,9.5 M6,2.2 L6,4.4 M3.6,9.5 L6.8,9.5 M8,11.2 L8,14.5 M2.5,2.5 L13.5,13.5";
 
     private readonly StateStore _store;
+    private readonly bool _canConfigureStartup;
     internal WindowManager Manager { get; }
     private readonly bool _testMode;
     private readonly ListCollectionView _view, _pickView;
@@ -54,8 +55,9 @@ public partial class MainWindow : Window
     internal WindowItem? Selected => WindowList.SelectedItem as WindowItem;
     internal bool IsEditingHotkey => _keyEditors.Values.Any(x => x.IsKeyboardFocusWithin);
 
-    internal MainWindow(StateStore store, bool testMode = false)
+    internal MainWindow(StateStore store, bool testMode = false, bool canConfigureStartup = true)
     {
+        _canConfigureStartup = canConfigureStartup;
         _store = store; _testMode = testMode; Manager = new(store);
         ApplyLanguage(store.Preferences.Language);
         InitializeComponent();
@@ -176,6 +178,7 @@ public partial class MainWindow : Window
     internal void OnDesktopWindowsChanged(bool foreground)
     {
         if (_quitting || !_ready) return;
+        _unpinClickHandoff?.Refresh();
         if (foreground)
         {
             ApplyOwnPolicy();
@@ -311,10 +314,7 @@ public partial class MainWindow : Window
                 else await Manager.ActivateAsync(item);
                 break;
             case "pin":
-                bool nextPin = !item.Pinned;
-                await Manager.SetListedPinAsync(item, nextPin);
-                if (item.Hwnd != 0) Outline.Show(item.Hwnd, transient: true, muted: !nextPin);
-                PinFeedback(item, nextPin);
+                await ToggleManagedPinAsync(item);
                 break;
             case "through": await Manager.SetClickThroughAsync(item, !item.ClickThrough); break;
             case "mute": await Manager.SetMuteAsync(item, !item.Muted); break;
@@ -352,6 +352,22 @@ public partial class MainWindow : Window
             case "copy": Clipboard.SetText($"{item.Title}\n{item.Details}\n{item.ProcessPath}"); ShowStatus(UiText.Get("InfoCopied")); break;
         }
     });
+
+    private async Task ToggleManagedPinAsync(WindowItem item)
+    {
+        var handoff = item.Identity is { } identity ? (_unpinClickHandoff ??= new(this)).Begin(identity) : null;
+        bool? pinned = null;
+        try { pinned = await Manager.TogglePinAsync(item); }
+        finally { if (handoff is not null) _unpinClickHandoff?.Complete(handoff, unpinned: pinned == false); }
+        if (pinned is not bool value) return;
+        if (item.Hwnd != 0)
+        {
+            if (value) Outline.Show(item.Hwnd, transient: true);
+            // 取消置顶时一并收起仍在置顶层的反馈描边。
+            else _flash?.Hide();
+        }
+        PinFeedback(item, value);
+    }
 
     private void PinFeedback(WindowItem item, bool pinned)
     {
@@ -521,7 +537,7 @@ public partial class MainWindow : Window
             _desktop?.SetUndoAvailable(available);
         }));
     }, LayoutFocus, SnapshotHistory.Observe, SnapshotHistory.ObserveGesture, SnapshotHistory.WantsGestures, Manager.KeepsRunning,
-        SnapshotHistory.ObserveSurface, SnapshotHistory.WantsSurfaces, SnapshotHistory.ObserveInteraction, SnapshotHistory.ObserveFeedback);
+        SnapshotHistory.ObserveSurface, SnapshotHistory.WantsSurfaces, SnapshotHistory.ObserveInteraction, SnapshotHistory.ObserveFeedback, SnapshotHistory.ObserveDiagnostic);
 
     private async void Arrange_Click(object sender, RoutedEventArgs e) => await RunAsync(() => EnsureLayout().ArrangeAsync());
     private async void UndoLayout_Click(object sender, RoutedEventArgs e) => await RunAsync(() => EnsureLayout().UndoAsync());
@@ -711,13 +727,27 @@ public partial class MainWindow : Window
 
     private void Startup_Click(object sender, RoutedEventArgs e)
     {
-        Run(() => { bool enabled = StartupBox.IsChecked == true; DesktopIntegration.SetAutostart(enabled); _store.Preferences.StartWithWindows = enabled; _store.SaveSoon(); });
+        Run(() => UpdateStartupPreferences(StartupBox.IsChecked == true, _store.Preferences.RunAsAdministrator));
         StartupBox.IsChecked = _store.Preferences.StartWithWindows;
     }
 
     private void AdministratorStartup_Click(object sender, RoutedEventArgs e)
     {
-        _store.Preferences.RunAsAdministrator = AdministratorStartupBox.IsChecked == true;
+        Run(() => UpdateStartupPreferences(_store.Preferences.StartWithWindows, AdministratorStartupBox.IsChecked == true));
+        AdministratorStartupBox.IsChecked = _store.Preferences.RunAsAdministrator;
+    }
+
+    private void UpdateStartupPreferences(bool enabled, bool administrator)
+    {
+        var preferences = _store.Preferences;
+        if (enabled || preferences.StartWithWindows)
+        {
+            if (!_canConfigureStartup)
+                throw new InvalidOperationException(UiText.Get("StartupIdentityUnavailable"));
+            DesktopIntegration.SetAutostart(enabled, administrator, App.IsAdministrator());
+        }
+        preferences.StartWithWindows = enabled;
+        preferences.RunAsAdministrator = administrator;
         _store.SavePreferences();
     }
 
@@ -809,10 +839,7 @@ public partial class MainWindow : Window
             switch (action)
             {
                 case "pin":
-                    bool nextPin = !Native.IsTopmost(item.Hwnd);
-                    await Manager.SetPinAsync(item, nextPin);
-                    Outline.Show(item.Hwnd, transient: true, muted: !nextPin);
-                    PinFeedback(item, nextPin);
+                    await ToggleManagedPinAsync(item);
                     break;
                 case "park":
                     _flash?.Hide();
@@ -845,6 +872,7 @@ public partial class MainWindow : Window
     {
         if (_quitting) return;
         _quitting = true; HideHoverPreview(); DisposeManagedOverlays(); SnapshotHistory.Dispose(); _layout?.Dispose(); AddPopup.IsOpen = false; _flash?.Dispose(); _flash = null;
+        _unpinClickHandoff?.Dispose();
         _refreshTimer.Stop(); _aggressiveTimer.Stop(); _pinReinforceTimer.Stop(); _opacityTimer.Stop(); _pendingOpacity.Clear();
         CancelPicker(); SaveGeometry(); ApplyOwnPolicy();
         int failures = await Manager.ShutdownAsync();
@@ -855,6 +883,7 @@ public partial class MainWindow : Window
     internal void Cleanup()
     {
         _ready = false;
+        _unpinClickHandoff?.Dispose();
         _pickerTimer.Stop(); _refreshTimer.Stop(); _aggressiveTimer.Stop(); _pinReinforceTimer.Stop(); _opacityTimer.Stop(); _statusTimer.Stop();
         _flash?.Dispose(); _flash = null;
         HideHoverPreview(); _hoverOutline?.Dispose(); _hoverOutline = null;
@@ -874,7 +903,6 @@ public partial class MainWindow : Window
         private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(460) };
         private nint _hwnd;
         private bool _disposed;
-        private bool _muted;
 
         public nint Handle => _hwnd;
         public bool IsVisible => _window.IsVisible;
@@ -906,7 +934,7 @@ public partial class MainWindow : Window
             _timer.Tick += (_, _) => Hide();
         }
 
-        public void Show(nint targetHwnd, bool transient, bool muted = false)
+        public void Show(nint targetHwnd, bool transient)
         {
             if (_disposed || targetHwnd == 0 || !Native.TryGetFrameBounds(targetHwnd, out var rect))
             {
@@ -914,11 +942,6 @@ public partial class MainWindow : Window
                 return;
             }
             _timer.Stop();
-            if (_muted != muted)
-            {
-                _muted = muted;
-                _frame.SetResourceReference(Border.BorderBrushProperty, muted ? "Muted" : "Accent");
-            }
             if (_hwnd == 0) new WindowInteropHelper(_window).EnsureHandle();
             const int inset = 5;
             var bounds = new Native.Rect { Left = rect.Left - inset, Top = rect.Top - inset, Right = rect.Right + inset, Bottom = rect.Bottom + inset };

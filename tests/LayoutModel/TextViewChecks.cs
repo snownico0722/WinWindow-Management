@@ -56,11 +56,11 @@ internal static class TextViewChecks
         var drag = context with { GestureAnchor = release.Handle,
             RecentGesture = new(release.Handle, reader.VisualRect, release.VisualRect, area, ManualGestureKind.Move, [], 570, 80) };
         var result = TaskLayoutSession.Project(released, Plan(released, drag));
-        check(result[0].VisualRect.Left == area.Left && result[0].VisualRect != release.VisualRect,
-            "a completed drag can assist the focused text frame once");
+        check(result[0].VisualRect.Width == release.VisualRect.Width && result[0].VisualRect.Left == release.VisualRect.Left,
+            "a completed drag keeps the released text column and wrap width");
         var later = drag with { AllowGestureAssist = false, GestureTarget = result[0].VisualRect };
         var repeated = TaskLayoutSession.Project(result, Plan(result, later));
-        var lateMove = new IntentLayoutPlan([new(release, result[0].VisualRect)], [], []);
+        var lateMove = new IntentLayoutPlan([new(release, release.VisualRect with { X = release.VisualRect.X + 1 })], [], []);
         check(repeated[0].VisualRect == result[0].VisualRect &&
             !IntentLayoutPlanner.TextViewAcceptsPlan(released, lateMove, later) &&
             !Plan(released, later).Moves.Any(m => m.Window.Handle == release.Handle),
@@ -70,8 +70,8 @@ internal static class TextViewChecks
             resized.VisualRect, area, ManualGestureKind.Resize, [], 430, 60);
         var snapped = TaskLayoutSession.Project([resized], Plan([resized], context with { Focus = new(1, 0, 0),
             GestureAnchor = reader.Handle, RecentGesture = resizeGesture }));
-        check(snapped[0].VisualRect == resized.VisualRect with { X = resized.VisualRect.X + 9 },
-            "after a text window resize, one assisted alignment honors the released wrap width");
+        check(snapped[0].VisualRect == resized.VisualRect,
+            "after a text window resize, the chosen wrap width and side margin stay in place");
         var switched = new[] { peer with { IsForeground = true, ZOrder = 0 }, reader with { IsForeground = false, ZOrder = 1 } };
         var media = context with { WindowHints = [new(1, PassiveVisual: true, MediaCompanion: true)] };
         check(!IntentLayoutPlanner.TextViewAcceptsPlan(scene, new([shift], [], []), media, reader.Handle) &&

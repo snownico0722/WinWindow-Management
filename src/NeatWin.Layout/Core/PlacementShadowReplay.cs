@@ -5,6 +5,8 @@ internal enum ShadowChange { Rank, Generate }
 
 internal sealed record ShadowAxis(nint Window, PlacementAxis Axis, int Value, int Rejected, int Tolerance, ShadowChange Change)
 {
+    public Guid? BatchId { get; init; }
+
     internal static int Get(RectI rect, PlacementAxis axis) => axis switch
     {
         PlacementAxis.X => rect.X, PlacementAxis.Y => rect.Y, PlacementAxis.Width => rect.Width, _ => rect.Height
@@ -63,10 +65,10 @@ internal sealed class PlacementShadowReplay
                 Context with { ShadowAxes = axes, ShadowTime = Time, Diagnostics = Context.Diagnostics with { ShadowProbe = probe } });
     }
 
-    private sealed record Submission(Frame Frame, TidyMove[] Moves, WindowSnapshot[] Projected, long Tick);
-    internal sealed record Example(Frame Frame, Scope Scope, ShadowAxis[] Axes, long ReleaseTick);
+    private sealed record Submission(Frame Frame, TidyMove[] Moves, WindowSnapshot[] Projected, long Tick, string? RequestId);
+    internal sealed record Example(Frame Frame, Scope Scope, ShadowAxis[] Axes, long ReleaseTick, string? RequestId = null);
     private sealed record Rule(Scope Scope, ShadowAxis Axis, long Expires);
-    internal sealed record Finding(Scope Scope, ShadowAxis Axis, string Diagnosis, bool Won, long ReleaseTick);
+    internal sealed record Finding(Scope Scope, ShadowAxis Axis, string Diagnosis, bool Won, long ReleaseTick, string? RequestId = null, RectI? Baseline = null, RectI? Alternative = null);
     internal sealed record Scope(WindowSnapshot Window, nint Main, nint Companion, RectI Impact, WindowSnapshot[] Neighbors)
     {
         internal static Scope Capture(WindowSnapshot window, LayoutFocus? focus, IReadOnlyList<WindowSnapshot> desktop, RectI before, RectI submitted)
@@ -108,12 +110,12 @@ internal sealed class PlacementShadowReplay
             old.SurfaceState == current.SurfaceState && WindowStateRules.Matches(old, current, current.VisualRect);
     }
 
-    internal void Submitted(Frame? frame, IntentLayoutPlan applied, long now)
+    internal void Submitted(Frame? frame, IntentLayoutPlan applied, long now, string? requestId = null)
     {
         if (applied.Moves.Count == 0 && applied.Layers.Count == 0) return;
         // 排除影子规则参加的排布，避免自身输出循环确认。
         _submission = frame != null && frame.Context.ShadowAxes is not { Length: > 0 } &&
-            frame.Desktop.Length <= 32 ? new(frame, applied.Moves.ToArray(), TaskLayoutSession.Project(frame.Desktop, applied).ToArray(), now) : null;
+            frame.Desktop.Length <= 32 ? new(frame, applied.Moves.ToArray(), TaskLayoutSession.Project(frame.Desktop, applied).ToArray(), now, requestId) : null;
     }
 
     internal void Observe(ManualWindowGesture gesture, WindowSnapshot moved, IReadOnlyList<WindowSnapshot> desktop, long now)
@@ -141,7 +143,7 @@ internal sealed class PlacementShadowReplay
         Add(PlacementAxis.Width, correction.Width); Add(PlacementAxis.Height, correction.Height);
         if (axes.Count == 0) return;
         if (_queued.Count == MaxExamples) _queued.RemoveAt(0);
-        _queued.Add(new(submission.Frame, scope, axes.ToArray(), gesture.ReleasedTick ?? now));
+        _queued.Add(new(submission.Frame, scope, axes.ToArray(), gesture.ReleasedTick ?? now, submission.RequestId));
 
         void Add(PlacementAxis axis, AxisCorrection? evidence)
         {
@@ -177,20 +179,22 @@ internal sealed class PlacementShadowReplay
             var probe = new ShadowReplayProbe(axis);
             var baseline = example.Frame.Solve(probe: probe);
             RectI Target(IntentLayoutPlan plan) => plan.Moves.FirstOrDefault(m => m.Window.Handle == axis.Window)?.TargetVisualRect ?? old.VisualRect;
-            if (axis.Matches(Target(baseline)) || Math.Abs((long)ShadowAxis.Get(Target(baseline), axis.Axis) - axis.Rejected) > 3)
+            var baselineTarget = Target(baseline);
+            if (axis.Matches(baselineTarget) || Math.Abs((long)ShadowAxis.Get(baselineTarget, axis.Axis) - axis.Rejected) > 3)
             {
-                findings.Add(new(example.Scope, axis, "baseline-different", false, example.ReleaseTick));
+                findings.Add(new(example.Scope, axis, "baseline-different", false, example.ReleaseTick, example.RequestId, baselineTarget));
                 continue;
             }
             // 有可行候选就试排序。缺候选时另试一轴生成，仍用原有安全检查与收益门槛。
             var alternative = axis with { Change = probe.Feasible ? ShadowChange.Rank : ShadowChange.Generate };
-            bool won = axis.Matches(Target(example.Frame.Solve([alternative])));
-            findings.Add(new(example.Scope, alternative, probe.Feasible ? "lost-on-ranking" : probe.Generated ? "candidate-rejected" : "missing-feasible-candidate", won, example.ReleaseTick));
+            var alternativeTarget = Target(example.Frame.Solve([alternative]));
+            bool won = axis.Matches(alternativeTarget);
+            findings.Add(new(example.Scope, alternative, probe.Feasible ? "lost-on-ranking" : probe.Generated ? "candidate-rejected" : "missing-feasible-candidate", won, example.ReleaseTick, example.RequestId, baselineTarget, alternativeTarget));
         }
         return findings.ToArray();
     }
 
-    internal void Publish(Finding[] findings, long now)
+    internal ShadowAxis[] Publish(Finding[] findings, long now, Guid? batchId = null)
     {
         _lastFindings = findings;
         _recent.RemoveAll(entry => now - entry.Tick >= RuleLifetimeMs);
@@ -213,9 +217,10 @@ internal sealed class PlacementShadowReplay
             }
             if (!finding.Won || peers.Count(f => f.Won && f.Axis.Change == axis.Change) < 2) continue;
             rules.RemoveAll(r => r.Axis.Axis == axis.Axis && r.Scope.Matches(finding.Scope));
-            rules.Add(new(finding.Scope, axis, now + RuleLifetimeMs));
+            rules.Add(new(finding.Scope, axis with { BatchId = batchId }, now + RuleLifetimeMs));
         }
         _rules = rules.TakeLast(16).ToArray();
+        return _rules.Select(rule => rule.Axis).ToArray();
     }
 
     internal ShadowAxis[] Bind(IReadOnlyList<WindowSnapshot> desktop, LayoutFocus? focus, long now) =>

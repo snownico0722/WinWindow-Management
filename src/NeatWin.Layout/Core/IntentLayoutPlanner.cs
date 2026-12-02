@@ -31,7 +31,9 @@ internal static partial class IntentLayoutPlanner
         desktop ??= visible.Select(v => v.Window).ToArray();
         if (taskContext is { ExplicitArrange: false, IsWorkspaceObservation: true, Attention: not null } &&
             !desktop.Any(w => w.IsForeground)) return new([], [], []);
-        taskContext = GesturePlacement.Resolve(ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop)), visible, options, reference);
+        taskContext = ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop));
+        if (taskContext.GestureAnchor != 0)
+            taskContext = GesturePlacement.Resolve(ResolveWorkingPair(visible.ToArray(), taskContext), visible);
         visible = IncludeWorkingCompanion(visible, desktop, taskContext);
         if (taskContext is { ExplicitArrange: false, Attention: not null })
         {
@@ -79,9 +81,12 @@ internal static partial class IntentLayoutPlanner
             if (area.IsEmpty) continue;
             var monitorHandles = all.Select(v => v.Window.Handle).ToHashSet();
             bool sharedTask = taskContext is { Attention: not null, ExplicitArrange: false };
-            foreach (var group in wholeDisplay || sharedTask ? [all] : Groups(all, taskContext))
+            // 手动整理先在全屏识别主窗搭档。较远的搭档能够同组，含糊的关系也不会在空间分组后变得唯一。
+            bool resolveBeforeGrouping = taskContext.ExplicitArrange && all.Any(v => v.Window.Handle == taskContext.Focus?.Main);
+            var monitorContext = resolveBeforeGrouping ? ResolveWorkingPair(all, taskContext) : taskContext;
+            foreach (var group in wholeDisplay || sharedTask ? [all] : Groups(all, monitorContext))
             {
-                var groupContext = ResolveWorkingPair(group, taskContext);
+                var groupContext = resolveBeforeGrouping ? monitorContext : ResolveWorkingPair(group, taskContext);
                 var scene = groupContext.Scene?.Monitor == monitor.Key ? groupContext.Scene : null;
                 if (scene?.Settings?.AllowResize is bool allow)
                     groupContext = groupContext with { Profile = groupContext.Preferences with { AllowUsefulResize = allow } };
@@ -113,11 +118,11 @@ internal static partial class IntentLayoutPlanner
                 var lastRank = group[^1].Window.ZOrder;
                 var blockers = obstacles.Where(w => !monitorHandles.Contains(w.Handle) && w.ZOrder < lastRank &&
                     (!w.IsTopmost || w.VisualRect.Intersect(area).Area >= area.Area * .15)).ToArray();
+                var sizeFloors = group.Select(v => groupContext.MinimumLayoutSize(v.Window, options)).ToArray();
                 var packingAreas = localOnly || group.Length < 2 ? [area] : RectRegion.FreeRectangles(area,
                         obstacles.Where(w => !handles.Contains(w.Owner) && (w.ZOrder < lastRank || monitorHandles.Contains(w.Handle) || anchors.Contains(w.Handle)))
                             .Select(w => w.VisualRect),
-                        group.Min(v => Math.Min(v.Window.VisualRect.Width, options.MinimumWidth)),
-                        group.Min(v => Math.Min(v.Window.VisualRect.Height, options.MinimumHeight)))
+                        sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles);
                 var stackSignal = StackSignal(group, original);
@@ -198,8 +203,7 @@ internal static partial class IntentLayoutPlanner
                         }
                     }
                 }
-                var local = LogicalLocalPlan(group, options).ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-                candidates.Add(new("local", group.Select((v, i) => local.GetValueOrDefault(v.Window.Handle, original[i])).ToArray(), order));
+                // 回屏及露出操作区各自有候选。通用贴边不能独立发起一次 Smart 摆放。
                 if (!localOnly && group.Length >= 2)
                 {
                     AddReferenceClearance(candidates, group, original, area, hint.GapPixels, groupContext, goals, order);
@@ -218,7 +222,7 @@ internal static partial class IntentLayoutPlanner
                     AddTaskCandidates(candidates, group, original, area, task, groupContext, hint.GapPixels);
                     if (wholeDisplay)
                         foreach (var packingArea in packingAreas)
-                            AddDisplayLayouts(candidates, group, original, packingArea, task, options, groupContext, hint.GapPixels, order);
+                            AddDisplayLayouts(candidates, group, original, packingArea, task, sizeFloors, groupContext, hint.GapPixels, order);
                 }
                 if (options.RescueOffscreenWindows) AddClippedEdgeRepairs(candidates, group, original, area, groupContext, goals, order);
                 AddAccessRepairs(candidates, group, original, beforeExposure, obstacles, area, hint.GapPixels, order);
@@ -279,9 +283,12 @@ internal static partial class IntentLayoutPlanner
                 // Finish useful geometry in this call, but freeze task evidence, content demand,
                 // safety floors and movement origin. Never learn or re-infer from our own output.
                 // This is bounded candidate lookahead, not repeated native window application.
+                portfolio.CompletionStop = localOnly ? "single-window-authority" : group.Length is < 2 or > 8 ? "group-size" :
+                    best.Kind == "keep" ? "keep-won" : "generation-budget";
                 if (!localOnly && group.Length is >= 2 and <= 8)
                 for (var generation = 1; generation <= (wholeDisplay ? 3 : 2) && best.Kind != "keep"; generation++)
                 {
+                    portfolio.GenerationPasses++;
                     var seed = best;
                     var completion = new List<Candidate>();
                     AddGroupLayouts(completion, seed.Rects);
@@ -291,7 +298,8 @@ internal static partial class IntentLayoutPlanner
                     AddOverlapping(completion, group, seed.Rects, area);
                     foreach (var proposal in completion)
                         if (portfolio.Offer(proposal)) Evaluate(proposal, generation);
-                    if (ReferenceEquals(seed, best)) break;
+                    if (ReferenceEquals(seed, best))
+                    { portfolio.CompletionStop = "no-improvement"; break; }
                 }
 
                 // 从实际胜出的方案中逐窗试着保留一组原边界。联合解决遮挡仍然可选；没有额外收益的横移或邻窗联动可被删掉。
@@ -408,7 +416,7 @@ internal static partial class IntentLayoutPlanner
                         ? "layer-preserve-foreground-or-occluded" : !naturalOrder &&
                         !WindowLayerSafety.CanReorder(candidate.Order.Select(i => group[i].Window).ToArray(), desktop ?? all.Select(v => v.Window).ToArray(),
                             Enumerable.Range(0, group.Length).ToDictionary(i => group[i].Window.Handle, i => candidate.Rects[i]))
-                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands) ? "geometry-budget" :
+                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands, sizeFloors) ? "geometry-budget" :
                         HitsOutsideGroup(settled, group, original, candidate.Rects) ? "other-group" :
                         blockers.Any(w => candidate.Rects.Select((r, i) => !w.IsLocalTo(group[i].Window) && r.Intersect(w.VisualRect).Area > original[i].Intersect(w.VisualRect).Area).Any(b => b)) ? "fixed-occluder" :
                         null;
@@ -438,7 +446,7 @@ internal static partial class IntentLayoutPlanner
                     groupContext.Diagnostics.ShadowProbe?.Observe(group, candidate.Rects, breakdown.Feedback);
                     // 松手位置提供摆放意图。补齐落点的收益依然要和原位比较，不能给整组窗口无条件让位。
                     bool followsGesture = groupContext.AllowGestureAssist && gestureIndex >= 0 &&
-                        groupContext.GestureTarget == candidate.Rects[gestureIndex] && candidate.Rects[gestureIndex] != original[gestureIndex];
+                        groupContext.AllowsReleaseFrame(group[gestureIndex].Window, candidate.Rects[gestureIndex]) && candidate.Rects[gestureIndex] != original[gestureIndex];
                     var weight = groupContext.InterventionWeight(followsGesture) * (weights?.Intervention ?? 1);
                     var threshold = baseThreshold / weight;
                     // 默认居中仅为已值得执行的候选打破近似平局，不能补齐对原位方案的收益门槛。
@@ -475,7 +483,8 @@ internal static partial class IntentLayoutPlanner
                     PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
                 var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * minimumThreshold,
                     groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
-                    continuation, continuationBudget: .25 * minimumThreshold);
+                    continuation, continuationBudget: .25 * minimumThreshold,
+                    audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
                 best = decision.Chosen;
                 for (var i = 0; i < group.Length; i++)
                 {

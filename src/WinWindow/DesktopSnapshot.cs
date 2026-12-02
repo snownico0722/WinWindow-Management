@@ -142,6 +142,10 @@ internal static class DesktopSnapshot
                             LookbackEnabled = lookbackEnabled, LookbackMilliseconds = DesktopSnapshotHistory.LookbackMilliseconds,
                             LookbackCollectionMilliseconds = lookbackCollectionMs, WindowHistorySpanMilliseconds = windowHistorySpanMs,
                             InteractionEvents = interactions.Length, DroppedLiveInteractions = droppedInteractions, InteractionHistoryDroppedThroughElapsedMs = interactionDropsThrough,
+                            DroppedLayoutDiagnosticHistory = capture?.DroppedDiagnosticHistory,
+                            DroppedLiveLayoutDiagnostics = capture?.DroppedLiveDiagnostics,
+                            DroppedLayoutDecisionHistory = capture?.DroppedDecisionHistory,
+                            DroppedLiveLayoutDecisions = capture?.DroppedLiveDecisions,
                             SurfaceHistoryDroppedThroughElapsedMs = surfaceHistoryDroppedThrough, SamplesBeforeClick = past.Length, LayoutRequestsBeforeClick = pastRequests, LayoutRequestsAfterClick = liveRequests,
                             SurfaceTransitionsBeforeClick = pastSurfaces.Length, SurfaceTransitionsAfterClick = liveSurfaces.Length, DroppedLiveSurfaceTransitions = droppedSurfaces }));
                         foreach (var frame in frames) writer.WriteLine(JsonSerializer.Serialize(frame));
@@ -170,6 +174,13 @@ internal static class DesktopSnapshot
                         .Where(f => f.Tick <= endTick).Select(f => f.Sample).DistinctBy(f => f.RequestId);
                     using (var writer = Writer(zip, "solver-feedback-v1.json"))
                         writer.Write(JsonSerializer.Serialize(feedback));
+                    if (capture != null)
+                    {
+                        using var lifecycle = Writer(zip, "layout-lifecycle.jsonl");
+                        foreach (var entry in capture.PastDiagnostics.Concat(capture.LiveDiagnostics)
+                            .Where(entry => entry.Tick <= startTick + frames[^1].ElapsedMs).OrderBy(entry => entry.Tick))
+                            lifecycle.WriteLine(JsonSerializer.Serialize(entry));
+                    }
                     using (var writer = Writer(zip, "layout-decisions.jsonl"))
                         foreach (var plan in plans) writer.WriteLine(JsonSerializer.Serialize(plan));
                 }

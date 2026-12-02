@@ -48,23 +48,25 @@ internal static class ReadingFocusChecks
             "developer, terminal, collaboration and note priors distinguish working frames from helpers");
         var engaged = new LayoutAttention(1, .8, 0, 0, true);
         TaskWindowHint? Hint(WindowUseRole role, WindowSnapshot? target = null, LayoutAttention? use = null, nint caret = 0,
-            string? activity = null, LayoutFocus? focus = null, WindowSnapshot? behind = null)
+            string? activity = null, LayoutFocus? focus = null, WindowSnapshot? behind = null, string? observedUse = null)
         {
             var w = target ?? main;
             var ctx = focus ?? new(1, 0, 0);
             return WindowUseRoles.Bind([w, behind ?? source], [], ctx, new Dictionary<nint, LayoutAttention> { [1] = use ?? engaged },
                 null, s => s.Handle == 1 ? role : WindowUseRole.Unknown, caret,
-                activity == null ? null : new Dictionary<nint, string> { [1] = activity }).FirstOrDefault(h => h.Handle == 1);
+                activity == null ? null : new Dictionary<nint, string> { [1] = activity },
+                instanceUses: observedUse == null ? null : new Dictionary<nint, string> { [1] = observedUse }).FirstOrDefault(h => h.Handle == 1);
         }
-        foreach (var role in new[] { WindowUseRole.Editor, WindowUseRole.Chat, WindowUseRole.Document, WindowUseRole.Spreadsheet, WindowUseRole.Presentation })
-            check(Hint(role)?.TextFocus == true && Hint(role, use: new(1, .02, 0, 0, true))?.TextFocus == false &&
-                Hint(role, target: main with { IsForeground = false })?.TextFocus == false &&
-                Hint(role, target: main with { SurfaceState = "fullscreen" })?.TextFocus == false,
+        foreach (var role in new[] { WindowUseRole.Unknown, WindowUseRole.Browser, WindowUseRole.Editor, WindowUseRole.Chat, WindowUseRole.Document, WindowUseRole.Spreadsheet, WindowUseRole.Presentation })
+            check(Hint(role, observedUse: "reading")?.TextFocus == true && Hint(role, observedUse: "editing")?.TextFocus == true &&
+                Hint(role)?.TextFocus != true &&
+                Hint(role, target: main with { IsForeground = false }, observedUse: "editing")?.TextFocus != true &&
+                Hint(role, target: main with { SurfaceState = "fullscreen" }, observedUse: "reading")?.TextFocus != true,
                 $"{role} keeps an active reading position without a caret and releases it on focus or display-mode change");
         check(Hint(WindowUseRole.Unknown, caret: 1)?.TextFocus == true && Hint(WindowUseRole.Browser, caret: 1)?.TextFocus == true &&
             Hint(WindowUseRole.Browser, caret: 2)?.TextFocus == false &&
-            Hint(WindowUseRole.Editor, activity: "game-like-interaction")?.TextFocus == false &&
-            Hint(WindowUseRole.Presentation, activity: "media-with-motion")?.TextFocus == false &&
+            Hint(WindowUseRole.Editor, activity: "game-like-interaction", observedUse: "reading")?.TextFocus == false &&
+            Hint(WindowUseRole.Presentation, activity: "media-with-motion", observedUse: "reading")?.TextFocus == false &&
             Hint(WindowUseRole.Browser, caret: 1, activity: "media-with-motion")?.TextFocus == true,
             "a real foreground caret works across unknown applications and web forms; video or game evidence defeats the static reading prior");
         var navigation = new LayoutFocus(1, 2, 1, "handoff", [2], [new(2, 1, "click-open", 500)]);

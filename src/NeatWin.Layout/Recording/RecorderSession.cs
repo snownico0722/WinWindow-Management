@@ -231,7 +231,7 @@ internal sealed partial class RecorderSession : IDisposable
         });
     }
 
-    internal void ExportRecords(string destination)
+    internal void ExportRecords(string destination, object? diagnosticsCoverage = null)
     {
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -240,7 +240,7 @@ internal sealed partial class RecorderSession : IDisposable
             FlushInteractions();
             FlushGestureEvents();
             if (_interactionBatch.Count > 0 || _gestureEvents.Count > 0) throw new IOException(_error);
-            _store.ExportRecords(temporary);
+            _store.ExportRecords(temporary, diagnosticsCoverage);
             File.Move(temporary, destination, overwrite: true);
             _error = null;
         }

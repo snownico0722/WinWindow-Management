@@ -47,7 +47,8 @@ public sealed class VisibilityAnalyzer
                     continue;
                 }
 
-                var occluder = front.VisualRect.Intersect(window.WorkArea);
+                // 片段始终在 baseRect 内。屏内但不相交的窗口无需分配一份相同片段。
+                var occluder = front.VisualRect.Intersect(baseRect);
                 if (occluder.IsEmpty)
                 {
                     continue;
@@ -56,8 +57,13 @@ public sealed class VisibilityAnalyzer
                 fragments = RectRegion.Subtract(fragments, occluder);
             }
 
-            var visibleArea = fragments.Sum(static fragment => fragment.Area);
-            var largestFragment = fragments.Count == 0 ? 0 : fragments.Max(static fragment => fragment.Area);
+            long visibleArea = 0, largestFragment = 0;
+            foreach (var fragment in fragments)
+            {
+                long area = fragment.Area;
+                visibleArea += area;
+                largestFragment = Math.Max(largestFragment, area);
+            }
             var visibleRatio = baseRect.Area == 0 ? 0 : (double)visibleArea / baseRect.Area;
 
             var scale = Math.Clamp(window.Dpi / 96.0, 0.5, 4);
