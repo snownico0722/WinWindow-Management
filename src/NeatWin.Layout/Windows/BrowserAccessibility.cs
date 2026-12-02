@@ -4,6 +4,7 @@ using System.Text;
 using Accessibility;
 using System.Windows.Automation;
 using NeatWin.Core;
+using static NeatWin.Windows.NativeMethods;
 
 namespace NeatWin.Windows;
 
@@ -124,7 +125,7 @@ internal static class BrowserAccessibility
         for (int visited = 0; pending.Count > 0 && visited < 16; visited++)
         {
             var node = pending.Dequeue();
-            if (node.get_accRole(0) is (int)AccessibleRole.Document) return node;
+            if (node.get_accRole(0) is (int)MsaaRole.Document) return node;
             int count = Math.Min(node.accChildCount, 8);
             if (count <= 0) continue;
             var children = new object[count];
@@ -185,9 +186,9 @@ internal static class BrowserAccessibility
         return false;
     }
 
-    private static bool IsEditable(IAccessible node, int id) => node.get_accRole(id) is (int)AccessibleRole.Text &&
-        node.get_accState(id) is int state && (state & (int)AccessibleStates.Focused) != 0 &&
-        (state & (int)(AccessibleStates.ReadOnly | AccessibleStates.Protected)) == 0;
+    private static bool IsEditable(IAccessible node, int id) => node.get_accRole(id) is (int)MsaaRole.Text &&
+        node.get_accState(id) is int state && (state & (int)MsaaState.Focused) != 0 &&
+        (state & (int)(MsaaState.ReadOnly | MsaaState.Protected)) == 0;
 
     private static RectI VisibleText(IAccessible document, RectI viewport)
     {
@@ -200,7 +201,7 @@ internal static class BrowserAccessibility
         {
             var (node, id) = nodes.Dequeue();
             var role = node.get_accRole(id);
-            if (role is (int)AccessibleRole.StaticText or (int)AccessibleRole.Text && node.get_accName(id)?.Length >= 28)
+            if (role is (int)MsaaRole.StaticText or (int)MsaaRole.Text && node.get_accName(id)?.Length >= 28)
             {
                 node.accLocation(out int x, out int y, out int w, out int h, id);
                 var visible = new RectI(x, y, w, h).Intersect(viewport);

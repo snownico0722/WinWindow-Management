@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -10,7 +9,6 @@ using System.Media;
 using System.Windows.Input;
 using System.Windows.Interop;
 using Microsoft.Win32;
-using Forms = System.Windows.Forms;
 
 namespace WinWindow;
 
@@ -20,10 +18,11 @@ internal sealed class DesktopIntegration : IDisposable
     private readonly MainWindow _window;
     private readonly nint _hwnd;
     private readonly HwndSource _source;
-    private readonly Forms.NotifyIcon _tray;
-    private readonly Icon _trayIcon;
-    private readonly Forms.ToolStripItem _undo;
-    private readonly Forms.ContextMenuStrip _menu = new();
+    private static readonly uint TaskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
+    private readonly HwndSource _tray;
+    private readonly nint _trayIcon;
+    private readonly WindowManager _manager;
+    private bool _trayRegistered, _showingTrayMenu, _undoAvailable;
     private readonly Native.EventProc _eventCallback;
     private readonly List<nint> _hooks = new();
     private readonly IDisposable? _audioWatch;
@@ -39,6 +38,7 @@ internal sealed class DesktopIntegration : IDisposable
     public DesktopIntegration(MainWindow window, WindowManager manager)
     {
         _window = window;
+        _manager = manager;
         _hwnd = new WindowInteropHelper(window).Handle;
         _source = HwndSource.FromHwnd(_hwnd)!;
         _source.AddHook(Message);
@@ -46,50 +46,17 @@ internal sealed class DesktopIntegration : IDisposable
         // Only this parameterless Show request is permitted across UIPI.
         if (!Native.ChangeWindowMessageFilterEx(_hwnd, WakeMessage, 1, 0))
             window.ShowStatus(UiText.Format("WakePermission", Marshal.GetLastPInvokeError()));
-        _trayIcon = LoadTrayIcon();
-        _tray = new Forms.NotifyIcon { Text = "WinWindow", Icon = _trayIcon, Visible = true, ContextMenuStrip = _menu };
-        _tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Dispatch("togglePanel"); };
-        AddTrayAction("OpenPanel", "show");
-        AddTrayAction("ToggleCapsule", "compact");
-        AddTrayAction("Arrange", "arrange");
-        _undo = AddTrayAction("UndoLast", "undoLayout");
-        _undo.Enabled = false;
-        var managed = new Forms.ToolStripMenuItem { Tag = "TrayManaged" };
-        _menu.Items.Add(managed);
-        var recover = new Forms.ToolStripMenuItem { Tag = "FindHidden" };
-        _menu.Items.Add(recover);
-        _menu.Opening += (_, _) =>
+        // 托盘单独接收 shell 回调和 TaskbarCreated 广播，弹菜单时无需激活工作台。
+        _tray = new HwndSource(new HwndSourceParameters("WinWindow.Tray")
         {
-            foreach (Forms.ToolStripItem option in _menu.Items)
-                if (option.Tag is string key) option.Text = UiText.Get(key);
-            managed.DropDownItems.Clear();
-            foreach (var item in manager.Items.Where(x => x.IsManaged || x.Remembered).OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray())
-            {
-                var captured = item;
-                string title = item.Title.Length > 44 ? item.Title[..44] + "…" : item.Title;
-                var entry = new Forms.ToolStripMenuItem(title) { Checked = item.Pinned, CheckOnClick = false, ToolTipText = item.Pinned ? UiText.Get("UnpinHint") : UiText.Get("PinHint") };
-                entry.Click += (_, _) => _window.Dispatcher.BeginInvoke(new Action(async () =>
-                {
-                    if (!_disposed) await _window.ExecuteRowAsync(captured, "pin");
-                }));
-                managed.DropDownItems.Add(entry);
-            }
-            managed.Enabled = managed.DropDownItems.Count != 0;
-            recover.DropDownItems.Clear();
-            foreach (var item in manager.Items.Where(x => x.IsManaged && (x.IsHidden || x.IsParked || x.IsIconCollapsed || x.Opacity == 0)).ToArray())
-            {
-                var captured = item;
-                string title = item.Title.Length > 40 ? item.Title[..40] + "…" : item.Title;
-                recover.DropDownItems.Add(title, null, (_, _) => _window.Dispatcher.BeginInvoke(new Action(() => { if (!_disposed) RecoveryRequested?.Invoke(captured); })));
-            }
-            recover.Enabled = recover.DropDownItems.Count != 0;
-        };
-        AddTrayAction("AddWindow", "pickWindow");
-        var unpinAll = AddTrayAction("UnpinAll", "unpinAll");
-        _menu.Opening += (_, _) => unpinAll.Enabled = manager.Items.Any(x => (x.IsManaged || x.Remembered) && (x.Pinned || x.WantsPin));
-        AddTrayAction("RestoreAll", "recover");
-        _menu.Items.Add(new Forms.ToolStripSeparator());
-        AddTrayAction("Quit", "quit");
+            WindowStyle = unchecked((int)0x80000000), // WS_POPUP, hidden
+            ExtendedWindowStyle = (int)Native.ToolWindow
+        });
+        _tray.AddHook(TrayMessage);
+        using var iconStream = System.Windows.Application.GetResourceStream(
+            new Uri("pack://application:,,,/WinWindow;component/Assets/WinWindow.ico")).Stream;
+        _trayIcon = Native.LoadTrayIcon(_tray.Handle, iconStream);
+        RegisterTray();
         _audioWatch = Native.WatchAudioChanges(endpointChanged =>
         {
             const int endpointBit = 2, sessionBit = 1;
@@ -146,22 +113,80 @@ internal sealed class DesktopIntegration : IDisposable
         AddHook(3, 3); AddHook(0x16, 0x17); AddHook(0x8000, 0x8003); AddHook(0x800C, 0x800C);
     }
 
-    private Forms.ToolStripItem AddTrayAction(string textKey, string action)
+    private void RegisterTray()
     {
-        var item = _menu.Items.Add(UiText.Get(textKey), null, (_, _) => Dispatch(action));
-        item.Tag = textKey;
-        return item;
+        _trayRegistered = _trayIcon != 0 && Native.AddTrayIcon(_tray.Handle, _trayIcon);
     }
 
-    private static Icon LoadTrayIcon()
+    private nint TrayMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        var uri = new Uri("pack://application:,,,/WinWindow;component/Assets/WinWindow.ico");
-        using var stream = System.Windows.Application.GetResourceStream(uri).Stream;
-        using var icon = new Icon(stream, Forms.SystemInformation.SmallIconSize);
-        return (Icon)icon.Clone();
+        if (_disposed) return 0;
+        if (TaskbarCreated != 0 && (uint)message == TaskbarCreated)
+        {
+            RegisterTray();
+            return 0;
+        }
+        if ((uint)message != Native.TrayCallback || !Native.IsTrayCallback(lParam)) return 0;
+        handled = true;
+        switch ((ushort)lParam)
+        {
+            case Native.TrayActivate:
+            case Native.TrayKeyActivate:
+                Dispatch("togglePanel");
+                break;
+            case Native.TrayContextMenu when !_showingTrayMenu:
+                _showingTrayMenu = true;
+                try { Native.ShowTrayMenu(hwnd, Native.TrayMenuPosition(hwnd), BuildTrayItems())?.Invoke(); }
+                finally { _showingTrayMenu = false; }
+                break;
+        }
+        return 0;
     }
 
-    internal void SetUndoAvailable(bool available) => _undo.Enabled = available;
+    private Native.TrayMenuItem[] BuildTrayItems()
+    {
+        Native.TrayMenuItem Command(string key, string action, bool enabled = true, bool isDefault = false) =>
+            new(UiText.Get(key), () => Dispatch(action), enabled, IsDefault: isDefault);
+
+        var managed = _manager.Items.Where(item => item.IsManaged || item.Remembered)
+            .OrderBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var pinned = managed.Select(item => new Native.TrayMenuItem(TrayTitle(item.Title, 44),
+            () => _window.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                if (!_disposed) await _window.ExecuteRowAsync(item, "pin");
+            })), Checked: item.Pinned)).ToArray();
+        var hidden = _manager.Items.Where(item => item.IsManaged &&
+                (item.IsHidden || item.IsParked || item.IsIconCollapsed || item.Opacity == 0))
+            .Select(item => new Native.TrayMenuItem(TrayTitle(item.Title, 40),
+                () => _window.Dispatcher.BeginInvoke(new Action(() => { if (!_disposed) RecoveryRequested?.Invoke(item); }))))
+            .ToArray();
+
+        return
+        [
+            Command("OpenPanel", "show", isDefault: true),
+            Command("ToggleCapsule", "compact"),
+            new(null),
+            Command("Arrange", "arrange"),
+            Command("UndoLast", "undoLayout", _undoAvailable),
+            new(null),
+            Command("AddWindow", "pickWindow"),
+            new(UiText.Get("TrayManaged"), Enabled: pinned.Length != 0, Children: pinned),
+            new(UiText.Get("FindHidden"), Enabled: hidden.Length != 0, Children: hidden),
+            Command("UnpinAll", "unpinAll", managed.Any(item => item.Pinned || item.WantsPin)),
+            Command("RestoreAll", "recover"),
+            new(null),
+            Command("Quit", "quit")
+        ];
+    }
+
+    private static string TrayTitle(string title, int limit)
+    {
+        if (title.Length <= limit) return title;
+        if (char.IsHighSurrogate(title[limit - 1])) limit--;
+        return title[..limit] + "…";
+    }
+
+    internal void SetUndoAvailable(bool available) => _undoAvailable = available;
 
     private void AddHook(uint first, uint last)
     {
@@ -182,9 +207,14 @@ internal sealed class DesktopIntegration : IDisposable
         return 0;
     }
 
-    public void Notify(string message) => _tray.ShowBalloonTip(4000, "WinWindow", message, Forms.ToolTipIcon.Warning);
+    public void Notify(string message) => NotifyTray(message, warning: true);
 
-    internal void NotifyInfo(string message) => _tray.ShowBalloonTip(2500, "WinWindow", message, Forms.ToolTipIcon.Info);
+    internal void NotifyInfo(string message) => NotifyTray(message, warning: false);
+
+    private void NotifyTray(string message, bool warning)
+    {
+        if (_trayRegistered) Native.ShowTrayNotification(_tray.Handle, message, warning);
+    }
 
     private readonly SoundPlayer _pinSound = new(typeof(DesktopIntegration).Assembly
         .GetManifestResourceStream("WinWindow.Resources.PinFeedback.wav")!);
@@ -329,7 +359,9 @@ internal sealed class DesktopIntegration : IDisposable
         foreach (int id in _actions.Keys) Native.UnregisterHotKey(_hwnd, id);
         foreach (nint hook in _hooks) Native.UnhookWinEvent(hook);
         _source.RemoveHook(Message);
-        _tray.Visible = false; _pinSound.Dispose(); _tray.Dispose(); _menu.Dispose();
-        _trayIcon.Dispose();
+        if (_trayRegistered) Native.RemoveTrayIcon(_tray.Handle);
+        _tray.Dispose();
+        if (_trayIcon != 0) Native.DestroyIcon(_trayIcon);
+        _pinSound.Dispose();
     }
 }

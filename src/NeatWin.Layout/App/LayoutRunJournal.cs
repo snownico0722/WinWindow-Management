@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using NeatWin.Core;
 using NeatWin.Reference;
 using NeatWin.Recording;
@@ -29,7 +30,7 @@ internal sealed class LayoutRunJournal : IDisposable
     private readonly string _session;
     private readonly RecorderSession? _recorder;
     private readonly Action<LayoutRunObservation>? _snapshotObserver;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 600 };
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
     private readonly List<Pending> _pending = [];
     private Followup? _followup;
     private sealed record Followup(LayoutScheduleEvent Schedule, string RequestId, long Started,
@@ -71,8 +72,10 @@ internal sealed class LayoutRunJournal : IDisposable
         _snapshotObserver = snapshotObserver;
         _identity = recorder?.Identity ?? new ObservationIdentityTracker();
         _session = recorder?.SessionId ?? Guid.NewGuid().ToString("N");
-        _timer.Tick += (_, _) => CompleteDue();
+        _timer.Tick += OnTick;
     }
+
+    private void OnTick(object? sender, EventArgs e) => CompleteDue();
 
     internal void MarkGesture(nint handle)
     {
@@ -338,7 +341,7 @@ internal sealed class LayoutRunJournal : IDisposable
     {
         EndFollowup("shutdown");
         _timer.Stop();
-        _timer.Dispose();
+        _timer.Tick -= OnTick;
         foreach (var pending in _pending) Missing(pending, "verification-shutdown");
         _pending.Clear();
         _writer.Dispose();

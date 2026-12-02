@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using System.Diagnostics;
 using System.Text;
 using NeatWin.Core;
@@ -27,7 +28,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private readonly ForegroundHistory _focus;
     private readonly Action<string, object?>? _diagnostic;
     private readonly Dictionary<string, BehaviorDecision?> _lastDecisions = [];
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 550 };
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(550) };
     private readonly Dictionary<uint, ProcessIdentity> _processes = [];
     private Dictionary<int, Observed> _previous = [];
     private Guid _currentDesktopId;
@@ -135,8 +136,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     internal void RefreshTimer()
     {
-        _timer.Enabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.Rule));
-        if (!_timer.Enabled) ResetObservation();
+        _timer.IsEnabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.Rule));
+        if (!_timer.IsEnabled) ResetObservation();
     }
 
     private void Apply(BehaviorConfiguration configuration)
@@ -506,7 +507,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     public void Dispose()
     {
+        _timer.Stop();
+        _timer.Tick -= OnTick;
         ForgetReclaimUndo();
-        _timer.Dispose();
     }
 }

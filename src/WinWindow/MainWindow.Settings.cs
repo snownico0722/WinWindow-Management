@@ -144,9 +144,11 @@ public partial class MainWindow
 
     private ViewingCalibration CalibrateDisplay()
     {
-        var work = System.Windows.Forms.Screen.FromHandle(_hwnd).WorkingArea;
+        var monitor = new Native.MonitorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<Native.MonitorInfo>() };
+        _ = Native.GetMonitorInfo(Native.MonitorFromWindow(_hwnd, 2), ref monitor);
+        var work = monitor.Work;
         var dpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
-        return new(new RectI(work.X, work.Y, work.Width, work.Height), dpi, 600, 600);
+        return new(RectI.FromEdges(work.Left, work.Top, work.Right, work.Bottom), dpi, 600, 600);
     }
 
     private async void LayoutChoice_Checked(object sender, RoutedEventArgs e)

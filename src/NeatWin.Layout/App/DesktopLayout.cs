@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using static NeatWin.App.LayoutStrings;
 using NeatWin.Core;
 using NeatWin.Recording;
@@ -7,8 +8,7 @@ namespace NeatWin.App;
 internal sealed record LayoutPreferences(AutomaticLayoutMode Mode, TidyOptions Options,
     SmartBehaviorOptions Behavior, TaskPreferences Task, bool UseReference, bool VisualSampling = false, bool UseImportedPlacement = true);
 
-// WinForms timers and out-of-context window events need a message pump. Keep
-// layout planning and foreign-window calls off the WPF UI.
+// 独立消息线程接收窗口事件与输入采样，避免整理求解和外部窗口调用阻塞工作台。
 internal sealed class DesktopLayout : IDisposable
 {
     private readonly CancellationTokenSource _stop = new();
@@ -24,16 +24,19 @@ internal sealed class DesktopLayout : IDisposable
     {
         var thread = new Thread(() =>
         {
+            var dispatcher = Dispatcher.CurrentDispatcher;
             try
             {
                 using var context = new NeatWinApplicationContext(directory, report, recorderChanged, undoChanged, _stop.Token, focus, snapshotObserver, gestureObserver, snapshotWantsGestures, keepRunning, surfaceObserver, snapshotWantsSurfaces, interactionObserver, feedbackObserver, diagnosticObserver);
                 _ready.SetResult(context);
-                Application.Run(context);
+                // Dispose the native listeners on this thread while their message windows are still alive.
+                Dispatcher.PushFrame(new DispatcherFrame());
             }
             catch (Exception ex)
             {
                 if (!_ready.TrySetException(ex)) report(LayoutText.Format("LayoutStopped", ex.Message));
             }
+            finally { dispatcher.InvokeShutdown(); }
         }) { Name = "WinWindow desktop layout", IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -85,7 +88,7 @@ internal sealed class DesktopLayout : IDisposable
         try
         {
             var context = await _ready.Task.ConfigureAwait(false);
-            await context.DispatchAsync(context.ExitThread).ConfigureAwait(false);
+            await context.StopAsync().ConfigureAwait(false);
         }
         // Initialization can fail, or shutdown can win the race with the message loop.
         catch (Exception) when (_stop.IsCancellationRequested) { }

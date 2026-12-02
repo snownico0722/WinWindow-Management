@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using static NeatWin.App.LayoutStrings;
 using System.Diagnostics;
 using NeatWin.Reference;
@@ -7,7 +8,7 @@ using NeatWin.Windows;
 
 namespace NeatWin.App;
 
-internal sealed class NeatWinApplicationContext : ApplicationContext
+internal sealed class NeatWinApplicationContext : IDisposable
 {
     private readonly WindowManager _windowManager = new();
     private readonly VisibilityAnalyzer _visibilityAnalyzer = new();
@@ -16,10 +17,10 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private readonly CancellationToken _stopping;
     private readonly BrowserObservations _browser;
     private readonly BrowserVideoBlackBarDetector _videoBlackBarDetector;
-    private readonly Control _dispatch = new();
-    private readonly System.Windows.Forms.Timer _manualArrangeTimer = new() { Interval = 32 };
-    private readonly System.Windows.Forms.Timer _placementShadowTimer = new() { Interval = PlacementShadowReplay.IntervalMs };
-    private readonly System.Windows.Forms.Timer _browserTimer = new() { Interval = 425 };
+    private readonly Dispatcher _dispatch = Dispatcher.CurrentDispatcher;
+    private readonly DispatcherTimer _manualArrangeTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(32) };
+    private readonly DispatcherTimer _placementShadowTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(PlacementShadowReplay.IntervalMs) };
+    private readonly DispatcherTimer _browserTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(425) };
     private int _savedTimingRevision;
     private LayoutScheduleEvent? _manualRetry;
     private LayerReturnObservation? _lastLayerPlacement;
@@ -81,7 +82,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _recorderChanged = recorderChanged;
         _browser = new(directory);
         _videoBlackBarDetector = new(_browser.PageKey, _browser.PlayerViewport);
-        _ = _dispatch.Handle; // Own the WinForms message queue without creating a settings form.
         _settingsStore = new SettingsStore(Path.Combine(directory, "settings.json"));
         _preferencesPath = Path.Combine(directory, "human-factors.json");
         _taskPreferences = TaskPreferences.Load(_preferencesPath);
@@ -192,10 +192,10 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         };
         _autoTidyManager.KeyboardObserved += _recorder.KeyboardObserved;
         _autoTidyManager.KeyboardObservationReset += _recorder.InputHistory.ResetKeyboardInput;
-        _manualArrangeTimer.Tick += (_, _) => RunTidy();
+        _manualArrangeTimer.Tick += OnManualArrangeTick;
         _placementShadowTimer.Tick += OnPlacementShadowTick;
         _placementShadowTimer.Start();
-        _browserTimer.Tick += (_, _) => _browser.ObserveForeground();
+        _browserTimer.Tick += OnBrowserTick;
         _browserTimer.Start();
         _autoTidyManager.GestureStarted += handle =>
         {
@@ -301,27 +301,29 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _settledMotion = null;
     }
 
-    protected override void Dispose(bool disposing)
+    public void Dispose()
     {
-        if (disposing)
-        {
-            _gesturePreview.Clear();
-            _manualArrangeTimer.Dispose();
-            _placementShadowTimer.Dispose();
-            _browserTimer.Dispose();
-            _browser.Dispose();
-            ClearPlacementShadow();
-            SaveWorkspaceTiming();
-            _workspaceMonitor.Dispose(); _verticalFillManager.Dispose(); _autoTidyManager.Dispose(); _journal.Dispose(); _behaviorMonitor.Dispose();
-            _referenceStore.Placement.FlushFeedback();
-            _recorder.StatusChanged -= OnRecorderStatusChanged; _recorder.Dispose();
-            _dispatch.Dispose();
-        }
-        base.Dispose(disposing);
+        _gesturePreview.Clear();
+        _manualArrangeTimer.Stop();
+        _placementShadowTimer.Stop();
+        _browserTimer.Stop();
+        _manualArrangeTimer.Tick -= OnManualArrangeTick;
+        _placementShadowTimer.Tick -= OnPlacementShadowTick;
+        _browserTimer.Tick -= OnBrowserTick;
+        _browser.Dispose();
+        ClearPlacementShadow();
+        SaveWorkspaceTiming();
+        _workspaceMonitor.Dispose(); _verticalFillManager.Dispose(); _autoTidyManager.Dispose(); _journal.Dispose(); _behaviorMonitor.Dispose();
+        _referenceStore.Placement.FlushFeedback();
+        _recorder.StatusChanged -= OnRecorderStatusChanged; _recorder.Dispose();
     }
 
-    internal Task DispatchAsync(Action action) => _dispatch.InvokeAsync(action);
-    internal Task<T> ReadAsync<T>(Func<T> read) => _dispatch.InvokeAsync(read);
+    internal Task DispatchAsync(Action action) => _dispatch.InvokeAsync(action).Task;
+    internal Task<T> ReadAsync<T>(Func<T> read) => _dispatch.InvokeAsync(read).Task;
+    internal Task StopAsync() => DispatchAsync(Dispatcher.ExitAllFrames);
+
+    private void OnManualArrangeTick(object? sender, EventArgs e) => RunTidy();
+    private void OnBrowserTick(object? sender, EventArgs e) => _browser.ObserveForeground();
 
     internal LayoutPreferences Preferences => new(_automaticMode, _tidyOptions, _smartBehaviorOptions,
         _taskPreferences, _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
@@ -796,7 +798,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _lastRules = rules;
             _lastFocus = focus;
             _lastLiveHints = liveHints;
-            var taskContext = _taskSession.Capture(snapshot, _taskPreferences.Profile, Displays(snapshot),
+            var taskContext = _taskSession.Capture(snapshot, _taskPreferences.Profile, Displays(),
                 _taskPreferences.Calibration, DateTimeOffset.UtcNow, explicitSmart) with
             {
                 PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
@@ -1104,12 +1106,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _report(string.Join(" ", observation.ApplyNotes.Select(DisplayNote)));
     }
 
-    private static TaskDisplay[] Displays(IReadOnlyList<WindowSnapshot> snapshot) =>
-        Screen.AllScreens.Select((screen, index) =>
-        {
-            var work = screen.WorkingArea; var bounds = screen.Bounds;
-            var area = new RectI(work.X, work.Y, work.Width, work.Height);
-            var monitor = snapshot.FirstOrDefault(w => w.WorkArea == area)?.MonitorHandle ?? (nint)(-index - 1);
-            return new TaskDisplay(monitor, area, new(bounds.X, bounds.Y, bounds.Width, bounds.Height));
-        }).ToArray();
+    private static TaskDisplay[] Displays() => NativeMethods.ReadDisplays()
+        .Select(display => new TaskDisplay(display.Handle, display.WorkArea, display.Bounds)).ToArray();
 }

@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using static NeatWin.App.LayoutStrings;
 using NeatWin.Core;
 using NeatWin.Reference;
@@ -17,7 +18,7 @@ internal sealed record RecorderStatus(
 }
 
 /// <summary>
-/// Shared recorder engine used by the main application and the legacy standalone recorder UI.
+/// Records desktop activity for WinWindow.
 /// It records window geometry, input observations, original window identities and optional change masks.
 /// </summary>
 internal sealed partial class RecorderSession : IDisposable
@@ -50,8 +51,8 @@ internal sealed partial class RecorderSession : IDisposable
         if (_disposed || !_ownsSingleton) return;
         _senseUntil = AutomaticLayoutPolicy.UsesFullPlanner(mode) ? long.MaxValue :
             manualRequest ? Environment.TickCount64 + 20_000 : 0;
-        _timer.Enabled = !_paused || LiveSensing;
-        if (!_timer.Enabled) ResetActivity();
+        _timer.IsEnabled = !_paused || LiveSensing;
+        if (!_timer.IsEnabled) ResetActivity();
     }
     private bool _visualSampling;
     internal bool VisualSampling
@@ -78,7 +79,7 @@ internal sealed partial class RecorderSession : IDisposable
     private readonly nint _moveHook;
     private readonly nint _contextHook;
     private readonly nint _foregroundHook, _menuHook;
-    private readonly System.Windows.Forms.Timer _timer;
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     private WorkspaceFrame? _lastContext;
     private Active? _active;
     private bool _contextDirty;
@@ -159,7 +160,6 @@ internal sealed partial class RecorderSession : IDisposable
         {
             _paused = true;
             _error = LayoutText.Get("RecorderInUse");
-            _timer = new System.Windows.Forms.Timer { Interval = 250 };
             PublishStatus();
             return;
         }
@@ -184,7 +184,6 @@ internal sealed partial class RecorderSession : IDisposable
             _error = LayoutText.Get("MonitorFailed");
         }
 
-        _timer = new System.Windows.Forms.Timer { Interval = 250 };
         _timer.Tick += OnTimerTick;
         if (!_paused) _timer.Start();
         PublishStatus();
@@ -212,7 +211,7 @@ internal sealed partial class RecorderSession : IDisposable
         }
         _paused = !_paused;
         _pointerWindows = null;
-        _timer.Enabled = !_paused || LiveSensing;
+        _timer.IsEnabled = !_paused || LiveSensing;
         RecordingEpoch++;
         _active = null;
         _pending.Clear();
@@ -811,7 +810,6 @@ internal sealed partial class RecorderSession : IDisposable
         _disposed = true;
         _timer.Stop();
         _timer.Tick -= OnTimerTick;
-        _timer.Dispose();
         if (_moveHook != nint.Zero) _ = NativeMethods.UnhookWinEvent(_moveHook);
         if (_contextHook != nint.Zero) _ = NativeMethods.UnhookWinEvent(_contextHook);
         if (_foregroundHook != nint.Zero) _ = NativeMethods.UnhookWinEvent(_foregroundHook);

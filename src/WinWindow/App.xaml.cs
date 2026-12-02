@@ -12,7 +12,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using Forms = System.Windows.Forms;
 
 namespace WinWindow;
 
@@ -180,19 +179,27 @@ public partial class App : Application
         void PermitController(object? sender, EventArgs e) => Native.AllowSetForegroundWindow(controllerPid);
         if (!reject)
         {
-            Forms.Form form = args.Contains("stall") ? new StalledTarget(args[3])
-                : args.Contains("activity") ? new ActivityTarget() : new Forms.Form();
-            if (hasController) form.Activated += PermitController;
-            form.Text = "窗口测试 · 文档工作区"; form.Width = 640; form.Height = 420;
-            form.Controls.Add(new Forms.Label { Text = "WinWindow 原生窗口验证", Dock = Forms.DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleCenter });
-            form.FormClosed += (_, _) => Shutdown();
-            if (args.Contains("twins"))
+            bool twins = args.Contains("twins");
+            Window target = args.Contains("stall") ? new StalledTarget(args[3])
+                : args.Contains("activity") ? new ActivityTarget() : new Window();
+            if (hasController) target.Activated += PermitController;
+            target.Title = twins ? "WinWindow duplicate fixture" : "窗口测试 · 文档工作区";
+            target.Width = 640;
+            target.Height = 420;
+            target.Content = new TextBlock
             {
-                form.Text = "WinWindow duplicate fixture";
-                form.Icon = System.Drawing.SystemIcons.Information;
-                new Forms.Form { Text = form.Text, Icon = System.Drawing.SystemIcons.Warning }.Show();
+                Text = "WinWindow 原生窗口验证",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            target.Closed += (_, _) => Shutdown();
+            if (twins)
+            {
+                target.Icon = Native.StockIcon(32516);
+                new Window { Title = target.Title, Icon = Native.StockIcon(32515) }.Show();
             }
-            form.Show(); PublishFixtureHandle(args[1], form.Handle);
+            target.Show();
+            PublishFixtureHandle(args[1], new WindowInteropHelper(target).Handle);
             return;
         }
         var window = new Window
@@ -209,71 +216,89 @@ public partial class App : Application
         window.Show(); PublishFixtureHandle(args[1], new WindowInteropHelper(window).Handle);
     }
     // Standalone fixture with an application-controlled pause and a measurable heartbeat.
-    private sealed class ActivityTarget : Forms.Form
+    private sealed class ActivityTarget : Window
     {
-        private readonly Forms.Timer _clock = new() { Interval = 50 };
+        private readonly DispatcherTimer _clock = new(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(50)
+        };
         private bool _running;
         private int _ticks;
 
-        public ActivityTarget()
+        protected override void OnSourceInitialized(EventArgs e)
         {
+            base.OnSourceInitialized(e);
+            var hwnd = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(hwnd)!.AddHook(OnMessage);
             _clock.Tick += (_, _) =>
             {
                 if (_running) _ticks++;
-                bool focused = Native.GetForegroundWindow() == Handle &&
-                    Native.GetActiveWindow() == Handle &&
-                    Native.GetFocus() == Handle;
-                Text = $"activity:{(_running ? "running" : "paused")}:{(focused ? "focused" : "unfocused")}:{_ticks}";
+                bool focused = Native.GetForegroundWindow() == hwnd &&
+                    Native.GetActiveWindow() == hwnd &&
+                    Native.GetFocus() == hwnd;
+                Title = $"activity:{(_running ? "running" : "paused")}:{(focused ? "focused" : "unfocused")}:{_ticks}";
             };
             _clock.Start();
         }
 
-        protected override void WndProc(ref Forms.Message message)
+        private nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
         {
-            if (message.Msg == Native.AppActivationMessage) _running = message.WParam != 0;
-            else if (message.Msg == 0x0006 && ((int)message.WParam & 0xFFFF) == 0) _running = false;
-            else if (message.Msg == 0x0008) _running = false;
-            base.WndProc(ref message);
+            if (message == Native.AppActivationMessage) _running = wParam != 0;
+            else if (message == 0x0006 && ((int)wParam & 0xFFFF) == 0) _running = false;
+            else if (message == 0x0008) _running = false;
+            return 0;
         }
-        protected override void Dispose(bool disposing)
+
+        protected override void OnClosed(EventArgs e)
         {
-            if (disposing) _clock.Dispose();
-            base.Dispose(disposing);
+            _clock.Stop();
+            base.OnClosed(e);
         }
     }
 
     internal const uint StallFixtureMessage = 0x8015;
 
     // Block a real cross-thread native operation for the regression test.
-    private sealed class StalledTarget : Forms.Form
+    private sealed class StalledTarget : Window
     {
         private readonly EventWaitHandle _entered, _release;
         private bool _armed;
+
         public StalledTarget(string name)
         {
             _entered = EventWaitHandle.OpenExisting(name + ".entered");
             _release = EventWaitHandle.OpenExisting(name + ".release");
         }
-        protected override void WndProc(ref Forms.Message m)
+
+        protected override void OnSourceInitialized(EventArgs e)
         {
-            if (m.Msg == 0x8014) { _armed = true; m.Result = 0; return; }
-            if (m.Msg == StallFixtureMessage)
+            base.OnSourceInitialized(e);
+            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!.AddHook(OnMessage);
+        }
+
+        private nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+        {
+            if (message == 0x8014) { _armed = true; handled = true; return 0; }
+            if (message == StallFixtureMessage)
             {
-                _entered.Set(); _release.WaitOne(); m.Result = 0; return;
+                _entered.Set(); _release.WaitOne(); handled = true; return 0;
             }
-            if (_armed && m.Msg == 0x0046 && (Native.InSendMessageEx(0) & 9) == 1)
+            if (_armed && message == 0x0046 && (Native.InSendMessageEx(0) & 9) == 1)
             {
                 _armed = false;
                 _entered.Set(); _release.WaitOne();
             }
-            base.WndProc(ref m);
+            return 0;
         }
-        protected override void Dispose(bool disposing)
+
+        protected override void OnClosed(EventArgs e)
         {
-            if (disposing) { _entered.Dispose(); _release.Dispose(); }
-            base.Dispose(disposing);
+            _entered.Dispose();
+            _release.Dispose();
+            base.OnClosed(e);
         }
     }
+
     protected override void OnExit(ExitEventArgs e)
     {
         (MainWindow as MainWindow)?.Cleanup();

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NeatWin.Core;
+using NeatWin.Windows;
 
 namespace WinWindow;
 
@@ -18,7 +19,7 @@ internal static class DesktopSnapshot
         internal static Bounds From(Native.Rect rect) =>
             new(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
 
-        internal static Bounds From(System.Drawing.Rectangle rect) =>
+        internal static Bounds From(RectI rect) =>
             new(rect.X, rect.Y, rect.Width, rect.Height);
     }
 
@@ -48,8 +49,8 @@ internal static class DesktopSnapshot
 
             var start = capture?.Time ?? DateTimeOffset.Now;
             var startTick = capture?.Tick ?? Environment.TickCount64;
-            var displays = System.Windows.Forms.Screen.AllScreens.Select(s =>
-                new Display(s.DeviceName, Bounds.From(s.Bounds), Bounds.From(s.WorkingArea), s.Primary)).ToArray();
+            var displays = NativeMethods.ReadDisplays().Select(s =>
+                new Display(s.Name, Bounds.From(s.Bounds), Bounds.From(s.WorkArea), s.Primary)).ToArray();
             var past = capture?.PastWindows ?? [];
             var frames = past.Select(sample => new Frame(sample.Tick - startTick, sample.Foreground, sample.Windows)).ToList();
             var apps = new Dictionary<uint, string>();
