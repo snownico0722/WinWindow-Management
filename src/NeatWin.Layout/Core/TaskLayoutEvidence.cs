@@ -14,8 +14,10 @@ public sealed record TaskCostBreakdown(double InformationLoss, double Switching,
     double Uncertainty, double Feedback, double PersonalPlacement = 0, double PairPlacement = 0,
     AttentionDeficit Goal = default, double Interruption = 0)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public double HorizontalSpace { get; init; }
     public double Total => InformationLoss + Switching + Continuity + Reflow + PeripheralLoss +
-        Alignment + Uncertainty + Feedback + PersonalPlacement + PairPlacement + Goal.DemandCost + Interruption;
+        Alignment + Uncertainty + Feedback + PersonalPlacement + PairPlacement + Goal.DemandCost + Interruption + HorizontalSpace;
 }
 public sealed record TaskGroupExplanation(TaskEvidence[] Relations, string ViewingModel,
     string[] Limits,

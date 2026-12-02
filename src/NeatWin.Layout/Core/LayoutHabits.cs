@@ -381,6 +381,14 @@ public sealed class ForegroundHistory
             for (int i = _visits.Count - 2; i >= 0 && visit.Time - _visits[i + 1].Time <= 8000; i--)
                 if (_visits[i].Handle == front.Handle && _visits[i].Pid == front.ProcessId) return null;
 
+            var incomingKey = (front.Handle, front.ProcessId);
+            bool RecentAppearance(long tick) => now >= tick && tick >= visit.Time - 1500;
+            bool appeared = _created.TryGetValue(incomingKey, out var birth) && RecentAppearance(birth.Time) ||
+                _shown.TryGetValue(incomingKey, out long shown) && RecentAppearance(shown);
+            // 已经用过的同一实例，隔久切回也只是激活。最近的原生创建／显示事件才允许再次按开窗碰撞判断。
+            if (!appeared && _visits.Take(_visits.Count - 1).Any(v => v.Handle == front.Handle && v.Pid == front.ProcessId))
+                return null;
+
             for (int i = _visits.Count - 2; i >= 0; i--)
             {
                 var previous = _visits[i];
@@ -408,13 +416,7 @@ public sealed class ForegroundHistory
                 double middle = other.WorkArea.Left + other.WorkArea.Width / 2d;
                 bool centralStack = AttentionLayout.IsCentralStack(rect, incoming, other.WorkArea);
                 // 两扇旧窗可能一直叠在中央。近期的创建或显示事件能佐证一次开窗，单凭切到前台就拆开它们会打断阅读。
-                if (centralStack)
-                {
-                    var key = (front.Handle, front.ProcessId);
-                    bool recent(long tick) => now >= tick && tick >= visit.Time - 1500;
-                    if (!(_created.TryGetValue(key, out var birth) && recent(birth.Time)) &&
-                        !(_shown.TryGetValue(key, out long shown) && recent(shown))) return null;
-                }
+                if (centralStack && !appeared) return null;
                 // At nearly identical centers, a few pixels of asymmetry do not give the
                 // newly shown surface a claim on the left-hand slot.
                 bool left = centralStack || (Math.Abs(center - middle) > other.WorkArea.Width * .08

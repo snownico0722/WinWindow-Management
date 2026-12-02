@@ -313,7 +313,7 @@ internal static partial class IntentLayoutPlanner
 
     private static TaskCostBreakdown TaskCost(VisibleWindow[] windows, RectI[] original, Candidate candidate,
         TaskEvidence[] relations, WindowLayoutObjective[] objectives, RectI area, TaskLayoutContext context, IntentHint hint,
-        WindowSnapshot[] obstacles, AttentionTarget[]? goals, OcclusionMetrics.Exposure[] beforeExposure)
+        WindowSnapshot[] obstacles, AttentionTarget[]? goals, OcclusionMetrics.Exposure[] beforeExposure, TaskEvidence? horizontalPair)
     {
         var profile = context.Preferences;
         double mainDeficit = 0, accessDeficit = 0, comfortDeficit = 0, interruption = 0;
@@ -621,7 +621,8 @@ internal static partial class IntentLayoutPlanner
             personal += error;
         }
         return new(information, switching, continuity, reflow, peripheral, alignment, uncertainty, feedback, personal, pairCost,
-            new(mainDeficit, accessDeficit, comfortDeficit), interruption);
+            new(mainDeficit, accessDeficit, comfortDeficit), interruption)
+            { HorizontalSpace = HorizontalSpaceLoss(candidate.Rects, area, horizontalPair) };
     }
 
     internal static bool TaskRefinementAcceptable(IReadOnlyList<VisibleWindow> visible,
@@ -677,8 +678,11 @@ internal static partial class IntentLayoutPlanner
                         before[i].Intersect(previousObstacleRects.GetValueOrDefault(obstacle.Handle)).Area) return false;
             var hint = new IntentHint((int)Math.Round(8 * group[0].Window.Dpi / 96.0), 0, 0);
             var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray(), context.InteractionCells);
-            var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles, goals, observedExposure), options.SmartStrength, task);
-            var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext, hint, beforeObstacles, goals, observedExposure), options.SmartStrength, task);
+            var horizontalPair = options.SmartStrength == SmartTidyStrength.Gentle ? null : HorizontalReadingPair(group, task, goals, groupContext);
+            var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles,
+                goals, observedExposure, horizontalPair), options.SmartStrength, task);
+            var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext,
+                hint, beforeObstacles, goals, observedExposure, horizontalPair), options.SmartStrength, task);
             if (demands.Any(o => o.WorkingSurface != null) && groupContext.Scene is { } scene)
             {
                 // 后处理也按完整桌面比较，否则可能在参考窗硬上限内抹去刚取得的露出收益。
