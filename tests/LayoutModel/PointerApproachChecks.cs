@@ -59,6 +59,9 @@ internal static class PointerApproachChecks
         curved.Sample(new(380, 202), 1064);
         check(curved.Predict(desktop, 1064) is { Window: 2, Point: { X: >= 400, Y: >= 202 and < 220 } },
             "a braking curve follows its terminal heading to the exposed destination");
+        curved.Profile = new(BrakeRatio: .4);
+        check(curved.Predict(desktop, 1064) == null, "the fitted braking ratio controls curved-approach prediction");
+        curved.Profile = null;
         check(curved.Predict([cover, .. desktop], 1064) == null,
             "a braking curve cannot forecast through a window above its destination");
         curved.Sample(new(407, 211), 1128);
@@ -88,9 +91,9 @@ internal static class PointerApproachChecks
         var geometry = RecordedPointerGeometry.AtPoint(desktop, 1000, 2, target.ProcessId, click, 1040);
         check(geometry is { ObservedTick: 1000, Occluders: [var hidden] } && hidden == new RectI(200, 0, 200, 600) &&
             RecordedPointerGeometry.AtPoint(desktop, 1041, 2, target.ProcessId, click, 1040) == null &&
-            RecordedPointerGeometry.AtPoint(desktop, 800, 2, target.ProcessId, click, 1040) == null &&
+            RecordedPointerGeometry.AtPoint(desktop, 80, 2, target.ProcessId, click, 1040) != null &&
             RecordedPointerGeometry.AtPoint(desktop, 1000, 2, target.ProcessId, new(390, 250), 1040) == null,
-            "clicked geometry preserves foreground occlusion only for fresh pre-click observations with a matching hit");
+            "clicked geometry preserves foreground occlusion for an unchanged pre-click scene with a matching hit");
 
         motion = Track(new(320, 250), new(345, 250), new(370, 250));
         motion.Sample(new(405, 250), 1085);

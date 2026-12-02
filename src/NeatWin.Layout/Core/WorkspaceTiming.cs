@@ -4,7 +4,8 @@ internal enum WorkspaceTimingIntent { Structural, FocusTransfer, Navigation }
 
 internal sealed record WorkspaceTimingProfile(double[][] Outcomes);
 internal readonly record struct WorkspaceTimingDecision(WorkspaceTimingIntent Intent, int WaitMs,
-    double ContinuationProbability, double PersonalWeight, int NavigationDepth, int SharedWaitMs);
+    double ContinuationProbability, double PersonalWeight, int NavigationDepth, int SharedWaitMs,
+    int? UnadjustedWaitMs = null, MousePhase? Mouse = null);
 internal readonly record struct WorkspaceTimingSample(long Started, long Ended, WorkspaceTimingIntent Intent,
     long Window, string Outcome, int? GapMs, WorkspaceTimingDecision Prediction);
 internal readonly record struct LayoutScheduleEvent(Guid Id, int Attempt, long Tick, long Started,
@@ -93,7 +94,7 @@ internal sealed class WorkspaceTiming
         Revision++;
     }
 
-    internal WorkspaceTimingDecision Predict(WorkspaceTimingIntent intent, int depth, bool personalize)
+    internal WorkspaceTimingDecision Predict(WorkspaceTimingIntent intent, int depth, bool personalize, MousePhase? mouse = null)
     {
         var outcomes = _outcomes[(int)intent];
         double samples = personalize ? outcomes.Sum() : 0;
@@ -124,6 +125,8 @@ internal sealed class WorkspaceTiming
             return chosen;
         }
         int sharedWait = Wait(0);
-        return new(intent, samples > 0 ? Wait(samples) : sharedWait, Continuation(samples), Weight(samples), depth, sharedWait);
+        int wait = samples > 0 ? Wait(samples) : sharedWait;
+        return new(intent, mouse?.Wait(wait) ?? wait, Continuation(samples), Weight(samples), depth, sharedWait,
+            mouse == null ? null : wait, mouse);
     }
 }

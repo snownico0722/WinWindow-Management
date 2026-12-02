@@ -9,6 +9,24 @@ internal sealed partial class RecorderSession
     internal Action<DesktopInteraction>? InteractionObserver { get; init; }
     private readonly List<DesktopInteraction> _interactionBatch = [];
     private long _sequence, _lastInteractionFlush;
+    private readonly List<DesktopInteraction> _pointerBatch = [];
+    private int _droppedPointerStrokes;
+    private IReadOnlyList<WindowSnapshot>? _pointerWindows;
+    private long _pointerWindowsTick;
+    private readonly Queue<long> _pointerGeometryChanges = new(64);
+    private long _pointerGeometryDiscardedThrough = long.MinValue;
+    internal bool TracksPointerStrokes => TraceInput;
+
+    internal (IReadOnlyList<WindowSnapshot> Desktop, long? Tick) ObservePointerDesktop()
+    {
+        if (!TraceInput) return ([], null);
+        if (_pointerWindows == null)
+        {
+            _pointerWindows = _manager.Capture();
+            _pointerWindowsTick = Environment.TickCount64;
+        }
+        return (_pointerWindows, _pointerWindowsTick);
+    }
     private readonly Dictionary<(nint Handle, uint Pid), (long Tick, RectI Rect)> _geometryEvents = [];
 
     internal void ReportInteractionCoverage(bool pointer)
@@ -34,36 +52,67 @@ internal sealed partial class RecorderSession
     }
 
     internal void RecordPointerPrediction(PointerAim? aim, nint actual, uint pid, PointI point, long tick, long? issuedTick,
-        PointerApproach motion, IReadOnlyList<WindowSnapshot> desktop, long? observedTick)
+        MouseStroke stroke, IReadOnlyList<WindowSnapshot> desktop, long? observedTick, WindowSnapshot? source,
+        MouseMotionFeatures? features)
     {
         if (!TraceInput) return;
-        var geometry = RecordedPointerGeometry.AtPoint(desktop, observedTick, actual, pid, point, tick);
-        // 钩子只交付实际命中和坐标。读外框留在派发端，只在启用记录时做，并保留其独立时间语义。
+        var geometry = PointerGeometry(desktop, observedTick, actual, pid, point, tick);
+        // 钩子只交付物理按点和命中。外框在派发时读取，单独保留实际读取时间。
         RectI? outer = actual != 0 && pid != 0 && NativeMethods.GetWindowThreadProcessId(actual, out uint livePid) != 0 &&
             livePid == pid && WindowManager.TryGetRect(actual, out var frame) && PointerAim.Contains(frame, point)
             ? frame : null;
-        PublishInteraction(new DesktopInteraction(_session, ++_sequence, tick, "pointer-prediction",
-            EventWindowId(actual, pid), pid, H(actual), Frame: outer, Point: point)
+        int id = EventWindowId(actual, pid);
+        var prediction = new DesktopInteraction(_session, ++_sequence, tick, "pointer-prediction",
+            id, pid, H(actual), Frame: outer, Point: point,
+            Identity: _activity.RawIdentity(actual, pid, false))
         {
             PointerPrediction = RecordedPointerPrediction.AtPress(aim, actual, pid, tick, issuedTick),
-            PointerMotion = motion.PathBefore(tick) is { } samples &&
-                tick - samples[^1].Tick <= PointerAim.LifetimeMs ? new(samples, geometry) : null,
+        };
+        PublishInteraction(prediction);
+        if (stroke.Before(tick) is { } path && tick - path.Samples[^1].Tick <= MouseStroke.QuietMs)
+            PublishPointerStroke(new(_session, ++_sequence, tick, "pointer-click", id, pid, H(actual), Frame: outer, Point: point)
+            {
+                PointerMotion = new(path.Samples, geometry, path.Travel, path.Compacted, source?.Handle.ToInt64(),
+                    source?.ProcessId, source?.Dpi, features, prediction.Sequence)
+            });
+    }
+
+    internal void RecordPointerSettled(MouseStroke stroke, long tick, IReadOnlyList<WindowSnapshot> desktop, long? observedTick,
+        WindowSnapshot? source, MouseMotionFeatures? features)
+    {
+        if (!TraceInput || stroke.Before(tick) is not { } path) return;
+        var last = path.Samples[^1];
+        // 停稳时指针仍在这点。即使可见区域证据缺失，实机命中仍独立保留。
+        var hit = NativeMethods.WindowFromPoint(new NativeMethods.Point { X = last.Point.X, Y = last.Point.Y });
+        var handle = hit == 0 ? 0 : NativeMethods.GetAncestor(hit, NativeMethods.GaRoot);
+        uint pid = 0;
+        if (handle != 0) NativeMethods.GetWindowThreadProcessId(handle, out pid);
+        var geometry = PointerGeometry(desktop, observedTick, handle, pid, last.Point, tick);
+        RectI? frame = handle != 0 && WindowManager.TryGetRect(handle, out var bounds) ? bounds : null;
+        PublishPointerStroke(new(_session, ++_sequence, tick, "pointer-settled", EventWindowId(handle, pid),
+            pid, H(handle), Frame: frame, Point: last.Point, Identity: _activity.RawIdentity(handle, pid, false))
+        {
+            PointerMotion = new(path.Samples, geometry, path.Travel, path.Compacted, source?.Handle.ToInt64(),
+                source?.ProcessId, source?.Dpi, features)
         });
     }
 
-    internal void RecordPointerSettled(PointerApproach motion, long tick, IReadOnlyList<WindowSnapshot> desktop, long? observedTick)
+    private RecordedPointerGeometry? PointerGeometry(IReadOnlyList<WindowSnapshot> desktop, long? observed,
+        nint handle, uint pid, PointI point, long tick)
     {
-        if (!TraceInput || motion.PathBefore(tick) is not { } samples) return;
-        var last = samples[^1];
-        var target = PointerAim.Hit(desktop, last.Point);
-        var geometry = target == null ? null : RecordedPointerGeometry.AtPoint(desktop, observedTick,
-            target.Handle, target.ProcessId, last.Point, last.Tick);
-        if (geometry == null) target = null;
-        var handle = target?.Handle ?? 0;
-        var pid = target?.ProcessId ?? 0;
-        PublishInteraction(new DesktopInteraction(_session, ++_sequence, tick, "pointer-settled",
-            EventWindowId(handle, pid), pid, H(handle), Frame: geometry?.Frame, Point: last.Point)
-            { PointerMotion = new(samples, geometry) });
+        // 允许点击本身造成的前台变更。同一笔点击前的已知几何变更会使旧遮挡无效。
+        if (observed is not long previous || _pointerGeometryDiscardedThrough > previous ||
+            _pointerGeometryChanges.Any(change => change > previous && change < tick)) return null;
+        return RecordedPointerGeometry.AtPoint(desktop, observed, handle, pid, point, tick);
+    }
+
+    private void PublishPointerStroke(DesktopInteraction item)
+    {
+        item = item with { DeliveredTick = Environment.TickCount64, DeliveredAt = DateTimeOffset.UtcNow };
+        if (SnapshotInput) InteractionObserver?.Invoke(item);
+        if (!CanWriteDiagnostics) return;
+        if (_pointerBatch.Count < 256) _pointerBatch.Add(item);
+        else _droppedPointerStrokes++;
     }
 
     internal void RecordPointerDeferral(PointerAim aim)
@@ -100,6 +149,16 @@ internal sealed partial class RecorderSession
         bool caret = obj == -8 && type == 0x800B;
         bool menu = type is >= 4 and <= 7;
         if (!caret && !menu && (obj != 0 || child != 0)) return;
+        if (TraceInput && !caret && !menu && (type == 3 ||
+            type is >= 0x8000 and <= 0x8004 or 0x800A or 0x800B &&
+            (NativeMethods.GetAncestor(hwnd, NativeMethods.GaRoot) == hwnd ||
+                type == 0x8001 && _pointerWindows?.Any(w => w.Handle == hwnd) == true)))
+        {
+            _pointerWindows = null;
+            if (_pointerGeometryChanges.Count == 64)
+                _pointerGeometryDiscardedThrough = Math.Max(_pointerGeometryDiscardedThrough, _pointerGeometryChanges.Dequeue());
+            _pointerGeometryChanges.Enqueue(EventTick(time));
+        }
         string? kind = type switch
         {
             3 => "foreground", 4 => "menu-start", 5 => "menu-end", 6 => "popup-start", 7 => "popup-end",
@@ -148,6 +207,18 @@ internal sealed partial class RecorderSession
         // 消息回调只写有界内存。磁盘延迟和日志轮换不应阻塞鼠标派发。
         if (_interactionBatch.Count < 4096) _interactionBatch.Add(item);
         else _droppedInteractions++;
+    }
+
+    private void FlushPointerStrokes()
+    {
+        if (_pointerBatch.Count == 0) return;
+        try
+        {
+            _store.AppendPointerStrokes(_session, _pointerBatch, _droppedPointerStrokes);
+            _pointerBatch.Clear();
+            _droppedPointerStrokes = 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _error = ex.Message; }
     }
 
     private void FlushInteractions()

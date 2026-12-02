@@ -88,13 +88,14 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal event Action<ManualWindowGesture>? TidyRequested;
     internal event Action<nint, uint, long, bool>? TaskInput;
     internal event Action<PointI, long>? PointerMoved;
+    internal event Action<PointI, long>? PointerSampled;
     internal event Action<long>? PointerSettled;
     internal event Action<nint, uint, PointI, long>? PointerPressed;
     internal event Action? PointerApproachReset;
 
-    internal void SetPointerPrediction(bool enabled)
+    internal void SetPointerPrediction(bool enabled, bool reset = false)
     {
-        if (_disposed) return;
+        if (_disposed || !reset && _predictPointer == enabled) return;
         // 同一开关可以跨自动档位保持开启；队列中的旧按键和旧轨迹不能进入新档位。
         _predictionGeneration++;
         _predictPointer = enabled;
@@ -134,10 +135,11 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         if (!NativeMethods.GetCursorPos(out var cursor)) return false;
         var point = new PointI(cursor.X, cursor.Y);
+        long now = Environment.TickCount64;
+        PointerSampled?.Invoke(point, now);
         if (_lastPredictionPoint != point)
         {
             _lastPredictionPoint = point;
-            long now = Environment.TickCount64;
             _lastPointerMotionTick = now;
             PointerMoved?.Invoke(point, now);
         }

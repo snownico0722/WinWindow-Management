@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -102,7 +103,7 @@ def stream_of(name):
         return "gestures"
     if name == "layout-lifecycle.jsonl" or name.startswith("layout-lifecycle-") and name.endswith(".jsonl"):
         return "layout-lifecycle"
-    return next((s for s in ("activity", "focus", "workspace", "plans", "gestures", "adjustments", "behavior", "surfaces", "interactions")
+    return next((s for s in ("activity", "focus", "workspace", "plans", "gestures", "adjustments", "behavior", "surfaces", "interactions", "pointer-stream")
                  if name.startswith(s + "-") and name.endswith(".jsonl")), None)
 
 
@@ -124,6 +125,7 @@ class Recording:
         self.surfaces = {}
         self.interactions = {}
         self.dropped_interactions = 0
+        self.dropped_pointer_strokes = 0
         self.adjustments = {}
         self.gestures = {}
         self.dropped = 0
@@ -201,8 +203,11 @@ class Recording:
                     self.ids[event["WindowId"]]["ExeNames"].add(event["App"].lower())
                 if event not in target["Events"]:
                     target["Events"].append(event)
-        elif stream == "interactions":
-            self.dropped_interactions += row.get("Dropped", 0)
+        elif stream in ("interactions", "pointer-stream"):
+            if stream == "pointer-stream":
+                self.dropped_pointer_strokes += row.get("Dropped", 0)
+            else:
+                self.dropped_interactions += row.get("Dropped", 0)
             for event in row.get("Events", [row]):
                 self.interactions[event["Sequence"]] = event
                 self.raw_identity(event.get("WindowId"), event.get("Identity"))
@@ -343,7 +348,7 @@ class Recording:
                 "InteractionKinds": field_counts(self.interactions.values(), "Kind"),
                 "PointerApproach": pointer_report(self.interactions.values()),
                 "Interactions": sorted(self.interactions.values(), key=lambda e: (e["Tick"], e["Sequence"])),
-                "DroppedDiskInteractions": self.dropped_interactions}
+                "DroppedDiskInteractions": self.dropped_interactions, "DroppedPointerStrokes": self.dropped_pointer_strokes}
 
     def layout_coverage(self):
         runs = defaultdict(list)
@@ -1372,6 +1377,273 @@ def compare(baseline, candidate):
             "Sessions": sessions}
 
 
+def mouse_region_shares(geometry, point):
+    frame, work = rect(geometry.get("Frame")), rect(geometry.get("WorkArea"))
+    if not frame or not work or not point:
+        return None
+    x, y, w, h = frame
+    if w <= 0 or h <= 0:
+        return None
+    scale = max(96, geometry.get("Dpi") or 96) / 96
+    top, edge = min(h, round(28 * scale)), min(round(64 * scale), w // 8)
+    zones = [(x, y, w, top), (x, y + top, edge, h - top),
+             (x + w - edge, y + top, edge, h - top), (x + edge, y + top, w - 2 * edge, h - top)]
+    def intersect(a, b):
+        left, top = max(a[0], b[0]), max(a[1], b[1])
+        return left, top, max(0, min(a[0] + a[2], b[0] + b[2]) - left), max(0, min(a[1] + a[3], b[1] + b[3]) - top)
+    def contains(box):
+        return box[0] <= point["X"] < box[0] + box[2] and box[1] <= point["Y"] < box[1] + box[3]
+    occluders = [box for value in geometry.get("Occluders", []) if (box := rect(value))]
+    if not contains(work) or any(contains(box) for box in occluders):
+        return None
+    def share(zone):
+        if zone[2] <= 0 or zone[3] <= 0:
+            return 0
+        clipped = intersect(zone, work)
+        cover = [b for o in occluders if (b := intersect(clipped, o))[2] and b[3]]
+        cuts = sorted({v for left, _, width, _ in cover for v in (left, left + width)})
+        blocked = 0
+        for left, right in zip(cuts, cuts[1:]):
+            bottom, height = clipped[1], 0
+            for a, b in sorted((y, y + h) for x, y, w, h in cover if x < right and x + w > left):
+                height += max(0, b - max(a, bottom))
+                bottom = max(b, bottom)
+            blocked += (right - left) * height
+        return (clipped[2] * clipped[3] - blocked) / (zone[2] * zone[3])
+    selected = next((i for i, z in enumerate(zones) if contains(z)), None)
+    if selected is None:
+        return None
+    return selected, [share(zone) for zone in zones]
+
+
+def motion_features(samples, now, dpi, near):
+    if len(samples) < 3:
+        return None
+    last = samples[-1]["Tick"]
+    samples = [s for s in samples if last - s["Tick"] <= 160]
+    # Never interpolate velocity across a gap between movement samples.
+    for i in range(len(samples) - 1, 0, -1):
+        if samples[i]["Tick"] - samples[i - 1]["Tick"] > 65:
+            samples = samples[i:]
+            break
+    if len(samples) < 3:
+        return None
+    times = [s["Tick"] for s in samples]
+    if times[-2] <= times[0] or times[-1] <= times[-2] or now < last:
+        return None
+    scale = max(96, dpi or 96) / 96
+    points = [(s["Point"]["X"], s["Point"]["Y"]) for s in samples]
+    steps = [math.dist(a, b) / scale for a, b in zip(points, points[1:])]
+    travel = sum(steps)
+    speeds = [step / (b - a) for step, a, b in zip(steps, times, times[1:]) if step >= 2 and b > a]
+    ratio = speeds[-1] / speeds[-2] if len(speeds) >= 2 else 1
+    speed = steps[-1] / (times[-1] - times[-2])
+    idle = min(1, (now - last) / 150)
+    return (speed, ratio, travel,
+            min(1, math.dist(points[0], points[-1]) / (scale * travel)) if travel else 0,
+            sum(d <= 12 for d in steps) / len(steps), near, idle, 1 - idle)
+
+
+def phase_vector(features, micro, brake):
+    speed, ratio, travel, straight, density, near, idle, moving = features
+    return [1, min(1, speed / 3), max(-1, min(1, (1 - ratio) / brake)),
+            min(1, travel / (micro * 4)), straight, density, near, idle, moving]
+
+
+def softmax(scores):
+    peak = max(scores)
+    values = [math.exp(s - peak) for s in scores]
+    return [v / sum(values) for v in values]
+
+
+def shared_phase(x):
+    return softmax([-.55 + 2.1 * x[6] + 1.4 * x[2] + 1.5 * x[5] * x[8] - 1.4 * x[7],
+                    -.65 + 2.1 * x[1] + 1.3 * x[3] + x[8] - 2.9 * x[7] - .9 * x[2],
+                    -.5 + 4.7 * x[7] - 1.8 * x[8] - .7 * x[6]])
+
+
+def fitted_phase(weights, x):
+    return softmax([sum(w * v for w, v in zip(row, x)) for row in weights])
+
+
+def mouse_examples(events):
+    landings, radii, phases, micros, brakes = [], [], [], [], []
+    for event in events:
+        motion = event.get("PointerMotion") or {}
+        samples = motion.get("Samples") or []
+        if len(samples) < 3:
+            continue
+        kind = event.get("Kind")
+        if kind not in ("pointer-click", "pointer-settled"):
+            continue
+        dpi = motion.get("SourceDpi") or (motion.get("Geometry") or {}).get("Dpi") or 96
+        origin = motion.get("Source")
+        target = int(event.get("Handle") or "0", 16)
+        switch = kind == "pointer-click" and origin and target and origin != target
+        f = motion_features(samples, event["Tick"], dpi, (motion.get("Features") or {}).get("NearTarget", 0))
+        if f is None:
+            continue
+        if switch:
+            point = event["Point"]
+            first = samples[0]["Point"]
+            radii.append(math.hypot(point["X"] - first["X"], point["Y"] - first["Y"]) * 96 / max(96, dpi))
+            landing = mouse_region_shares(motion.get("Geometry") or {}, point)
+            if landing is not None and sum(v > 0 for v in landing[1]) > 1:
+                landings.append(landing)
+            phases.append((0, f))
+            brakes.append((True, f[1]))
+        elif kind == "pointer-settled":
+            phases.append((2, f))
+            brakes.append((False, f[1]))
+        else:
+            points = [s["Point"] for s in samples]
+            travel = math.hypot(points[-1]["X"] - points[0]["X"], points[-1]["Y"] - points[0]["Y"])
+            if origin == target and travel <= 48 * max(96, dpi) / 96:
+                micros.extend(math.hypot(b["X"] - a["X"], b["Y"] - a["Y"]) * 96 / max(96, dpi)
+                              for a, b in zip(points, points[1:]))
+        # Prefix labels require actual subsequent movement, observed in the same stroke.
+        middle = len(samples) * 2 // 3
+        if samples[-1]["Tick"] - samples[middle - 1]["Tick"] >= 32:
+            earlier = motion_features(samples[:middle], samples[middle - 1]["Tick"], dpi, 0)
+            if earlier:
+                phases.append((1, earlier))
+    return landings, radii, phases, micros, brakes
+
+
+def fit_mouse(paths, base_rules=None):
+    sessions, archives = defaultdict(dict), []
+    # A long recorder export can contain hundreds of megabytes of sampled points.
+    # Retain just the derived features, ordered by click/stroke identity within a session.
+    for path in paths:
+        counts = Counter()
+        with ZipFile(path) as archive:
+            for entry in archive.infolist():
+                if stream_of(Path(entry.filename).name) not in ("pointer-stream", "interactions"):
+                    continue
+                with archive.open(entry) as reader:
+                    for raw in reader:
+                        try:
+                            row = json.loads(raw)
+                        except (UnicodeError, json.JSONDecodeError):
+                            continue
+                        if not isinstance(row, dict) or not row.get("Session"):
+                            continue
+                        session = row["Session"]
+                        for event in row.get("Events", [row]):
+                            if not event.get("PointerMotion") or event.get("Kind") not in ("pointer-click", "pointer-settled"):
+                                continue
+                            sequence = event["Sequence"]
+                            if sequence not in sessions[session]:
+                                derived = mouse_examples([event])
+                                if any(derived):
+                                    sessions[session][sequence] = event["Tick"], event.get("DeliveredAt") or "", derived
+                                    counts[session] += 1
+        archives.append({"Archive": Path(path).name, "NewEligibleStrokes": dict(counts)})
+    by_session = [(name, sorted(rows.values(), key=lambda row: row[0]))
+                  for name, rows in sessions.items() if rows]
+    if not by_session:
+        raise ValueError("No eligible recorded pointer strokes")
+    by_session.sort(key=lambda item: (min(row[1] for row in item[1]), item[0]))
+    if len(by_session) > 1:
+        discovery, holdout = by_session[:-1], by_session[-1:]
+        split = "held-out-session"
+    else:
+        name, rows = by_session[0]
+        cut = len(rows) * 3 // 4
+        discovery, holdout = [(name, rows[:cut])], [(name, rows[cut:])]
+        split = "chronological-strokes"
+    def combine(partition):
+        combined = tuple([] for _ in range(5))
+        for _, rows in partition:
+            for _, _, samples in rows:
+                for target, selected in zip(combined, samples):
+                    target.extend(selected)
+        return combined
+    train, valid = combine(discovery), combine(holdout)
+    landings, radii, phases, micros, brakes = train
+    val_landings, val_radii, val_phases, _, val_brakes = valid
+    profile = {}
+    def quantile(values, q):
+        return sorted(values)[round(q * (len(values) - 1))]
+    if len(radii) >= 8:
+        profile["ComfortSwitchRadiusDip"] = round(min(10000, max(1, quantile(radii, .65))), 3)
+        profile["MaxSwitchRadiusDip"] = round(min(10000, max(1, quantile(radii, .95))), 3)
+    if len(micros) >= 12:
+        profile["MicroStepDip"] = round(min(100, max(1, quantile(micros, .75))), 3)
+    def brake_loss(rows, threshold):
+        groups = [[(speed <= threshold) != label for label, speed in rows if label == value] for value in (False, True)]
+        return sum(sum(group) / len(group) for group in groups) / 2 if all(groups) else None
+    if len(brakes) >= 12 and set(label for label, _ in brakes) == {False, True}:
+        options = [.8] + [round(.40 + n * .04, 2) for n in range(15)]
+        fitted = min(options, key=lambda threshold: brake_loss(brakes, threshold))
+        old, new = brake_loss(val_brakes, .8), brake_loss(val_brakes, fitted)
+        if old is not None and new <= old:
+            profile["BrakeRatio"] = fitted
+
+    def probabilities(weights, exposure):
+        row = [math.exp(w) * available for w, available in zip(weights, exposure)]
+        return [v / sum(row) for v in row]
+    def landing_loss(rows, logits):
+        return sum(-math.log(max(1e-9, probabilities(logits, available)[label]))
+                   for label, available in rows) / len(rows) if rows else None
+    landing_validation = None
+    if len(landings) >= 8 and val_landings:
+        logits = [0.] * 4
+        for _ in range(100):
+            gradient = [0.] * 4
+            for label, avail in landings:
+                for i, p in enumerate(probabilities(logits, avail)):
+                    gradient[i] += p - (i == label)
+            logits = [v - .38 * (g / len(landings) + .12 * v) for v, g in zip(logits, gradient)]
+        baseline, fitted = landing_loss(val_landings, [0.] * 4), landing_loss(val_landings, logits)
+        landing_validation = {"SharedLogLoss": baseline, "PersonalLogLoss": fitted}
+        if fitted <= baseline:
+            profile["LandingWeights"] = [round(p, 7) for p in softmax(logits)]
+
+    classification_validation = None
+    micro, brake = profile.get("MicroStepDip", 12), profile.get("BrakeRatio", .8)
+    if len(phases) >= 18 and len({label for label, _ in phases}) == 3 and len({label for label, _ in val_phases}) == 3:
+        weights = [[-.55, 0, 1.4, 0, 0, 1.0, 2.1, -1.4, 0],
+                   [-.65, 2.1, -.9, 1.3, 0, 0, 0, -2.9, 1.0],
+                   [-.5, 0, 0, 0, 0, 0, -.7, 4.7, -1.8]]
+        starting = [row.copy() for row in weights]
+        train_vectors = [(label, phase_vector(f, micro, brake)) for label, f in phases]
+        for _ in range(100):
+            gradient = [[0.] * 9 for _ in range(3)]
+            for label, x in train_vectors:
+                for k, p in enumerate(fitted_phase(weights, x)):
+                    error = p - (k == label)
+                    for i, v in enumerate(x):
+                        gradient[k][i] += error * v
+            for k in range(3):
+                for i in range(9):
+                    weights[k][i] -= .35 * (gradient[k][i] / len(train_vectors) +
+                                             .12 * (weights[k][i] - starting[k][i]))
+        def loss(predict):
+            return sum(-math.log(max(1e-9, predict(phase_vector(f, micro, brake))[label]))
+                       for label, f in val_phases) / len(val_phases)
+        baseline, fitted = loss(shared_phase), loss(lambda x: fitted_phase(weights, x))
+        classification_validation = {"SharedLogLoss": baseline, "PersonalLogLoss": fitted}
+        if fitted <= baseline:
+            profile["PhaseWeights"] = [[round(w, 7) for w in row] for row in weights]
+    if not profile:
+        raise ValueError("Pointer recordings did not support a personal parameter on this split")
+    if base_rules:
+        with open(base_rules, encoding="utf-8-sig") as reader:
+            rules = json.load(reader)
+    else:
+        with ZipFile(paths[0]) as archive:
+            rules = json.loads(archive.read("compiled-rules.json")) if "compiled-rules.json" in archive.namelist() else {}
+    rules.update(Version=8, Mouse=profile)
+    return rules, {"Split": split, "Archives": archives,
+                   "DiscoverySessions": [name for name, _ in discovery], "HoldoutSessions": [name for name, _ in holdout],
+                   "Discovery": {"Landing": len(landings), "Switch": len(radii), "Phase": dict(Counter(k for k, _ in phases))},
+                   "Holdout": {"Landing": len(val_landings), "Switch": len(val_radii), "Phase": dict(Counter(k for k, _ in val_phases))},
+                   "LandingValidation": landing_validation, "PhaseValidation": classification_validation,
+                   "RadiusHoldoutWithinMax": percent(sum(d <= profile["MaxSwitchRadiusDip"] for d in val_radii), len(val_radii))
+                   if "MaxSwitchRadiusDip" in profile else None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1385,10 +1657,23 @@ def main():
     check = commands.add_parser("compare", help="pair baseline and candidate LayoutModel replay stdout")
     check.add_argument("baseline")
     check.add_argument("candidate")
+    fit = commands.add_parser("fit-mouse", help="fit Version 8 mouse settings using recorded pointer strokes")
+    fit.add_argument("archives", nargs="+")
+    fit.add_argument("--base-rules", help="starting rules to preserve when adding the mouse profile")
+    fit.add_argument("--report", help="write split coverage and validation metrics as JSON")
+    fit.add_argument("-o", "--output", required=True, help="write Version 8 compiled-rules.json")
     for command in (collect, check):
         command.add_argument("-o", "--output", help="write JSON to this file instead of stdout")
     args = parser.parse_args()
     try:
+        if args.command == "fit-mouse":
+            rules, report = fit_mouse(args.archives, args.base_rules)
+            Path(args.output).write_text(json.dumps(rules, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            if args.report:
+                Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+            return 0
         if args.command == "probes":
             write_activity_probes(args.archives, args.output)
             return 0

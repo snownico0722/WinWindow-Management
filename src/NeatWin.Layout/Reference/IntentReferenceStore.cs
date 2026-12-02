@@ -229,7 +229,7 @@ public sealed class IntentReferenceStore
         writer.Write(JsonSerializer.Serialize(Read(respectEnabled: false)));
     }
 
-    private IEnumerable<string> LogFiles() => new[] { "adjustments-*.jsonl", "workspace-*.jsonl", "plans-*.jsonl", "activity-*.jsonl", "behavior-*.jsonl", "gestures-*.jsonl", "focus-*.jsonl", "surfaces-*.jsonl", "interactions-*.jsonl", "layout-lifecycle-*.jsonl" }
+    private IEnumerable<string> LogFiles() => new[] { "adjustments-*.jsonl", "workspace-*.jsonl", "plans-*.jsonl", "activity-*.jsonl", "behavior-*.jsonl", "gestures-*.jsonl", "focus-*.jsonl", "surfaces-*.jsonl", "interactions-*.jsonl", "pointer-stream-*.jsonl", "layout-lifecycle-*.jsonl" }
         .SelectMany(pattern => Directory.EnumerateFiles(_directory, pattern));
 
     internal void AppendActivity(ActivitySample sample, WorkspaceFrame? geometry, long geometryTick) =>
@@ -239,6 +239,8 @@ public sealed class IntentReferenceStore
         AppendJson("focus", new { Version = 1, Session = session, Time = DateTimeOffset.UtcNow, Reason = reason, FocusCoverage = coverage });
     internal void AppendInteractions(string session, List<DesktopInteraction> events, int dropped) =>
         AppendJson("interactions", new { Version = 1, Session = session, Events = events, Dropped = dropped });
+    internal void AppendPointerStrokes(string session, List<DesktopInteraction> events, int dropped) =>
+        AppendJson("pointer-stream", new { Version = 1, Session = session, Events = events, Dropped = dropped }, pruneOnRotationOnly: true);
     internal void AppendSurface(object row) => AppendJson("surfaces", row);
     internal void AppendGestures(GestureBatch batch) => AppendJson("gestures", batch);
     internal void AppendBehavior(WindowBehaviorFrame frame) => AppendJson("behavior", frame);
@@ -261,7 +263,7 @@ public sealed class IntentReferenceStore
         }
     }
 
-    private void AppendJson<T>(string prefix, T value)
+    private void AppendJson<T>(string prefix, T value, bool pruneOnRotationOnly = false)
     {
         Directory.CreateDirectory(_directory);
         var index = 0; string path;
@@ -269,7 +271,7 @@ public sealed class IntentReferenceStore
         while (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024 && index < 1000);
         using (var writer = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)))
             writer.WriteLine(JsonSerializer.Serialize(value));
-        Prune();
+        if (!pruneOnRotationOnly || new FileInfo(path).Length > 2 * 1024 * 1024) Prune();
     }
 
     public void Prune()
@@ -278,10 +280,13 @@ public sealed class IntentReferenceStore
         var files = LogFiles().Select(p => new FileInfo(p)).Where(f => f.Exists)
             .OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
         // 高频指针流单独轮换。游戏中的大量点击不能把用于长期学习的手势和决策提前挤掉。
-        foreach (var group in files.GroupBy(f => f.Name.StartsWith("interactions-", StringComparison.Ordinal) ? "interactions" :
+        foreach (var group in files.GroupBy(f => f.Name.StartsWith("pointer-stream-", StringComparison.Ordinal) ? "pointer-stream" :
+            f.Name.StartsWith("interactions-", StringComparison.Ordinal) ? "interactions" :
             f.Name.StartsWith("layout-lifecycle-", StringComparison.Ordinal) || f.Name.StartsWith("plans-", StringComparison.Ordinal)
                 ? "layout-diagnostics" : "activity-and-learning"))
         {
+            int segmentLimit = group.Key == "pointer-stream" ? 256 : 128;
+            long byteLimit = (group.Key == "pointer-stream" ? 512L : 128L) * 1024 * 1024;
             long retainedBytes = 0;
             int count = 0;
             foreach (var file in group)
@@ -289,7 +294,7 @@ public sealed class IntentReferenceStore
                 try
                 {
                     retainedBytes += file.Length;
-                    if (++count > 128 || retainedBytes > 128L * 1024 * 1024 || file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30))
+                    if (++count > segmentLimit || retainedBytes > byteLimit || file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30))
                     {
                         file.Delete();
                         Interlocked.Increment(ref _prunedLogs);

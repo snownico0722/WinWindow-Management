@@ -29,10 +29,11 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     private readonly Action<LayoutScheduleEvent>? _recordSchedule;
     private readonly Func<bool>? _personalize;
     internal WorkspaceTiming Timing { get; }
-    internal long NavigationDue(ForegroundHistory.NavigationState? navigation, long now)
+    internal Func<long, IReadOnlyList<WindowSnapshot>, MousePhase?>? ReadMousePhase { get; set; }
+    internal long NavigationDue(ForegroundHistory.NavigationState? navigation, long now, MousePhase? mouse = null)
     {
         if (navigation is not { Hops.Length: > 0, SettleUntil: > 0 }) return 0;
-        var prediction = Timing.Predict(WorkspaceTimingIntent.Navigation, navigation.Hops.Length, _personalize?.Invoke() == true);
+        var prediction = Timing.Predict(WorkspaceTimingIntent.Navigation, navigation.Hops.Length, _personalize?.Invoke() == true, mouse);
         return Math.Min(navigation.SettleUntil, now - navigation.Hops[^1].AgeMilliseconds + prediction.WaitMs);
     }
     private bool _freshCapture, _disposed;
@@ -295,7 +296,8 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             // Navigation quiet time only gates workspace changes. If a release loses focus,
             // the scheduler defers that new task to its own normal workspace observation.
             var navigation = _scheduler.PendingRelease == null ? _focus.NavigationFor(snapshot, tick) : null;
-            long quiet = NavigationDue(navigation, tick);
+            var mouse = _scheduler.PendingRelease == null ? ReadMousePhase?.Invoke(tick, snapshot) : null;
+            long quiet = NavigationDue(navigation, tick, mouse);
             int navigationDepth = navigation is { Hops.Length: > 0 } && navigation.Hops[^1].AgeMilliseconds <= WorkspaceTiming.HorizonMs
                 ? navigation.Hops.Length : 0;
             var opening = AutomaticLayoutPolicy.WatchesWorkspace(Mode) && navigation == null && _scheduler.PendingRelease == null
@@ -314,16 +316,21 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 _openingProbe = (localOpening.Visit, localOpening.Incoming.Handle, entry);
                 _recordSchedule?.Invoke(entry);
             }
-            bool openingReady = localOpening != null && (_openingRetry?.Due ?? 0) <= tick;
+            // 等待始终从独立开窗的原始时刻起算。移动可改变估计时长，不能延长原请求的寿命。
+            var openingDecision = mouse is { } phase && localOpening != null
+                ? new WorkspaceTimingDecision(WorkspaceTimingIntent.Structural, phase.Wait(0), 0, 0, 0, 0, 0, phase)
+                : (WorkspaceTimingDecision?)null;
+            long? mouseOpeningDue = openingDecision is { } decision ? localOpening!.Visit + decision.WaitMs : null;
+            bool openingReady = localOpening != null && (_openingRetry?.Due ?? 0) <= tick && (mouseOpeningDue ?? 0) <= tick;
             var request = _scheduler.Observe(snapshot, tick, _busy() || NativeWindowActivity.PointerBusy, marked,
-                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady, navigationDepth: navigationDepth);
+                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady, navigationDepth: navigationDepth, mouse: mouse);
             if (!snapshot.Any(w => w.IsForeground && _scheduler.Surfaces.IsLocal(w)))
                 _focus.ObserveWorkingSide(snapshot, tick);
             if (request?.Trigger == LayoutTrigger.NewTaskOpening)
             {
                 var queued = _openingRetry is { } retry ? retry with { Attempt = retry.Attempt + 1 } : _openingProbe?.Schedule;
                 if (queued is { } opened)
-                    request = request with { Schedule = opened with { Tick = tick, Stage = "dispatch", Due = null } };
+                    request = request with { Schedule = opened with { Tick = tick, Stage = "dispatch", Due = null, Decision = openingDecision } };
                 _openingRetry = null;
                 _retryOpeningVisit = null;
                 _openingProbe = null;
@@ -332,11 +339,11 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             else if (_openingProbe is { } held)
             {
                 string reason = quiet > tick ? "navigation" : _scheduler.Surfaces.HasOpenMenu(snapshot, _scheduler.WorkingForeground)
-                    ? "menu-open" : "opening-input-or-gesture";
+                    ? "menu-open" : mouseOpeningDue > tick ? "opening-mouse-wait" : "opening-input-or-gesture";
                 if (_openingStage != reason)
                 {
                     _openingStage = reason;
-                    _recordSchedule?.Invoke(held.Schedule with { Tick = tick, Stage = reason, Due = quiet > tick ? quiet : null });
+                    _recordSchedule?.Invoke(held.Schedule with { Tick = tick, Stage = reason, Due = quiet > tick ? quiet : mouseOpeningDue, Decision = openingDecision });
                 }
             }
             bool openingProbe = request == null && tick < _openingProbeUntil;
@@ -344,7 +351,8 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             {
                 // 延迟到达的创建证据比学习采样先到期。一次快速探测不会延后已确认的开窗。
                 long? openingDue = request == null && localOpening != null && quiet > tick ? quiet :
-                    openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
+                    mouseOpeningDue > tick ? mouseOpeningDue :
+                openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
                 ScheduleNextObservation(openingDue);
             }
             else { _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds; }

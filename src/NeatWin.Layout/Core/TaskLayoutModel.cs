@@ -318,6 +318,11 @@ internal static partial class IntentLayoutPlanner
         var handoffSource = context.Focus is { Evidence: "handoff" } handoff
             ? Array.FindIndex(windows, v => v.Window.Handle == handoff.Companion) : -1;
         double pairCostForWidth = 0;
+        var mouse = context.MouseProfile;
+        int mouseSource = mouse == null ? -1 : Array.FindIndex(windows, v => v.Window.IsForeground);
+        PointI? mouseOrigin = mouseSource < 0 ? null : MouseLandingAccess.ProjectOrigin(context.MousePoint,
+            original[mouseSource], candidate.Rects[mouseSource]);
+        var mouseReach = mouse?.ComfortSwitchRadiusDip == null || mouseOrigin == null ? null : new double?[windows.Length];
         var front = new List<RectI>();
         for (var rank = 0; rank < candidate.Order.Length; rank++)
         {
@@ -333,8 +338,19 @@ internal static partial class IntentLayoutPlanner
             bool bodyReachable = automaticBackground && goals?[i].Role == AttentionRole.Return &&
                 OcclusionMetrics.UsefulHeightFraction * Math.Min(a.Height, b.Height) >= 32 * scale;
             int retainedWidth = bodyReachable ? Math.Min(beforeExposure[i].UsefulWidth, exposure.UsefulWidth) : 0;
-            double AccessFraction(double wanted) => Math.Min(1, Math.Max(exposure.AccessWidth / Math.Max(1, wanted),
-                retainedWidth / Math.Max(1, Math.Min(wanted, 96 * scale))));
+            double? mouseExposure = null;
+            if (!w.IsForeground && mouse != null && (mouse.LandingWeights != null || mouseReach != null))
+            {
+                var landing = MouseLandingAccess.Measure(b, area, w.Dpi, front.Concat(blockers), mouse, mouseOrigin);
+                if (mouse.LandingWeights != null) mouseExposure = landing.Exposure;
+                if (mouseReach != null) mouseReach[i] = landing.Reach;
+            }
+            double AccessFraction(double wanted)
+            {
+                double existing = Math.Min(1, Math.Max(exposure.AccessWidth / Math.Max(1, wanted),
+                    retainedWidth / Math.Max(1, Math.Min(wanted, 96 * scale))));
+                return mouseExposure is double learned ? .45 * existing + .55 * learned : existing;
+            }
             var windowHint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             interruption += intent.Motion.Cost(a, b);
             var geometricSmall = a.Area < area.Area * .15;
@@ -552,7 +568,11 @@ internal static partial class IntentLayoutPlanner
             var separation = newDistance / Math.Max(1, Math.Min(area.Width, area.Height));
             if (context.Calibration is { } calibration && calibration.Matches(area, windows[r.First].Window.Dpi))
                 separation = calibration.AngularSeparation(CenterX(a), CenterY(a), CenterX(b), CenterY(b)) / 45.0;
-            switching += (.04 * r.Joint + .28 * r.Integrated) * separation;
+            double pointerWeight = .04 * r.Joint + .28 * r.Integrated;
+            double? reach = mouseReach == null ? null :
+                r.First == mouseSource ? mouseReach[r.Second] :
+                r.Second == mouseSource ? mouseReach[r.First] : null;
+            switching += pointerWeight * (reach is double personalReach ? .4 * separation + .6 * personalReach : separation);
             continuity += r.Parked * .85 * Math.Max(0, (newDistance - oldDistance) / Math.Max(1, Math.Min(oa.Width, ob.Width)));
             uncertainty += r.Uncertainty * .04 * Math.Abs(newDistance - oldDistance) / Math.Max(1, Math.Min(area.Width, area.Height));
         }

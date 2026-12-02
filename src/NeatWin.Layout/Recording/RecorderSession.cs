@@ -207,9 +207,11 @@ internal sealed partial class RecorderSession : IDisposable
             EndUnobservedGesture("paused", Environment.TickCount64);
             RecordFocusBoundary("pause");
             FlushInteractions();
+            FlushPointerStrokes();
             FlushGestureEvents();
         }
         _paused = !_paused;
+        _pointerWindows = null;
         _timer.Enabled = !_paused || LiveSensing;
         RecordingEpoch++;
         _active = null;
@@ -238,8 +240,9 @@ internal sealed partial class RecorderSession : IDisposable
         {
             RecordFocusBoundary("export");
             FlushInteractions();
+            FlushPointerStrokes();
             FlushGestureEvents();
-            if (_interactionBatch.Count > 0 || _gestureEvents.Count > 0) throw new IOException(_error);
+            if (_interactionBatch.Count > 0 || _pointerBatch.Count > 0 || _gestureEvents.Count > 0) throw new IOException(_error);
             _store.ExportRecords(temporary, diagnosticsCoverage);
             File.Move(temporary, destination, overwrite: true);
             _error = null;
@@ -258,6 +261,7 @@ internal sealed partial class RecorderSession : IDisposable
         _gestureEvents.Clear();
         _droppedGestureEvents = 0;
         _interactionBatch.Clear(); _droppedInteractions = 0; InputHistory.Clear();
+        _pointerBatch.Clear(); _droppedPointerStrokes = 0; _pointerWindows = null;
         _store.Clear();
         SizeMemory.Clear();
         _instanceHabits = [];
@@ -285,7 +289,7 @@ internal sealed partial class RecorderSession : IDisposable
         }
         if (CanWriteDiagnostics)
         {
-            if (_interactionBatch.Count >= 128 || Environment.TickCount64 - _lastInteractionFlush >= 1000) FlushInteractions();
+            if (_interactionBatch.Count >= 128 || Environment.TickCount64 - _lastInteractionFlush >= 1000) { FlushInteractions(); FlushPointerStrokes(); }
             FlushGestureEvents();
         }
         SampleActivity();
@@ -785,6 +789,7 @@ internal sealed partial class RecorderSession : IDisposable
         EndUnobservedGesture("exit", Environment.TickCount64);
         RecordFocusBoundary("exit");
         FlushInteractions();
+        FlushPointerStrokes();
         FlushGestureEvents();
         _disposed = true;
         _timer.Stop();

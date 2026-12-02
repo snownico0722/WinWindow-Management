@@ -54,6 +54,8 @@ internal sealed class PointerApproach
     private long _publishedAt, _firstIssued;
     private int _validFor;
 
+    internal MouseHabitProfile? Profile { get; set; }
+
     internal void Clear()
     {
         _count = 0;
@@ -185,7 +187,7 @@ internal sealed class PointerApproach
         if (segments < 2) return null;
 
         // 直达继续提供证据。弯曲路线要有明确减速且末段仍向前，急转或回扫不可靠。
-        bool braking = lastSpeed <= .8 * priorSpeed;
+        bool braking = lastSpeed <= (Profile?.BrakeRatio ?? .8) * priorSpeed;
         if (!straight && (!braking || turn < .5)) return null;
         if (PointerAim.Hit(desktop, last.Point) is { } current && current.Handle != source?.Handle)
         {

@@ -170,7 +170,15 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     RecordedWindowGesture? Release = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool SingleWindowRelease = false)
+    bool SingleWindowRelease = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MouseMotionFeatures? MouseFeatures = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MousePhase? MousePhase = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PointI? MousePoint = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MouseHabitProfile? MouseProfile = null)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -231,7 +239,8 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.AllowGestureAssist && Id(context.GestureAnchor) != 0 && context.RecentGesture is { } g &&
                 g.WindowHandle == context.GestureAnchor && double.IsFinite(g.EndSpeedPixelsPerSecond)
                 ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond) : null,
-            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor);
+            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor,
+            context.MouseFeatures, context.MousePhase, context.MousePoint, context.MouseProfile);
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -248,6 +257,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             Navigation?.Hops.Select(h => new NavigationHop(h.Source, h.Target, h.Evidence, h.AgeMilliseconds)).ToArray()),
         NavigationObservedAt = Navigation?.ObservedAt, FirstPlacementWindow = FirstPlacementWindow, OriginSide = OriginSide,
         StandardWorkspace = StandardWorkspace,
+        MouseFeatures = MouseFeatures, MousePhase = MousePhase, MousePoint = MousePoint, MouseProfile = MouseProfile,
         WorkspaceCause = Enum.TryParse<WorkspaceChangeCause>(WorkspaceCause, out var cause) ? cause : WorkspaceChangeCause.None,
         WindowHints = Hints.Select(h => new TaskWindowHint(h.Id, h.Passive, ProtectedRegions: h.Regions,
             Anchor: h.Anchor, MediaCompanion: h.Media, Role: h.Role, FloatingAffinity: h.FloatingAffinity, TextFocus: h.TextFocus, InitialTextPlacement: h.InitialTextPlacement, UsefulWidthDip: h.UsefulWidthDip, UsefulHeightDip: h.UsefulHeightDip)).ToArray(),

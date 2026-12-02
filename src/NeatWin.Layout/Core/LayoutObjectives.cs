@@ -218,7 +218,7 @@ internal static partial class IntentLayoutPlanner
         // 松手和首次落位时用户正在重新定位视线；邻窗仍按自身正在承载的任务计价。
         bool placing = initial || context.ReleaseIntent != null && context.AllowGestureAssist && context.GestureAnchor == w.Handle;
         return new(attention + 12 * stability + 1.8 * repeat, reflowSensitivity, repeat,
-            placing ? .30 : context.ExplicitArrange ? .45 : 1,
+            placing ? .30 : context.ExplicitArrange ? .45 : context.MouseDamping,
             context.AllowGestureAssist && context.GestureAnchor == w.Handle ? context.GestureTarget : null,
             context.Scene?.Lane is { } lane && lane.Front.Handle == w.Handle ? lane.Restore : null)
             { PriceLargeChanges = !initial && context.IsAutomaticLayout };

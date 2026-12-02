@@ -17,14 +17,16 @@ internal sealed record DesktopInteraction(string Session, long Sequence, long Ti
 }
 
 internal readonly record struct PointerPathSample(PointI Point, long Tick);
-internal sealed record RecordedPointerMotion(PointerPathSample[] Samples, RecordedPointerGeometry? Geometry);
+internal sealed record RecordedPointerMotion(PointerPathSample[] Samples, RecordedPointerGeometry? Geometry,
+    double? TravelPixels = null, bool Compacted = false, long? Source = null, uint? SourcePid = null,
+    uint? SourceDpi = null, MouseMotionFeatures? Features = null, long? ClickSequence = null);
 internal sealed record RecordedPointerGeometry(long ObservedTick, RectI Frame, RectI WorkArea, uint Dpi, RectI[] Occluders)
 {
     internal static RecordedPointerGeometry? AtPoint(IReadOnlyList<WindowSnapshot> desktop, long? observedTick,
         nint handle, uint pid, PointI point, long eventTick)
     {
-        // 只采用事件之前的近时桌面观测。命中不一致或观测缺失时，保留坐标并让区域保持未知。
-        if (observedTick is not long observed || eventTick - observed is < 0 or > PointerAim.LifetimeMs ||
+        // 调用者传入当时有效的工作区。稳定桌面的几何可以跨几秒复用，窗口变化会使缓存失效。
+        if (observedTick is not long observed || eventTick < observed ||
             PointerAim.Hit(desktop, point) is not { } target || target.Handle != handle || target.ProcessId != pid)
             return null;
 

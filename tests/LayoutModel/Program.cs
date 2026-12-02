@@ -15,6 +15,7 @@ VideoFitChecks.Run(Check);
 ReadingFocusChecks.Run(Check);
 DesktopInteractionChecks.Run(Check);
 PointerApproachChecks.Run(Check);
+MouseHabitChecks.Run(Check);
 OpeningPlacementChecks.Run(Check);
 TextViewChecks.Run(Check);
 NavigationChecks.Run(Check);
@@ -1052,6 +1053,12 @@ if (args is ["--validate", var candidatePath])
     Console.WriteLine(JsonSerializer.Serialize(new { candidate.Version, Scenes = candidate.Scenes?.Select(r => r.Id),
         SurfaceRules = candidate.SurfaceRules?.Select(r => r.Id), Pairs = candidate.Pairs?.Length ?? 0 }));
 }
+else if (args is ["--mouse-policy", var policy, var mouseRecording, ..] && policy is "legacy" or "shared" or "personal")
+{
+    var profile = policy == "personal" ? ReadRules(args.ElementAtOrDefault(3))?.Mouse ??
+        throw new InvalidDataException("The personal mouse comparison requires Version 8 rules with a mouse profile.") : null;
+    Replay(mouseRecording, null, args.ElementAtOrDefault(policy == "personal" ? 4 : 3), null, mousePolicy: policy, mouseProfile: profile);
+}
 else if (args is ["--behavior", var zip, var behaviorRules, ..])
     BehaviorReplay.Run(zip, behaviorRules, args.ElementAtOrDefault(3));
 else if (args is ["--search-translations", var searchRecording, ..])
@@ -1071,7 +1078,8 @@ static CompiledLayoutRules? ReadRules(string? path)
     return rules?.IsValid() == true ? rules : throw new InvalidDataException("Invalid layout rules.");
 }
 
-static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, bool? continuation = null, bool searchPositions = false)
+static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, bool? continuation = null, bool searchPositions = false,
+    string? mousePolicy = null, MouseHabitProfile? mouseProfile = null)
 {
     var overrideRules = ReadRules(rulesPath);
     var evaluation = ReadRules(evaluationPath);
@@ -1153,6 +1161,16 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     workingSet = exact.Visible();
                     replayRoute = exact.Route;
                 }
+                if (ctx.IsWorkspaceObservation && mousePolicy != null)
+                {
+                    ctx = ctx with
+                    {
+                        MouseProfile = mouseProfile,
+                        MousePhase = mousePolicy == "legacy" ? null : ctx.MouseFeatures?.Evaluate(mouseProfile),
+                    };
+                }
+                else if (ctx.IsWorkspaceObservation && overrideRules != null)
+                    ctx = ctx with { MouseProfile = activeRules.Mouse, MousePhase = ctx.MouseFeatures?.Evaluate(activeRules.Mouse) };
                 var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
                     LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                 if (searchPositions && !shellForeground && !frame.Truncated && !localOpening && (explicitRun || run.Trigger == "automatic-workspace"))
@@ -1217,6 +1235,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     RecordedManualFollowups = followups?.Count, RecordedUndoOfThisRequest =
                         edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
                     HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
+                    MousePolicy = mousePolicy ?? "recorded", MousePhase = ctx.MousePhase,
                     Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
                     SceneEffects = plan.Scene?.Effects(projected, DisplayId),
                     EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, DisplayId) ?? [],

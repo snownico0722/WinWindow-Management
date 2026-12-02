@@ -14,6 +14,43 @@ spec.loader.exec_module(analysis)
 
 
 class RecordingAnalysisTests(unittest.TestCase):
+    def test_fit_mouse_uses_exposure_and_preserves_existing_rules(self):
+        frame = {"X": 320, "Y": 0, "Width": 480, "Height": 500}
+        geometry = {"Frame": frame, "WorkArea": {"X": 0, "Y": 0, "Width": 1600, "Height": 900},
+                    "Dpi": 96, "Occluders": [{"X": 320, "Y": 0, "Width": 480, "Height": 28}]}
+        zone, availability = analysis.mouse_region_shares(geometry, {"X": 327, "Y": 195})
+        self.assertEqual((zone, availability), (1, [0, 1, 1, 1]))
+        def rows(session):
+            result = []
+            for i in range(20):
+                start = i * 700
+                click = {"X": 327, "Y": 180 + i}
+                positions = [35, 110, 182, 234, 278, 302, 320, 325]
+                samples = [{"Tick": start + j * 21, "Point": {"X": x, "Y": click["Y"]}}
+                           for j, x in enumerate(positions)]
+                motion = {"Samples": samples, "Geometry": geometry, "Source": 1, "SourceDpi": 96}
+                result.append({"Session": session, "Sequence": i * 2 + 1, "Tick": start + 151, "Kind": "pointer-click",
+                               "Handle": "0x2", "Point": click, "PointerMotion": motion})
+                result.append({"Session": session, "Sequence": i * 2 + 2, "Tick": start + 450, "Kind": "pointer-settled",
+                               "Handle": "0x2", "Point": click, "PointerMotion": {**motion, "Samples": [
+                                   {**sample, "Tick": sample["Tick"] + 150} for sample in samples]}})
+            return result
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("compiled-rules.json", json.dumps({"Version": 7, "MediaOverlap": .23, "Pairs": []}))
+                archive.writestr("pointer-stream-1.jsonl", "\n".join(
+                    json.dumps({"Session": sess, "Events": rows(sess)}) for sess in ("s1", "s2")))
+            rules, report = analysis.fit_mouse([path])
+        self.assertEqual((rules["Version"], rules["MediaOverlap"]), (8, .23))
+        self.assertEqual(report["Split"], "held-out-session")
+        self.assertEqual(report["DiscoverySessions"], ["s1"])
+        self.assertEqual(report["HoldoutSessions"], ["s2"])
+        self.assertEqual(report["Holdout"]["Switch"], 20)
+        self.assertGreater(rules["Mouse"]["LandingWeights"][1], rules["Mouse"]["LandingWeights"][0])
+        self.assertLessEqual(report["PhaseValidation"]["PersonalLogLoss"], report["PhaseValidation"]["SharedLogLoss"])
+        self.assertIn("PhaseWeights", rules["Mouse"])
+
     def test_pointer_report_keeps_settled_paths_out_of_click_outcomes(self):
         recording = analysis.Recording()
         samples = [{"Tick": 10}, {"Tick": 26}, {"Tick": 52}]
