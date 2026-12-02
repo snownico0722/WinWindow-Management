@@ -19,6 +19,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Windows.Media.Control;
 
 namespace WinWindow;
 
@@ -238,6 +239,8 @@ internal static class SmokeTests
             {
                 CheckNativeResource("x86", Machine.I386);
                 CheckNativeResource("x64", Machine.Amd64);
+                if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
+                    await CheckPackagedMediaSessionsAsync();
             }
             await CheckCrossVersionLaunchGuardAsync(output);
             await CheckHeadlessReplayAsync(output);
@@ -798,6 +801,15 @@ internal static class SmokeTests
         }
         return exit;
     }
+    [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.17763")]
+    private static async Task CheckPackagedMediaSessionsAsync()
+    {
+        // 调用录制器使用的 WinRT API。空会话列表也要能读出，应用依赖缺失属于打包失败。
+        var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert(manager.GetSessions() is not null, "the packaged app loads the WinRT projection and queries media sessions");
+    }
+
     private static async Task CheckCrossVersionLaunchGuardAsync(string output)
     {
         string root = Path.Combine(output, $"upgrade-{Guid.NewGuid():N}");

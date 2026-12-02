@@ -27,13 +27,16 @@ function Publish-Application([bool] $SelfContained) {
     $name = if ($SelfContained) { 'WinWindow-win-x64-self-contained' } else { 'WinWindow-win-x64' }
     $publish = Join-Path $stage $name
     $bundleRuntime = $SelfContained.ToString().ToLowerInvariant()
-    dotnet publish $project -c Release -r win-x64 --self-contained $bundleRuntime '-p:PublishSingleFile=true' "-p:EnableCompressionInSingleFile=$bundleRuntime" "-p:NoFocusLossResourceDirectory=$nativeResources" -p:IncludeNativeLibrariesForSelfExtract=true -o $publish
+    $compressWindowsSdk = (-not $SelfContained).ToString().ToLowerInvariant()
+    dotnet publish $project -c Release -r win-x64 --self-contained $bundleRuntime '-p:PublishSingleFile=true' "-p:EnableCompressionInSingleFile=$bundleRuntime" "-p:WinWindowCompressWindowsSdk=$compressWindowsSdk" "-p:NoFocusLossResourceDirectory=$nativeResources" -p:IncludeNativeLibrariesForSelfExtract=true -o $publish
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $name ($LASTEXITCODE)" }
 
     $executable = Join-Path $publish 'WinWindow.exe'
     if (-not (Test-Path $executable -PathType Leaf)) { throw "Single-file executable was not produced for $name" }
     Get-ChildItem $publish -Filter '*.pdb' -File | Remove-Item
-    Copy-Item $executable -Destination (Join-Path $output "$name.exe") -Force
+    $package = Join-Path $output "$name.exe"
+    Copy-Item $executable -Destination $package -Force
+    Write-Host "$name.exe $((Get-Item $package).Length) bytes"
 }
 
 try {
