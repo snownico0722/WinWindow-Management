@@ -36,6 +36,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private int _predictionGeneration;
     private bool _predictPointer;
     private PointI? _lastPredictionPoint;
+    private long? _lastPointerMotionTick;
     private bool _tracePointer, _restorePointer;
     private bool _trackTaskInput, _previewEnabled, _awaitingPointerUp;
     private bool _disposed;
@@ -62,7 +63,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _releaseTimer.Tick += OnReleaseTick;
         _dragTimer = new System.Windows.Forms.Timer { Interval = DragSampleMilliseconds };
         _dragTimer.Tick += OnDragTick;
-        _predictionTimer = new System.Windows.Forms.Timer { Interval = 30 };
+        // 消息循环可能合并采样。运动速度按实际单调时钟间隔计算。
+        _predictionTimer = new System.Windows.Forms.Timer { Interval = 16 };
         _predictionTimer.Tick += OnPredictionTick;
         _keyboardTimer = new System.Windows.Forms.Timer { Interval = 120 };
         _keyboardTimer.Tick += OnKeyboardTick;
@@ -93,12 +95,14 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal event Action<nint, uint, long>? KeyboardObserved;
     internal event Action? KeyboardObservationReset;
     internal event Action<PointI, long>? PointerMoved;
+    internal event Action<PointI, long>? PointerSampled;
+    internal event Action<long>? PointerSettled;
     internal event Action<nint, uint, PointI, long>? PointerPressed;
     internal event Action? PointerApproachReset;
 
-    internal void SetPointerPrediction(bool enabled)
+    internal void SetPointerPrediction(bool enabled, bool reset = false)
     {
-        if (_disposed) return;
+        if (_disposed || !reset && _predictPointer == enabled) return;
         // 同一开关可以跨自动档位保持开启；队列中的旧按键和旧轨迹不能进入新档位。
         _predictionGeneration++;
         _predictPointer = enabled;
@@ -109,10 +113,19 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private void ResetPointerApproach()
     {
         _lastPredictionPoint = null;
+        _lastPointerMotionTick = null;
         PointerApproachReset?.Invoke();
     }
 
-    private void OnPredictionTick(object? sender, EventArgs e) => RefreshPointerPrediction();
+    private void OnPredictionTick(object? sender, EventArgs e)
+    {
+        if (!RefreshPointerPrediction() || _lastPointerMotionTick is not long moved) return;
+        long now = Environment.TickCount64;
+        if (now - moved <= PointerAim.LifetimeMs) return;
+        // 停稳只结束观测。由真实按下结束的片段已在消息回调中消费。
+        _lastPointerMotionTick = null;
+        PointerSettled?.Invoke(now);
+    }
 
     internal bool RefreshPointerPrediction()
     {
@@ -129,10 +142,13 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         if (!NativeMethods.GetCursorPos(out var cursor)) return false;
         var point = new PointI(cursor.X, cursor.Y);
+        long now = Environment.TickCount64;
+        PointerSampled?.Invoke(point, now);
         if (_lastPredictionPoint != point)
         {
             _lastPredictionPoint = point;
-            PointerMoved?.Invoke(point, Environment.TickCount64);
+            _lastPointerMotionTick = now;
+            PointerMoved?.Invoke(point, now);
         }
         return true;
     }
@@ -395,8 +411,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                     // 先核对按下时捕获的根窗与原始事件时刻，再向其他订阅者报告普通输入。
                     if (input.Kind == "left-down")
                     {
-                        _lastPredictionPoint = null;
                         PointerPressed?.Invoke(input.Target, input.TargetPid, input.Point, input.Tick);
+                        ResetPointerApproach();
                     }
                     else if (input.Kind != "left-up") ResetPointerApproach();
                 }

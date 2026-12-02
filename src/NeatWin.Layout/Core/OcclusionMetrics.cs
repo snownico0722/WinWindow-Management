@@ -11,7 +11,8 @@ internal static class OcclusionMetrics
     internal const double HorizontalInsetFraction = .18;
     internal const double UsefulHeightFraction = .45;
 
-    internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth, double? EmpiricalVisible = null)
+    internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth, double? EmpiricalVisible = null,
+        (double Exposure, double? Reach)? MouseLanding = null)
     {
         internal double WeightedVisible => EmpiricalVisible ?? (.65 * CenterVisible + .35 * Visible);
 
@@ -19,11 +20,13 @@ internal static class OcclusionMetrics
             Math.Min(frame.Height, frame.Area * Visible / Math.Max(1, UsefulWidth));
     }
 
-    internal static Exposure Measure(RectI rect, IEnumerable<RectI> occluders, uint dpi, double[]? cellWeights = null)
+    internal static Exposure Measure(RectI rect, IEnumerable<RectI> occluders, uint dpi, double[]? cellWeights = null,
+        MouseHabitProfile? mouse = null, PointI? pointer = null)
     {
         if (rect.IsEmpty) return new(0, 0, 0, 0, cellWeights is { Length: 16 } ? 0 : null);
         var blockers = occluders.Where(r => !rect.Intersect(r).IsEmpty).OrderBy(r => r.Left).ToArray();
-        if (blockers.Length == 0) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null);
+        if (blockers.Length == 0) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null,
+            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, [rect], mouse, pointer));
         var pieces = VisiblePieces(rect, blockers);
         var insetX = (int)Math.Round(rect.Width * HorizontalInsetFraction);
         var insetY = (int)Math.Round(rect.Height * 0.08);
@@ -62,7 +65,8 @@ internal static class OcclusionMetrics
         int access = ClearWidth(band, blockers, .65);
         int useful = ClearWidth(rect, blockers, UsefulHeightFraction);
         return new(visibleArea / (double)rect.Area,
-            center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical);
+            center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical,
+            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer));
     }
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。

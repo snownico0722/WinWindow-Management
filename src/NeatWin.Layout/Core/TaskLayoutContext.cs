@@ -111,12 +111,21 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         ? this with { Focus = new(old.Main, 0, 0), HandoffScorePeer = old.Companion } : this;
     internal long[]? ObservedChangeEvents { get; init; }
     internal WorkspaceChangeCause WorkspaceCause { get; init; }
+    internal MouseMotionFeatures? MouseFeatures { get; init; }
+    internal MousePhase? MousePhase { get; init; }
+    internal PointI? MousePoint { get; init; }
+    internal MouseHabitProfile? MouseProfile { get; init; }
+    internal double MouseDamping => IsWorkspaceObservation && !ExplicitArrange ? MousePhase?.Damping ?? 1 : 1;
 
     // 这些系数决定相对原位要多少净收益才值得提交，不代替窗口实际几何变化的感知成本。
-    internal double InterventionWeight(bool followsGesture) =>
-        ExplicitArrange ? 1 : followsGesture ? .85 :
-        Focus?.OpeningResidentLeft != null || WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .55 :
-        IsWorkspaceObservation || GestureAnchor != 0 ? .35 : 1;
+    internal double InterventionWeight(bool followsGesture)
+    {
+        if (ExplicitArrange) return 1;
+        if (followsGesture) return .85;
+        double weight = Focus?.OpeningResidentLeft != null || WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .55 :
+            IsWorkspaceObservation || GestureAnchor != 0 ? .35 : 1;
+        return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
+    }
 
     internal DateTimeOffset? NavigationObservedAt { get; init; }
     public TaskLayoutProfile Preferences => (Profile ?? new()).Normalize();

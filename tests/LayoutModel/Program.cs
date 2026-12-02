@@ -3,6 +3,12 @@ using System.Text.Json;
 using NeatWin.Core;
 using NeatWin.Reference;
 
+if (args.Length > 0)
+{
+    Environment.ExitCode = LayoutReplayEngine.RunCli(args);
+    return;
+}
+
 var area = new RectI(0, 0, 1920, 1040);
 LayeredWorkspaceChecks.Run(Check);
 CoupledDividerChecks.Run(Check);
@@ -16,6 +22,7 @@ ReadingFocusChecks.Run(Check);
 DesktopInteractionChecks.Run(Check);
 V3IntegrationChecks.Run(Check);
 PointerApproachChecks.Run(Check);
+MouseHabitChecks.Run(Check);
 OpeningPlacementChecks.Run(Check);
 TextViewChecks.Run(Check);
 NavigationChecks.Run(Check);
@@ -1057,6 +1064,7 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
         before, [new(2, peerRecorded.Rect)], [], [], null, "applied", [],
         Signals: new RecordedTaskSignals(1, 2, 3, "recent-switch-pair", [], []));
     var archivePath = Path.Combine(Path.GetTempPath(), $"layout-rollout-{Guid.NewGuid():N}.zip");
+    var rulesPath = Path.ChangeExtension(archivePath, ".json");
     try
     {
         using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Create))
@@ -1066,7 +1074,9 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
                 writer.WriteLine(JsonSerializer.Serialize(step));
                 writer.WriteLine(JsonSerializer.Serialize(step with { Actual = verified, Outcome = "verification-complete" }));
                 writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "next", Trigger = "automatic-workspace", Targets = [],
-                    Before = verified with { Time = now.AddSeconds(3) } }));
+                    Before = verified with { Time = now.AddSeconds(3) },
+                    Signals = step.Signals! with { MouseFeatures = new(.9, 1.2, 110, .8, .3, 0, .1, .9),
+                        MousePoint = new(160, 260) } }));
                 writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "manual-correction", Trigger = "automatic-gesture", Targets = [],
                     Before = before with { Time = now.AddSeconds(5) } }));
             }
@@ -1087,8 +1097,38 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
             rows[1].GetProperty("RecordedLayerReturns").ValueKind == JsonValueKind.Null &&
             rows[3].GetProperty("RecordedLayerReturns").GetInt32() == 1,
             "rollout counts a duplicated recorded layer return once and leaves unrelated requests unlabeled");
+        var unifiedRules = new CompiledLayoutRules(Version: 8,
+            AppSlots: [new(new string('A', 24), "left", CenterBand: new(.2, .35))],
+            Mouse: new(130, 450, PhaseWeights:
+                [[3, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0], [-3, 0, 0, 0, 0, 0, 0, 0, 0]]));
+        File.WriteAllText(rulesPath, JsonSerializer.Serialize(unifiedRules, LayoutRuleFile.Json));
+        using var validation = new StringWriter();
+        Check(LayoutReplayEngine.RunCli(["--validate", rulesPath], validation) == 0,
+            "one v8 file validates geometry bands and the mouse profile together");
+        JsonElement MouseReplay(string policy)
+        {
+            using var result = new StringWriter();
+            string[] args = policy == "personal" ? ["--mouse-policy", policy, archivePath, rulesPath] :
+                ["--mouse-policy", policy, archivePath];
+            Check(LayoutReplayEngine.RunCli(args, result) == 0, $"the packaged replay engine accepts the {policy} mouse strategy");
+            return result.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => line.StartsWith('{')).Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .First(row => row.TryGetProperty("RequestId", out var id) && id.GetString() == "next");
+        }
+        var legacy = MouseReplay("legacy");
+        var shared = MouseReplay("shared");
+        var personal = MouseReplay("personal");
+        Check(legacy.GetProperty("InputFingerprint").GetString() == shared.GetProperty("InputFingerprint").GetString() &&
+            shared.GetProperty("InputFingerprint").GetString() == personal.GetProperty("InputFingerprint").GetString() &&
+            legacy.GetProperty("MousePhase").ValueKind == JsonValueKind.Null &&
+            shared.GetProperty("MousePhase").ValueKind == JsonValueKind.Object &&
+            shared.GetProperty("MousePhase").GetProperty("Hold").GetDouble() < personal.GetProperty("MousePhase").GetProperty("Hold").GetDouble() &&
+            personal.GetProperty("MouseProfileApplied").GetBoolean(),
+            "three mouse strategies compare identical captured requests and apply the selected policy");
     }
-    finally { File.Delete(archivePath); }
+    finally
+    {
+        File.Delete(archivePath);
+        File.Delete(rulesPath);
+    }
 }
-
-if (args.Length > 0) Environment.ExitCode = LayoutReplayEngine.RunCli(args);

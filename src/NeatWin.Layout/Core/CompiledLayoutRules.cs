@@ -47,7 +47,8 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RolePairRule[]? RolePairs = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AppSlotRule[]? AppSlots = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LayoutScene[]? Scenes = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SurfaceRule[]? SurfaceRules = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SurfaceRule[]? SurfaceRules = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MouseHabitProfile? Mouse = null)
 {
     public static CompiledLayoutRules Default { get; } = new(Pairs: []);
 
@@ -62,7 +63,8 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
         static bool ValidCenterBand(PlacementBand? b) => b == null || b.IsValid && b.Low >= .08 && b.High <= .92;
         if (SurfaceRules != null && (Version < 4 || SurfaceRules.Length > 64 || SurfaceRules.Any(r => r == null || !r.IsValid()) ||
             SurfaceRules.Select(r => r.Id).Distinct().Count() != SurfaceRules.Length)) return false;
-        if (Version is < 1 or > 8 || Scenes != null && (Version < 4 || Scenes.Length > 64 ||
+        if (Version is < 1 or > 8 || Mouse != null && (Version < 8 || !Mouse.IsValid()) ||
+            Scenes != null && (Version < 4 || Scenes.Length > 64 ||
             Scenes.Any(s => s == null || !s.IsValid() || Version < 7 && s.HasSemanticFields || Version < 8 && s.HasV8Fields) ||
             Scenes.Select(s => s.Id).Distinct().Count() != Scenes.Length) || MediaOverlap is not (>= 0 and <= 1) ||
             AudioPeakThreshold is not (> 0 and <= 1) || FragmentChangeThreshold is not (> 0 and <= 1) ||

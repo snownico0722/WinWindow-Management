@@ -46,7 +46,8 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                     ? ["InstanceUses", "AppKeys", "SolverRatings", "ShadowAxes", "ShadowTime", "AllowGestureAssist",
                         "VideoFits", "OriginSide", "IsWorkspaceObservation", "VerifiedTaskRepeat", "VerifiedTaskMembers",
                         "FirstPlacementWindow", "LocalPlacementWindow", "StandardWorkspace", "ReadingInput", "WorkspaceCause",
-                        "NavigationObservedAt", "ObservedChangeEvents", "OmittedChanges", "InteractionCells", "HandoffScorePeer"]
+                        "NavigationObservedAt", "ObservedChangeEvents", "OmittedChanges", "InteractionCells", "HandoffScorePeer",
+                        "MouseFeatures", "MousePhase", "MousePoint", "MouseProfile"]
                     : [];
             foreach (string name in names)
             {
@@ -55,6 +56,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                 json.Get = property.GetValue;
                 json.Set = property.SetValue;
                 if (name == "HandoffScorePeer") json.ShouldSerialize = (_, value) => value is nint peer && peer != 0;
+                if (name.StartsWith("Mouse", StringComparison.Ordinal)) json.ShouldSerialize = (_, value) => value != null;
                 info.Properties.Add(json);
             }
         }

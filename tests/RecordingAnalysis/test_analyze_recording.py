@@ -2,9 +2,11 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".agents/skills/winwindow-personalization/analyze_recording.py"
@@ -14,6 +16,109 @@ spec.loader.exec_module(analysis)
 
 
 class RecordingAnalysisTests(unittest.TestCase):
+    def test_fit_mouse_uses_exposure_and_preserves_existing_rules(self):
+        frame = {"X": 320, "Y": 0, "Width": 480, "Height": 500}
+        geometry = {"Frame": frame, "WorkArea": {"X": 0, "Y": 0, "Width": 1600, "Height": 900},
+                    "Dpi": 96, "Occluders": [{"X": 320, "Y": 0, "Width": 480, "Height": 28}]}
+        zone, availability = analysis.mouse_region_shares(geometry, {"X": 327, "Y": 195})
+        self.assertEqual((zone, availability), (1, [0, 1, 1, 1]))
+        def rows(session):
+            result = []
+            for i in range(20):
+                start = i * 700
+                click = {"X": 327, "Y": 180 + i}
+                positions = [35, 110, 182, 234, 278, 302, 320, 325]
+                samples = [{"Tick": start + j * 21, "Point": {"X": x, "Y": click["Y"]}}
+                           for j, x in enumerate(positions)]
+                motion = {"Samples": samples, "Geometry": geometry, "Source": 1, "SourceDpi": 96}
+                result.append({"Session": session, "Sequence": i * 2 + 1, "Tick": start + 151, "Kind": "pointer-click",
+                               "Handle": "0x2", "Point": click, "PointerMotion": motion})
+                result.append({"Session": session, "Sequence": i * 2 + 2, "Tick": start + 450, "Kind": "pointer-settled",
+                               "Handle": "0x2", "Point": click, "PointerMotion": {**motion, "Samples": [
+                                   {**sample, "Tick": sample["Tick"] + 150} for sample in samples]}})
+            return result
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("compiled-rules.json", json.dumps({"Version": 7, "MediaOverlap": .23, "Pairs": []}))
+                archive.writestr("pointer-stream-1.jsonl", "\n".join(
+                    json.dumps({"Session": sess, "Events": rows(sess)}) for sess in ("s1", "s2")))
+            rules, report = analysis.fit_mouse([path])
+        self.assertEqual((rules["Version"], rules["MediaOverlap"]), (8, .23))
+        self.assertEqual(report["Split"], "held-out-session")
+        self.assertEqual(report["DiscoverySessions"], ["s1"])
+        self.assertEqual(report["HoldoutSessions"], ["s2"])
+        self.assertEqual(report["Holdout"]["Switch"], 20)
+        self.assertTrue(report["RadiusValidation"]["Upper"]["Passed"])
+        self.assertGreater(rules["Mouse"]["LandingWeights"][1], rules["Mouse"]["LandingWeights"][0])
+        self.assertLessEqual(report["PhaseValidation"]["PersonalLogLoss"], report["PhaseValidation"]["SharedLogLoss"])
+        self.assertIn("PhaseWeights", rules["Mouse"])
+
+    def test_fit_mouse_withholds_radii_without_compatible_heldout_switches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("pointer-stream-1.jsonl", "\n".join(
+                    json.dumps({"Session": session, "Sequence": 1, "Tick": 250, "Kind": "pointer-click",
+                                "PointerMotion": {"Samples": []}}) for session in ("training", "validation")))
+            training = ([], [180] * 20, [], [], [])
+            for distances in ([], [640] * 20):
+                with self.subTest(distances=distances), patch.object(analysis, "mouse_examples",
+                        side_effect=[training, ([], distances, [], [4], [])]):
+                    with self.assertRaisesRegex(ValueError, "did not support a personal parameter"):
+                        analysis.fit_mouse([path])
+
+    def test_pointer_report_keeps_settled_paths_out_of_click_outcomes(self):
+        recording = analysis.Recording()
+        samples = [{"Tick": 10}, {"Tick": 26}, {"Tick": 52}]
+        for event in [
+            {"Sequence": 1, "Tick": 70, "Kind": "pointer-prediction",
+             "PointerPrediction": {"Outcome": "hit", "LeadMs": 10},
+             "PointerMotion": {"Samples": samples, "Geometry": {"Dpi": 96}}},
+            {"Sequence": 2, "Tick": 210, "Kind": "pointer-settled", "PointerMotion": {"Samples": samples}},
+            {"Sequence": 3, "Tick": 400, "Kind": "pointer-prediction", "PointerPrediction": {"Outcome": "abstained"}},
+            {"Sequence": 4, "Tick": 500, "Kind": "pointer-layout-deferred"},
+        ]:
+            recording.add("interactions", event)
+        report = recording.report()["PointerApproach"]
+        self.assertEqual(report["Outcomes"], {"hit": 1, "abstained": 1})
+        self.assertEqual(report["Paths"], {"pointer-prediction": 1, "pointer-prediction-with-geometry": 1, "pointer-settled": 1})
+        self.assertEqual(report["CoveredLabeledPercent"], 50)
+        self.assertEqual(report["MotionSampleGapMs"], {"Count": 4, "P50": 16, "P95": 26})
+        self.assertEqual(report["Deferrals"], 1)
+
+    def test_short_switch_still_provides_a_distance_and_landing(self):
+        target = {"X": 400, "Y": 175}
+        geometry = {"Frame": {"X": 390, "Y": 80, "Width": 480, "Height": 420},
+                    "WorkArea": {"X": 0, "Y": 0, "Width": 1600, "Height": 900}, "Dpi": 96}
+        motion = {"Source": 1, "SourceDpi": 96, "Geometry": geometry, "Samples": [
+            {"Tick": 100, "Point": {"X": 230, "Y": 175}},
+            {"Tick": 116, "Point": {"X": 386, "Y": 175}},
+        ]}
+        result = analysis.mouse_examples([{"Kind": "pointer-click", "Handle": "0x2", "Tick": 120,
+                                           "Point": target, "PointerMotion": motion}])
+        self.assertEqual(result, ([(1, [1, 1, 1, 1])], [170], [], [], []))
+
+    def test_phase_baseline_uses_shared_normalization(self):
+        phase_rows = [(0, (.2, .85, 30, .9, .2, 1, .05, .95)),
+                      (1, (1.3, 1.1, 23, .9, .3, 0, .05, .95)),
+                      (2, (.1, .98, 12, .9, .4, 0, 1, 0))] * 8
+        measured = ([], [150] * 8, phase_rows, [4] * 12, [(True, .85), (False, .96)] * 8)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("pointer-stream-1.jsonl", "\n".join(
+                    json.dumps({"Session": session, "Sequence": 1, "Tick": 250, "Kind": "pointer-click",
+                                "PointerMotion": {"Samples": []}}) for session in ("training", "validation")))
+            with patch.object(analysis, "mouse_examples", return_value=measured):
+                rules, report = analysis.fit_mouse([path])
+        self.assertNotEqual(rules["Mouse"]["BrakeRatio"], .8)
+        expected = sum(-math.log(analysis.shared_phase(analysis.phase_vector(features, 12, .8))[label])
+                       for label, features in phase_rows) / len(phase_rows)
+        self.assertAlmostEqual(report["PhaseValidation"]["SharedLogLoss"], expected)
+        if "PhaseWeights" not in rules["Mouse"]:
+            self.assertNotIn("MicroStepDip", rules["Mouse"])
+
     def test_lifecycle_does_not_treat_missing_verification_as_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "recording.zip"
@@ -24,16 +129,20 @@ class RecordingAnalysisTests(unittest.TestCase):
                         "Trigger": "automatic-workspace", "Targets": [{"Id": 1}], "Timing": {"SolveMs": 2.75},
                         "Outcome": "requested-not-yet-verified"}
             missing = {**proposed, "Outcome": "verification-overflow"}
+            release = {**proposed, "RequestId": "release", "LayoutId": None, "Trigger": "automatic-gesture",
+                       "GestureTiming": {"ReleaseToFirstGeometrySubmitMs": 15, "ReleaseToGestureWindowSubmitMs": None}}
             with ZipFile(path, "w") as archive:
                 archive.writestr("layout-lifecycle.jsonl", "\n".join(map(json.dumps, [dispatch, sample])))
-                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [proposed, missing])))
+                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [proposed, missing, release])))
                 archive.writestr("layout-coverage.json", json.dumps({"Diagnostics": {"QueueDropped": 1}}))
             report = analysis.analyze([path])
         session = report["Sessions"]["s"]
         self.assertEqual(session["Plans"]["r"]["Outcome"], "verification-overflow")
-        self.assertEqual(session["LayoutCoverage"]["MissingActual"], 1)
+        self.assertEqual(session["LayoutCoverage"]["MissingActual"], 2)
         self.assertEqual(session["LayoutCoverage"]["DispatchedWithoutPlan"], 0)
         self.assertEqual(session["LayoutCoverage"]["TimingMs"]["SolveMs"]["P95"], 2.75)
+        self.assertEqual(session["LayoutCoverage"]["TimingMs"]["ReleaseToFirstGeometrySubmitMs"]["P95"], 15)
+        self.assertNotIn("ReleaseToGestureWindowSubmitMs", session["LayoutCoverage"]["TimingMs"])
         self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Shared"]["InsideWait"], 0)
         self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Personal"]["InsideWait"], 1)
         self.assertEqual(report["Archives"][0]["LayoutCoverageManifest"]["Diagnostics"]["QueueDropped"], 1)
@@ -433,7 +542,7 @@ class RecordingAnalysisTests(unittest.TestCase):
                         ],
                     },
                 }
-                for i in range(6)
+                for i in range(8)
             ]
             events = [
                 {"Session": "s1", "Sequence": i + 1, "Tick": 100 + i * 25, "Kind": "left-down", "WindowId": 1,
@@ -445,18 +554,36 @@ class RecordingAnalysisTests(unittest.TestCase):
                 zf.writestr("placement-v1.json", json.dumps(habits))
                 zf.writestr("workspace-001.jsonl", "\n".join(json.dumps(r) for r in triad_rows) + "\n")
                 zf.writestr("interactions-001.jsonl", json.dumps({"Session": "s1", "Events": events}) + "\n")
+            self.assertEqual(analysis.propose([archive])["CompiledRules"]["Scenes"], [])
+
+            activity = []
+            for i, row in enumerate(triad_rows):
+                for j, wid in enumerate((1, 2, 3, 1)):
+                    target = row["After"]["Windows"][wid - 1]
+                    frame = target["Rect"]
+                    activity.append({"Sequence": 100 + i * 4 + j, "Tick": 1000 + i * 3600000 + j * 1000,
+                                     "Kind": "wheel", "WindowId": wid, "Frame": frame,
+                                     "Point": {"X": frame["X"] + 30, "Y": frame["Y"] + 40},
+                                     "DeliveredAt": f"2026-06-01T{10 + i:02d}:04:{52+j:02d}Z"})
+            with ZipFile(archive, "a") as zf:
+                zf.writestr("interactions-002.jsonl", json.dumps({"Session": "s1", "Events": activity}) + "\n")
+            scene_only = Path(tmp) / "scene-only.zip"
+            with ZipFile(archive) as source, ZipFile(scene_only, "w") as zf:
+                for name in source.namelist():
+                    if name != "placement-v1.json":
+                        zf.writestr(name, source.read(name))
+            self.assertEqual(analysis.propose([scene_only])["CompiledRules"]["Scenes"][0]["ReferenceApps"],
+                             [app_browser, app_terminal])
 
             rules_out = Path(tmp) / "compiled-rules.json"
             report_out = Path(tmp) / "proposal-report.json"
-            old_argv = analysis.sys.argv
-            try:
-                analysis.sys.argv = ["analyze_recording.py", "propose", str(archive), "-o", str(report_out), "--rules-output", str(rules_out)]
-                rc = analysis.main()
-            finally:
-                analysis.sys.argv = old_argv
-            self.assertEqual(rc, 0)
+            with patch.object(analysis.sys, "argv", ["analyze_recording.py", "propose", str(archive),
+                    "-o", str(report_out), "--rules-output", str(rules_out)]):
+                self.assertEqual(analysis.main(), 1)
+            self.assertFalse(rules_out.exists())
             proposal = json.loads(report_out.read_text(encoding="utf-8"))
-            compiled = json.loads(rules_out.read_text(encoding="utf-8"))
+            self.assertEqual(proposal["ReplayValidation"]["Status"], "not-run")
+            compiled = proposal["CompiledRules"]
             self.assertEqual(compiled["Version"], 8)
             slot_apps = {s["App"]: s for s in compiled["AppSlots"]}
             self.assertIn(app_editor, slot_apps)
@@ -473,6 +600,8 @@ class RecordingAnalysisTests(unittest.TestCase):
             # Multi-reference triad scene synthesized
             self.assertIn("Scenes", compiled)
             self.assertEqual(compiled["Scenes"][0]["ReferenceApps"], [app_browser, app_terminal])
+            accepted_scene = next(item for item in proposal["AcceptedCandidates"] if item["Kind"] == "LayoutScene")
+            self.assertEqual(accepted_scene["HoldoutCount"], 2)
 
 
     def test_propose_uses_only_attributed_axes_and_observed_partner(self):

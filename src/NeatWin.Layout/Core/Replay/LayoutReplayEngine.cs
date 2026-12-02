@@ -20,7 +20,7 @@ internal static class LayoutReplayEngine
         {
             if (args.Length == 0)
             {
-                output.WriteLine("Usage: --replay [--validate <rules.json> | --behavior <zip> <behavior.json> [session] | --session-rollout <zip> [rules.json] [session] [eval.json] | [--with-continuation|--without-continuation|--search-translations] <zip> [rules.json] [session] [eval.json]]");
+                output.WriteLine("Usage: --replay [--validate <rules.json> | --behavior <zip> <behavior.json> [session] | --mouse-policy <legacy|shared|personal> <zip> [personal-rules.json] [session] | --session-rollout <zip> [rules.json] [session] [eval.json] | [--with-continuation|--without-continuation|--search-translations] <zip> [rules.json] [session] [eval.json]]");
                 return 1;
             }
             if (args is ["--validate", var candidatePath])
@@ -33,6 +33,16 @@ internal static class LayoutReplayEngine
                     SurfaceRules = candidate.SurfaceRules?.Select(r => r.Id),
                     Pairs = candidate.Pairs?.Length ?? 0,
                 }));
+                return 0;
+            }
+            if (args is ["--mouse-policy", var name, var mouseRecording, ..])
+            {
+                if (name is not ("legacy" or "shared" or "personal"))
+                    throw new ArgumentException("Mouse policy must be legacy, shared, or personal.");
+                var profile = name == "personal" ? ReadRules(args.ElementAtOrDefault(3))?.Mouse ??
+                    throw new InvalidDataException("Personal mouse replay requires Version 8 rules with a mouse profile.") : null;
+                Replay(mouseRecording, null, args.ElementAtOrDefault(name == "personal" ? 4 : 3), null,
+                    continuation: null, searchPositions: false, output: output, mousePolicy: name, mouseProfile: profile);
                 return 0;
             }
             if (args is ["--behavior", var zip, var behaviorRules, ..])
@@ -92,7 +102,18 @@ internal static class LayoutReplayEngine
     private sealed record ReplayRuleBinding(string Field, int Index, nint[] Handles);
     private sealed record ReplayCorrection(int Id, DateTimeOffset Time, double? Position, double? Width, double? Height);
 
-    private static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, bool? continuation, bool searchPositions, TextWriter output)
+    private static TaskLayoutContext WithMousePolicy(TaskLayoutContext context, MouseHabitProfile? profile, bool legacy = false)
+    {
+        if (!context.IsWorkspaceObservation && !context.ExplicitArrange) return context;
+        return context with
+        {
+            MouseProfile = profile,
+            MousePhase = context.IsWorkspaceObservation && !legacy ? context.MouseFeatures?.Evaluate(profile) : null,
+        };
+    }
+
+    private static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath,
+        bool? continuation, bool searchPositions, TextWriter output, string? mousePolicy = null, MouseHabitProfile? mouseProfile = null)
     {
         var overrideRules = ReadRules(rulesPath);
         var evaluation = ReadRules(evaluationPath);
@@ -182,6 +203,9 @@ internal static class LayoutReplayEngine
                         workingSet = exact.Visible();
                         replayRoute = exact.Route;
                     }
+                    // 三组共用同一份采集输入、几何与非鼠标规则，只替换鼠标策略。
+                    if (mousePolicy != null || overrideRules != null)
+                        ctx = WithMousePolicy(ctx, mousePolicy == null ? activeRules.Mouse : mouseProfile, mousePolicy == "legacy");
                     var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
                         LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                     if (searchPositions && !shellForeground && !frame.Truncated && !localOpening && (explicitRun || run.Trigger == "automatic-workspace"))
@@ -292,6 +316,7 @@ internal static class LayoutReplayEngine
                         });
                     output.WriteLine(JsonSerializer.Serialize(new { run.Session, run.RequestId, run.Trigger, assumeResizable, frame.Truncated,
                         BeforeTime = frame.Time, InputFingerprint = inputFingerprint, CapturedSolverInput = exact != null, SuspendedForShell = shellForeground,
+                        MousePolicy = mousePolicy ?? "recorded", ctx.MousePhase, MouseProfileApplied = ctx.MouseProfile != null,
                         BarEvidence = run.Signals?.BrowserBars?.Decision ?? (run.Signals?.Video != null ? "legacy-bars-only" : null),
                         VerifiedTaskRepeat = run.Signals?.VerifiedTaskRepeat == true,
                         ProjectedWindows = desktop.Zip(projected, (before, after) =>
@@ -417,6 +442,7 @@ internal static class LayoutReplayEngine
                         activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells),
                     WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx),
                 };
+                if (overrideRules != null) ctx = WithMousePolicy(ctx, activeRules.Mouse);
                 // 历史的已确认布局取决于旧求解器。只用回放会话内推演的状态确认重复。
                 ctx = taskSession.PreserveVerifiedTask(desktop, ctx with
                     { VerifiedRepeat = baseCtx.VerifiedRepeat, VerifiedTaskRepeat = false });

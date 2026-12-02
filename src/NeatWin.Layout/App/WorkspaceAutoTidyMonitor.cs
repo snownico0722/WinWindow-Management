@@ -30,6 +30,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     private readonly Action<LayoutScheduleEvent>? _recordSchedule;
     private readonly Func<bool>? _personalize;
     internal WorkspaceTiming Timing { get; }
+    internal Func<long, IReadOnlyList<WindowSnapshot>, MousePhase?>? ReadMousePhase { get; set; }
     internal long NavigationDue(ForegroundHistory.NavigationState? navigation, long now)
     {
         if (navigation is not { Hops.Length: > 0, SettleUntil: > 0 }) return 0;
@@ -39,12 +40,23 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     private bool _freshCapture, _disposed;
     internal event Action<AutomaticLayoutRequest, IReadOnlyList<WindowSnapshot>>? Requested;
     internal event Action<Exception>? Failed;
+    internal event Action? DesktopSwitched;
     internal event Action<nint, long>? ForegroundObserved;
     internal nint WorkingForeground => _scheduler.WorkingForeground;
     internal bool WatchingWorkspace => _hooks.Count != 0;
     internal AutomaticLayoutMode Mode => _scheduler.Mode;
     // 指针采样只读消息线程上最近一次实测的外框和层序；缺少现场时等待正常观察。
-    internal IReadOnlyList<WindowSnapshot> ObservedDesktop { get; private set; } = [];
+    private IReadOnlyList<WindowSnapshot> _observedDesktop = [];
+    internal IReadOnlyList<WindowSnapshot> ObservedDesktop
+    {
+        get => _observedDesktop;
+        private set
+        {
+            _observedDesktop = value;
+            ObservedDesktopTick = value.Count == 0 ? null : Environment.TickCount64;
+        }
+    }
+    internal long? ObservedDesktopTick { get; private set; }
 
     internal WorkspaceAutoTidyMonitor(Func<bool, IReadOnlyList<WindowSnapshot>> capture, Func<bool> busy, ForegroundHistory focus, TaskSurfaces surfaces,
         Func<WindowSnapshot, string, long?>? recordChange = null, Func<bool>? personalize = null,
@@ -252,6 +264,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                     _modeSince = now;
                     _openingProbeUntil = 0;
                     _focus.ResetRestoreMemory();
+                    DesktopSwitched?.Invoke();
                 }
                 _scheduler.Observe([], now, false, desktopFocused: true);
                 _timer.Stop();
@@ -307,12 +320,14 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 _modeSince = tick;
                 _openingProbeUntil = 0;
                 _focus.ResetRestoreMemory();
+                DesktopSwitched?.Invoke();
             }
             _lastCapturedSnapshot = snapshot.ToArray();
             ForegroundObserved?.Invoke(snapshot.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0, tick);
             // Navigation quiet time only gates workspace changes. If a release loses focus,
             // the scheduler defers that new task to its own normal workspace observation.
             var navigation = _scheduler.PendingRelease == null ? _focus.NavigationFor(snapshot, tick) : null;
+            var mouse = _scheduler.PendingRelease == null ? ReadMousePhase?.Invoke(tick, snapshot) : null;
             long quiet = NavigationDue(navigation, tick);
             int navigationDepth = navigation is { Hops.Length: > 0 } && navigation.Hops[^1].AgeMilliseconds <= WorkspaceTiming.HorizonMs
                 ? navigation.Hops.Length : 0;
@@ -332,9 +347,10 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 _openingProbe = (localOpening.Visit, localOpening.Incoming.Handle, entry);
                 _recordSchedule?.Invoke(entry);
             }
+            // 独立开窗沿用快速路径。只有提交前能确认会影响预计点击时，才沿用一次指针重试。
             bool openingReady = localOpening != null && (_openingRetry?.Due ?? 0) <= tick;
             var request = _scheduler.Observe(snapshot, tick, _busy() || NativeWindowActivity.PointerBusy, marked,
-                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady, navigationDepth: navigationDepth);
+                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady, navigationDepth: navigationDepth, mouse: mouse);
             if (!snapshot.Any(w => w.IsForeground && _scheduler.Surfaces.IsLocal(w)))
                 _focus.ObserveWorkingSide(snapshot, tick);
             if (request?.Trigger == LayoutTrigger.NewTaskOpening)
@@ -362,7 +378,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             {
                 // 延迟到达的创建证据比学习采样先到期。一次快速探测不会延后已确认的开窗。
                 long? openingDue = request == null && localOpening != null && quiet > tick ? quiet :
-                    openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
+                openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
                 ScheduleNextObservation(openingDue);
             }
             else { _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds; }
