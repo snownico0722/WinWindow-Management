@@ -930,15 +930,19 @@ internal static class SmokeTests
         var stack = new[] { Window(0, rect), Window(1, rect with { X = 270, Y = 170 }),
             Window(2, rect with { X = 290, Y = 190 }) };
         var analyzer = new VisibilityAnalyzer();
-        IntentLayoutPlan Manual(NeatWin.Core.WindowSnapshot[] windows, bool allowResize = true) => LayoutDispatch.Create(
+        IntentLayoutPlan Manual(NeatWin.Core.WindowSnapshot[] windows, bool allowResize = true, TaskLayoutContext? context = null) => LayoutDispatch.Create(
             LayoutRoute.ManualAlgorithm, analyzer.SelectForManualArrange(windows, true), new(), null,
-            windows, new(Profile: new(AllowUsefulResize: allowResize), ExplicitArrange: true));
+            windows, context ?? new(Profile: new(AllowUsefulResize: allowResize), ExplicitArrange: true));
+        static OcclusionMetrics.Exposure Exposure(NeatWin.Core.WindowSnapshot window, IReadOnlyList<NeatWin.Core.WindowSnapshot> desktop) =>
+            IntentLayoutPlanner.ScreenExposure(window.VisualRect, desktop.Where(w => w.ZOrder < window.ZOrder).Select(w => w.VisualRect),
+                window.WorkArea, window.Dpi);
 
         var spread = Manual(stack);
-        var targets = stack.Select(w => spread.Moves.FirstOrDefault(m => m.Window.Handle == w.Handle)?.TargetVisualRect ?? w.VisualRect).ToArray();
-        Assert(targets.All(r => r.Intersect(area) == r) &&
-            targets.SelectMany((r, i) => targets.Skip(i + 1).Select(b => r.Intersect(b))).All(r => r.IsEmpty),
-            "explicit Smart fits a three-window cascade into readable nonoverlapping rows");
+        var placed = TaskLayoutSession.Project(stack, spread);
+        Assert(placed.All(w => w.VisualRect.Intersect(area) == w.VisualRect) &&
+            Exposure(placed[0], placed).Visible == 1 &&
+            placed.Skip(1).All(w => Exposure(w, placed).AccessWidth > Exposure(stack.Single(old => old.Handle == w.Handle), stack).AccessWidth),
+            "explicit Smart keeps the front window visible and improves access to both background windows");
         Assert(Manual(stack, allowResize: false).Moves.All(m => m.TargetVisualRect.Width == m.Window.VisualRect.Width &&
             m.TargetVisualRect.Height == m.Window.VisualRect.Height), "manual arrange respects disabled resizing");
         Assert(analyzer.SelectForManualArrange(stack, true).Count == 3 &&
@@ -946,7 +950,6 @@ internal static class SmokeTests
             "full desktop and gesture-only assistance have distinct working sets");
         var session = new TaskLayoutSession();
         var now = DateTimeOffset.UtcNow;
-        var placed = stack.Select((w, i) => w with { VisualRect = targets[i] }).ToArray();
         session.Requested(stack, spread, now);
         session.Verify(placed);
         Assert(session.Capture(placed, new(), [], null, now).VerifiedRepeat &&
@@ -965,13 +968,22 @@ internal static class SmokeTests
         var smallArea = new RectI(0, 0, 1024, 720);
         RectI[] mixedRects = [new(87, 90, 482, 413), new(87, 90, 482, 413), new(36, 104, 1074, 628),
             new(2, 52, 1074, 628), new(318, 319, 406, 185)];
-        var mixed = mixedRects.Select((r, i) => Window(i, r) with { WorkArea = smallArea }).ToArray();
-        var moves = Manual(mixed).Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        var first = moves.GetValueOrDefault(mixed[0].Handle, mixedRects[0]);
-        var second = moves.GetValueOrDefault(mixed[1].Handle, mixedRects[1]);
-        Assert(first.Intersect(second).IsEmpty && mixed.Skip(2).Take(2).All(w =>
-            moves.TryGetValue(w.Handle, out var dest) && dest.Intersect(smallArea) == dest),
-            "one arrange uncovers the front pair and rescues the larger background windows");
+        var mixed = mixedRects.Select((r, i) => Window(i, r) with { WorkArea = smallArea, IsForeground = i == 0 }).ToArray();
+        var rescued = TaskLayoutSession.Project(mixed, Manual(mixed));
+        Assert(rescued.All(w => w.VisualRect.Intersect(smallArea) == w.VisualRect),
+            "one arrange rescues the larger background windows");
+
+        // 有明确并读关系时，被遮住的第二扇窗也需要露出正文。
+        var jointReading = new TaskLayoutContext(ExplicitArrange: true, UseWorkingPairs: true,
+            Focus: new(mixed[0].Handle, mixed[1].Handle, 3, "recent-switch-pair"),
+            PairHints: [new(mixed[0].Handle, mixed[1].Handle, TaskRelation.JointView)]);
+        var mixedPlan = TaskLayoutSession.Project(mixed, Manual(mixed, context: jointReading));
+        var front = Exposure(mixedPlan.Single(w => w.Handle == mixed[0].Handle), mixedPlan);
+        var peer = Exposure(mixedPlan.Single(w => w.Handle == mixed[1].Handle), mixedPlan);
+        Assert(mixedPlan.All(w => w.VisualRect.Intersect(smallArea) == w.VisualRect) &&
+            front.Visible >= Exposure(mixed[0], mixed).Visible &&
+            peer.UsefulWidth > Exposure(mixed[1], mixed).UsefulWidth && peer.AccessWidth > 0,
+            "one arrange exposes an explicit reading pair while rescuing the larger background windows");
 
         // Removing one of the larger background windows used to leave 78 px of overlap.
         var four = new[] { mixed[0], mixed[1], mixed[3], mixed[4] };
