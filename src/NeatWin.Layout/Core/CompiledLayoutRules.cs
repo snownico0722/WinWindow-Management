@@ -167,7 +167,7 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
 
     internal WorkingPairRule[] Bind(IEnumerable<(WindowSnapshot Window, string? Key)> entries,
         IReadOnlyList<TaskWindowHint>? hints = null, IReadOnlyDictionary<nint, string>? activities = null, LayoutFocus? focus = null,
-        IReadOnlyDictionary<nint, string>? uses = null)
+        IReadOnlyDictionary<nint, string>? uses = null, Action<AppPairRule, nint, nint>? boundPair = null)
     {
         var matches = new List<WorkingPairRule>();
         var hintByHandle = (hints ?? []).ToDictionary(h => h.Handle);
@@ -191,7 +191,11 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
                 var bound = new WorkingPairRule(first.Handle, second.Handle, pair.FirstSide, pair.Overlap, pair.OnlyWhenPaired);
                 // 两个应用同时存在只能识别窗口。条件规则只描述已被观察到的搭配，不从后台拉出搭档，也不拆开导航链。
                 if (!pair.OnlyWhenPaired || focus is { IsConfirmedWorkingPair: true, Navigation: not { Length: > 0 } } &&
-                    bound.Matches(focus.Main, focus.Companion)) matches.Add(bound);
+                    bound.Matches(focus.Main, focus.Companion))
+                {
+                    matches.Add(bound);
+                    boundPair?.Invoke(pair, first.Handle, second.Handle);
+                }
             }
 
             if (RolePairs is not { Length: > 0 }) continue;
@@ -242,7 +246,7 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
     }
 
     internal PlacementPreference[] BindSlots(IEnumerable<(WindowSnapshot Window, string? Key)> entries, LayoutFocus? focus = null,
-        IReadOnlyDictionary<nint, string>? uses = null)
+        IReadOnlyDictionary<nint, string>? uses = null, Action<AppSlotRule, nint>? boundSlot = null)
     {
         bool paired = focus is { Main: not 0, Companion: not 0, Navigation: not { Length: > 0 } } &&
             (focus.OpeningResidentLeft.HasValue || focus.IsConfirmedWorkingPair);
@@ -286,6 +290,8 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
 
                 double order = slot.Side switch { "left" => -1, "right" => 1, "center" => 0, _ => prior?.Order ?? 0 };
                 int revealed = slot.RevealedCell ?? prior?.RevealedCell ?? -1;
+                if (hasCenter || hasWidth || hasHeight || revealed >= 0 || slot.CellWeights != null)
+                    boundSlot?.Invoke(slot, w.Handle);
                 if (hasCenter || hasWidth || hasHeight || revealed >= 0)
                 {
                     bool preferCenter = hasCenter || prior?.PreferCenter == true;

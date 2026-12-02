@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using NeatWin.Core;
 
 namespace WinWindow;
 
@@ -210,7 +211,7 @@ internal sealed class WindowManager
             if (!_pendingLaunches.TryGetValue(rule.Id, out var launch)) continue;
             var candidates = Items.Where(x => x.IsAvailable && !x.IsBusy && x.AutoRemember &&
                 x.Original?.RemovedPendingBackground != true && x.RuleId is null && x.Identity is { } id &&
-                NeatWin.Core.ExecutableIdentity.PathsReferToSameApp(id.ProcessPath, launch.Path) &&
+                ExecutableIdentity.PathsReferToSameApp(id.ProcessPath, launch.Path) &&
                 (launch.ClassName.Length == 0 || WindowRule.MatchesClass(launch.ClassName, id.ClassName)) &&
                 !launch.Existing.Any(previous => Same(previous, id))).Take(2).ToArray();
             if (candidates is not [var matched]) continue;
@@ -351,14 +352,17 @@ internal sealed class WindowManager
         long now = Environment.TickCount64;
         // ShellExecute 返回时进程可能还没出现。保留同一路径的启动占用，避免播放按钮短暂变回可用。
         var awaitingWindow = _pendingLaunches.Values.Where(launch => launch.Expires > now)
-            .Select(launch => launch.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(launch => ExecutableIdentity.CanonicalizePath(launch.Path)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in pending)
-            item.CanLaunch = available.GetValueOrDefault(item.SavedProcessPath) is { } resolved &&
-                !_launching.Contains(resolved) && !awaitingWindow.Contains(resolved);
+        {
+            var resolved = available.GetValueOrDefault(item.SavedProcessPath);
+            var key = ExecutableIdentity.CanonicalizePath(resolved);
+            item.CanLaunch = resolved != null && !_launching.Contains(key) && !awaitingWindow.Contains(key);
+        }
     }
 
     private static string? ResolveLaunchPath(string path) =>
-        NeatWin.Core.ExecutableIdentity.ResolveExistingExecutable(path) is { } resolved && Native.CanLaunchApplication(resolved)
+        ExecutableIdentity.ResolveExistingExecutable(path) is { } resolved && Native.CanLaunchApplication(resolved)
             ? resolved : null;
 
     public async Task LaunchAsync(WindowItem item)
@@ -367,18 +371,19 @@ internal sealed class WindowManager
             _store.Preferences.Rules.FirstOrDefault(rule => rule.Id == id) is not { } saved) return;
         var path = await Task.Run(() => ResolveLaunchPath(saved.ProcessPath));
         if (_stopping || path == null || !Items.Contains(item) || item.Identity != null || item.RuleId != id) return;
+        var key = ExecutableIdentity.CanonicalizePath(path);
         if (_pendingLaunches.Values.Any(launch => launch.Expires > Environment.TickCount64 &&
-            string.Equals(path, launch.Path, StringComparison.OrdinalIgnoreCase)) || !_launching.Add(path)) return;
+            ExecutableIdentity.PathsReferToSameApp(path, launch.Path)) || !_launching.Add(key)) return;
         try
         {
             foreach (var row in Items.Where(row => row.Identity is null &&
-                NeatWin.Core.ExecutableIdentity.PathsReferToSameApp(row.SavedProcessPath, path)))
+                ExecutableIdentity.PathsReferToSameApp(row.SavedProcessPath, path)))
                 row.CanLaunch = false;
             await OperateAsync(item, async () =>
             {
                 string className = saved.ClassName ?? "";
                 var existing = await Task.Run(() => Native.Enumerate().Where(row =>
-                    NeatWin.Core.ExecutableIdentity.PathsReferToSameApp(row.ProcessPath, path))
+                    ExecutableIdentity.PathsReferToSameApp(row.ProcessPath, path))
                     .Select(row => row.Identity!).ToArray());
                 if (_stopping || !await _launchProcess(path) || _stopping) return;
                 _pendingLaunches[id] = new PendingLaunch(path, className, existing, Environment.TickCount64 + 15_000);
@@ -387,7 +392,7 @@ internal sealed class WindowManager
         }
         finally
         {
-            _launching.Remove(path);
+            _launching.Remove(key);
             _nextLaunchCheck = 0;
             await RefreshAsync();
         }
@@ -523,6 +528,18 @@ internal sealed class WindowManager
             if (_stopping || generation != _audioEndpointGeneration) return;
             await RefreshAudioMutesAsync();
         }
+    }
+
+    internal async Task OnAudioSessionCreatedAsync()
+    {
+        if (_stopping) return;
+        // 接管静音和枚举期间也可能建新会话。等现有操作落地，再读一份新快照。
+        var pending = _operations.Where(entry => entry.Key.Original?.OriginalAudioMutes != null)
+            .Select(entry => entry.Value).ToList();
+        if (_audioRefresh is { IsCompleted: false } scan) pending.Add(scan);
+        await Task.WhenAll(pending);
+        if (!_stopping && Items.Any(item => item.MutedSessionIds != null))
+            await RefreshAudioMutesAsync();
     }
 
     private Task RefreshAudioMutesAsync() =>

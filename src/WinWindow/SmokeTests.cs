@@ -239,6 +239,7 @@ internal static class SmokeTests
                 CheckNativeResource("x86", Machine.I386);
                 CheckNativeResource("x64", Machine.Amd64);
             }
+            await CheckCrossVersionLaunchGuardAsync(output);
             await CheckHeadlessReplayAsync(output);
             CheckSmartArrangeScenarios();
             Assert(StateStore.RequestAdministratorOnLaunch(data), "new installations request administrator startup by default");
@@ -797,6 +798,34 @@ internal static class SmokeTests
         }
         return exit;
     }
+    private static async Task CheckCrossVersionLaunchGuardAsync(string output)
+    {
+        string root = Path.Combine(output, $"upgrade-{Guid.NewGuid():N}");
+        string executable = $"upgrade-{Guid.NewGuid():N}.exe";
+        string VersionPath(string version) => Path.GetFullPath(Path.Combine(root, "app-" + version, executable));
+        string oldPath = VersionPath("1.0.0"), newPath = VersionPath("1.1.0");
+        string source = Environment.ProcessPath!;
+        foreach (var path in new[] { oldPath, newPath })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.Copy(source, path);
+        }
+        var running = await FixtureAsync(output, false, executable: newPath);
+        try
+        {
+            Assert(!Native.CanLaunchApplication(oldPath), "an already running updated app blocks launching its older executable");
+        }
+        finally
+        {
+            using (running.Process)
+            {
+                Stop(running.Process);
+                await running.Process.WaitForExitAsync();
+            }
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void CheckLockedState(string data, WindowSnapshot snapshot)
     {
         var store = new StateStore(Path.Combine(data, "locked-state"));
@@ -820,6 +849,14 @@ internal static class SmokeTests
         catch (IOException) { writeBlocked = true; }
         Assert(writeBlocked && store.TryReadRecovery()?.Single().Identity == snapshot.Identity,
             "recovery only resumes after the preserved journal is read successfully");
+
+        const string corrupt = "[{";
+        File.WriteAllText(recoveryPath, corrupt);
+        Assert(store.TryReadRecovery() is { Count: 0 } &&
+            Directory.EnumerateFiles(store.DirectoryPath, "recovery.json.invalid-*").Any(file => File.ReadAllText(file) == corrupt),
+            "corrupt recovery content is preserved separately before starting a fresh journal");
+        store.WriteRecovery([snapshot]);
+        Assert(store.TryReadRecovery()?.Single().Identity == snapshot.Identity, "management resumes after a corrupt journal is isolated");
     }
 
     private static StateStore ChildStore(string output, bool tray)
@@ -1897,9 +1934,11 @@ internal static class SmokeTests
         var item = manager.SelectTarget(hwnd);
         await manager.SetMuteAsync(item, true, updateRule: false);
         Assert(sessions.Values.All(muted => muted), "modeled sessions both muted through the manager");
-        sessions["late"] = false;
         await manager.OnAudioEndpointChangedAsync();
-        Assert(sessions["late"], "an audio endpoint change mutes the new session without a window refresh");
+        // 到这里设备切换的补扫已经全部结束。之后创建的会话只靠原生会话通知的入口。
+        sessions["late"] = false;
+        await manager.OnAudioSessionCreatedAsync();
+        Assert(sessions["late"], "a session created after endpoint retries is muted without a window refresh");
         await manager.SetMuteAsync(item, false, updateRule: false);
         Assert(sessions["music"] && !sessions["voice"] && !sessions["late"],
             "mute off restores the independent baseline of each modeled session");

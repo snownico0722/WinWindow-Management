@@ -642,12 +642,12 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 _surfaceRuleSource = rules;
                 var activities = _recorder.LiveActivities(snapshot);
                 var focusObservedAt = DateTimeOffset.UtcNow;
-                var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention);
+                var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention, out var handoffScorePeer);
                 var liveHints = _recorder.LiveHints(snapshot);
                 liveHints = _journal.Feedback.Bind(snapshot, liveHints, Environment.TickCount64);
                 bool pairSmart = explicitSmart || workspaceObservation || trigger == "automatic-gesture";
                 var floors = _recorder.BindSizeFloors(snapshot);
-                var observedFocus = focus.Evidence == "possible-data-handoff" ? new(focus.Main, 0, 0) : focus;
+                var observedFocus = focus;
                 var front = snapshot.FirstOrDefault(w => w.IsForeground);
                 var reading = ForegroundReading.Read(front);
                 if ((workspaceObservation || trigger == "automatic-gesture") && reading.LastInput.HasValue) workspaceReading = reading;
@@ -757,6 +757,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 {
                     PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
                     Focus = focus,
+                    HandoffScorePeer = focus.Main == observedFocus.Main ? handoffScorePeer : 0,
                     AllowGestureAssist = trigger == "automatic-gesture",
                     IsWorkspaceObservation = workspaceObservation,
                     WorkspaceCause = cause,

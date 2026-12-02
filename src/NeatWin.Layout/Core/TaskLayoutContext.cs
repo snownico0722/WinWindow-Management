@@ -104,6 +104,11 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
+    internal nint HandoffScorePeer { get; init; }
+
+    // 早期诊断把弱线索存进了搭档字段。重放时恢复为评分输入，避免它参与工作集和硬约束。
+    internal TaskLayoutContext WithScoringHandoff() => Focus is { Evidence: "possible-data-handoff" } old
+        ? this with { Focus = new(old.Main, 0, 0), HandoffScorePeer = old.Companion } : this;
     internal long[]? ObservedChangeEvents { get; init; }
     internal WorkspaceChangeCause WorkspaceCause { get; init; }
 

@@ -330,6 +330,6 @@ v8 支持 `AppSlots` 中的 `CenterBand`、`WidthBand`、`HeightBand` 和 4×4 `
 python .\export\analyze_recording.py propose Recorder.zip --replay-command .\WinWindow.exe --replay-command=--replay --rules-output compiled-rules.json -o evidence.json
 ```
 
-按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时会写出规则文件。省略引擎可以生成待评审候选，此时 `ReplayValidation.Status` 为 `not-run`。
+按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。只有实际移动或缩放过的轴才能为对应字段投票。同一次试摆在时间切分前合并。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时只写出留出回放中命中且有对应测量的规则。证据缺口记录在 `ReplayValidation.PendingRules`，移除这些规则后重新验证可导入的组合。省略引擎可以生成待评审候选，此时 `ReplayValidation.Status` 为 `not-run`。
 
 静态和连续回放中的 `RecordedLayerReturns` 仅统计按会话与请求 ID 关联的历史切回，可用来查看用户在实际布局上做过的后续动作。

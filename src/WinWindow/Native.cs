@@ -194,60 +194,158 @@ internal static class Native
         [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
     }
 
-    private sealed class AudioEndpointSubscription : IMMNotificationClient, IDisposable
+    private sealed class AudioChangeSubscription(Action<bool> onChanged) : IMMNotificationClient, IAudioSessionNotification, IDisposable
     {
-        private readonly Action _onChanged;
-        private IMMDeviceEnumerator? _enumerator;
-        private int _disposed;
+        private readonly SemaphoreSlim _rebind = new(0);
+        private int _rebindQueued, _disposed;
 
-        public AudioEndpointSubscription(IMMDeviceEnumerator enumerator, Action onChanged)
+        public void Start()
         {
-            _enumerator = enumerator;
-            _onChanged = onChanged;
+            // WASAPI 的会话创建通知需要非 UI 的 MTA，注册、更新和释放都留在这个线程上。
+            var thread = new Thread(Watch) { IsBackground = true, Name = "WinWindow audio notifications" };
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
         }
 
-        public int OnDeviceStateChanged(string deviceId, uint newState) => 0;
-        public int OnDeviceAdded(string deviceId) => 0;
-        public int OnDeviceRemoved(string deviceId) => 0;
+        public int OnDeviceStateChanged(string deviceId, uint newState) { RequestRebind(); return 0; }
+        public int OnDeviceAdded(string deviceId) { RequestRebind(); return 0; }
+        public int OnDeviceRemoved(string deviceId) { RequestRebind(); return 0; }
         public int OnDefaultDeviceChanged(int flow, int role, string? defaultDeviceId)
         {
-            // flow == 0 (eRender)
-            if (flow == 0) Notify();
+            if (flow == 0)
+            {
+                RequestRebind();
+                Notify(endpointChanged: true);
+            }
             return 0;
         }
         public int OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) => 0;
-
-        private void Notify()
+        public int OnSessionCreated(nint session)
         {
-            if (Volatile.Read(ref _disposed) == 0) _onChanged();
+            Notify(endpointChanged: false);
+            return 0;
+        }
+
+        private void RequestRebind()
+        {
+            if (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _rebindQueued, 1) == 0)
+                _rebind.Release();
+        }
+
+        private void Notify(bool endpointChanged)
+        {
+            if (Volatile.Read(ref _disposed) == 0) onChanged(endpointChanged);
+        }
+
+        private void Watch()
+        {
+            object? instance = null;
+            bool registered = false;
+            var subscriptions = new Dictionary<string, IAudioSessionManager2>(StringComparer.Ordinal);
+            try
+            {
+                var clsid = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+                instance = clsid is null ? null : Activator.CreateInstance(clsid);
+                if (instance is not IMMDeviceEnumerator devices) return;
+                registered = devices.RegisterEndpointNotificationCallback(this) == 0;
+                while (Volatile.Read(ref _disposed) == 0)
+                {
+                    if (BindSessionNotifications(devices, subscriptions)) Notify(endpointChanged: false);
+                    if (!registered) break;
+                    _rebind.Wait();
+                    Interlocked.Exchange(ref _rebindQueued, 0);
+                }
+                if (!registered) _rebind.Wait(); // 保持可用的现有会话订阅，直到关闭。
+            }
+            catch (COMException) { }
+            finally
+            {
+                if (registered && instance is IMMDeviceEnumerator devices)
+                {
+                    try { _ = devices.UnregisterEndpointNotificationCallback(this); }
+                    catch (COMException) { }
+                }
+                foreach (var manager in subscriptions.Values) Unbind(manager);
+                ReleaseCom(instance);
+            }
+        }
+
+        private bool BindSessionNotifications(IMMDeviceEnumerator devices, Dictionary<string, IAudioSessionManager2> subscriptions)
+        {
+            IMMDeviceCollection? collection = null;
+            try
+            {
+                if (devices.EnumAudioEndpoints(0, 1, out collection) != 0 || collection is null ||
+                    collection.GetCount(out uint count) != 0) return false;
+                bool added = false;
+                var active = new HashSet<string>(StringComparer.Ordinal);
+                for (uint i = 0; i < Math.Min(count, 16u); i++)
+                {
+                    if (collection.Item(i, out var endpoint) != 0 || endpoint is null) continue;
+                    try
+                    {
+                        if (endpoint.GetId(out var id) != 0 || string.IsNullOrEmpty(id)) continue;
+                        active.Add(id);
+                        if (!subscriptions.ContainsKey(id) && TryBind(endpoint) is { } manager)
+                        {
+                            subscriptions.Add(id, manager);
+                            added = true;
+                        }
+                    }
+                    finally { ReleaseCom(endpoint); }
+                }
+                foreach (var id in new List<string>(subscriptions.Keys))
+                    if (!active.Contains(id) && subscriptions.Remove(id, out var removed)) Unbind(removed);
+                return added;
+            }
+            finally { ReleaseCom(collection); }
+        }
+
+        private IAudioSessionManager2? TryBind(IMMDevice endpoint)
+        {
+            object? instance = null;
+            IAudioSessionEnumerator? sessions = null;
+            IAudioSessionManager2? registered = null;
+            try
+            {
+                var id = typeof(IAudioSessionManager2).GUID;
+                if (endpoint.Activate(in id, 23, 0, out instance) != 0 ||
+                    instance is not IAudioSessionManager2 manager || manager.RegisterSessionNotification(this) != 0)
+                    return null;
+                registered = manager;
+                // GetCount 启用设备的会话通知，并补扫注册期间已经出现的会话。
+                if (manager.GetSessionEnumerator(out sessions) != 0 || sessions is null || sessions.GetCount(out _) != 0)
+                    return null;
+                registered = null;
+                instance = null;
+                return manager;
+            }
+            finally
+            {
+                ReleaseCom(sessions);
+                if (registered is not null) Unbind(registered);
+                else ReleaseCom(instance);
+            }
+        }
+
+        private void Unbind(IAudioSessionManager2 manager)
+        {
+            try { _ = manager.UnregisterSessionNotification(this); }
+            catch (COMException) { }
+            finally { ReleaseCom(manager); }
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            var enumerator = Interlocked.Exchange(ref _enumerator, null);
-            if (enumerator is null) return;
-            try { _ = enumerator.UnregisterEndpointNotificationCallback(this); }
-            catch (COMException) { }
-            finally { ReleaseCom(enumerator); }
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) _rebind.Release();
         }
     }
 
-    internal static IDisposable? WatchAudioEndpointChanges(Action onChanged)
+    internal static IDisposable WatchAudioChanges(Action<bool> onChanged)
     {
-        object? instance = null;
-        try
-        {
-            var clsid = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
-            instance = clsid is null ? null : Activator.CreateInstance(clsid);
-            if (instance is not IMMDeviceEnumerator enumerator) return null;
-            var subscription = new AudioEndpointSubscription(enumerator, onChanged);
-            if (enumerator.RegisterEndpointNotificationCallback(subscription) != 0) return null;
-            instance = null; // 订阅成功后由 Dispose 注销回调并释放枚举器。
-            return subscription;
-        }
-        catch (COMException) { return null; }
-        finally { ReleaseCom(instance); }
+        var subscription = new AudioChangeSubscription(onChanged);
+        subscription.Start();
+        return subscription;
     }
 
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -261,6 +359,8 @@ internal static class Native
     private interface IMMDevice
     {
         [PreserveSig] int Activate(in Guid iid, int clsCtx, nint activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object? iface);
+        [PreserveSig] int OpenPropertyStore(int access, out nint properties);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string? id);
     }
 
     [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -269,6 +369,14 @@ internal static class Native
         [PreserveSig] int GetAudioSessionControl(nint sessionGuid, uint streamFlags, out nint sessionControl);
         [PreserveSig] int GetSimpleAudioVolume(nint sessionGuid, uint streamFlags, out nint audioVolume);
         [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator? sessionEnum);
+        [PreserveSig] int RegisterSessionNotification(IAudioSessionNotification client);
+        [PreserveSig] int UnregisterSessionNotification(IAudioSessionNotification client);
+    }
+
+    [ComImport, Guid("641DD20B-4D41-49CC-ABA3-174B9477BB08"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioSessionNotification
+    {
+        [PreserveSig] int OnSessionCreated(nint session);
     }
 
     [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -802,7 +910,7 @@ internal static class Native
                         const uint stillActive = 259;
                         if (GetExitCodeProcess(handle, out uint exitCode) && exitCode != stillActive) continue;
                         var runningPath = ReadProcessPath(handle);
-                        if (runningPath is null || string.Equals(runningPath, path, StringComparison.OrdinalIgnoreCase))
+                        if (runningPath is null || ExecutableIdentity.PathsReferToSameApp(runningPath, path))
                             return false;
                     }
                     finally { CloseHandle(handle); }

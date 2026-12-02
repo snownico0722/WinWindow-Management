@@ -22,7 +22,7 @@ internal static partial class IntentLayoutPlanner
                 visible = visible.Concat(related).OrderBy(v => v.Window.ZOrder).ToArray();
             }
         }
-        if (!context.UseWorkingPairs || context.ExplicitArrange || context.Focus is not { Main: not 0, Evidence: not "possible-data-handoff" } focus ||
+        if (!context.UseWorkingPairs || context.ExplicitArrange || context.Focus is not { Main: not 0 } focus ||
             !visible.Any(v => v.Window.Handle == focus.Main) ||
             (focus.Companion != 0 && visible.Any(v => v.Window.Handle == focus.Companion))) return visible;
         if (focus.Companion == 0 && context.RulePairs is not { Length: > 0 } &&
@@ -522,6 +522,12 @@ internal static partial class IntentLayoutPlanner
             var oa = original[r.First]; var ob = original[r.Second];
             var choice = PairPreferenceFor(windows[r.First].Window.Handle, windows[r.Second].Window.Handle, context);
             if (choice != null) pairCost += PairPlacementCost(a, b, oa.Width + ob.Width > area.Width, choice);
+            // 弱交接只给已入组的两窗一个小的可见性代价，保留已有的关系和候选范围。
+            if (r.Purpose == null && r.Source is "unknown-task" or "recent-associated-input" &&
+                context.Focus is { Main: not 0 } focus && context.HandoffScorePeer != 0 &&
+                (windows[r.First].Window.Handle == focus.Main && windows[r.Second].Window.Handle == context.HandoffScorePeer ||
+                 windows[r.Second].Window.Handle == focus.Main && windows[r.First].Window.Handle == context.HandoffScorePeer))
+                information += .10 * r.Affinity * a.Intersect(b).Area / Math.Max(1, Math.Min(a.Area, b.Area)) / n;
             // 启用并读时，深叠会盖住后窗实际正在看的部分。交替使用和监看已经由各自的内容、切回尺寸与入口计价。
             if (r.Purpose is not ("alternate" or "keep-in-view") && r.Joint > r.Parked &&
                 oa.Intersect(ob).Area >= .50 * Math.Max(oa.Area, ob.Area))

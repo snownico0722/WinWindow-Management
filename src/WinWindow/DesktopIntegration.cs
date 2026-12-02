@@ -26,8 +26,8 @@ internal sealed class DesktopIntegration : IDisposable
     private readonly Forms.ContextMenuStrip _menu = new();
     private readonly Native.EventProc _eventCallback;
     private readonly List<nint> _hooks = new();
-    private readonly IDisposable? _audioEndpointWatch;
-    private int _audioEndpointQueued;
+    private readonly IDisposable? _audioWatch;
+    private int _audioQueued;
     private Dictionary<int, string> _actions = new();
     private Dictionary<string, string> _hotkeys = new();
     private bool _disposed, _eventQueued, _foregroundPending;
@@ -90,14 +90,17 @@ internal sealed class DesktopIntegration : IDisposable
         AddTrayAction("RestoreAll", "recover");
         _menu.Items.Add(new Forms.ToolStripSeparator());
         AddTrayAction("Quit", "quit");
-        _audioEndpointWatch = Native.WatchAudioEndpointChanges(() =>
+        _audioWatch = Native.WatchAudioChanges(endpointChanged =>
         {
+            const int endpointBit = 2, sessionBit = 1;
             var dispatcher = _window.Dispatcher;
-            if (dispatcher.HasShutdownStarted || System.Threading.Interlocked.Exchange(ref _audioEndpointQueued, 1) != 0) return;
+            if (dispatcher.HasShutdownStarted ||
+                System.Threading.Interlocked.Or(ref _audioQueued, endpointChanged ? endpointBit : sessionBit) != 0) return;
             _ = dispatcher.BeginInvoke(new Action(() =>
             {
-                System.Threading.Interlocked.Exchange(ref _audioEndpointQueued, 0);
-                if (!_disposed && manager.HasManagedWindows) _ = manager.OnAudioEndpointChangedAsync();
+                int changes = System.Threading.Interlocked.Exchange(ref _audioQueued, 0);
+                if (_disposed || !manager.HasManagedWindows) return;
+                _ = (changes & endpointBit) != 0 ? manager.OnAudioEndpointChangedAsync() : manager.OnAudioSessionCreatedAsync();
             }));
         });
         var initialForeground = Native.GetForegroundWindow();
@@ -322,7 +325,7 @@ internal sealed class DesktopIntegration : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _audioEndpointWatch?.Dispose();
+        _audioWatch?.Dispose();
         foreach (int id in _actions.Keys) Native.UnregisterHotKey(_hwnd, id);
         foreach (nint hook in _hooks) Native.UnhookWinEvent(hook);
         _source.RemoveHook(Message);

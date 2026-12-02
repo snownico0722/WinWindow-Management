@@ -405,7 +405,7 @@ class RecordingAnalysisTests(unittest.TestCase):
                 ts = f"2026-06-01T{10 + idx:02d}:00:00Z"
                 habits.append({
                     "Time": ts, "Display": "1920x1040", "App": app_editor, "Partner": app_browser,
-                    "Center": 0.28, "Width": 0.56, "Height": 0.96, "Order": -1,
+                    "Center": 0.28, "Width": 0.56, "Height": 0.96, "Order": -1, "Edited": 3,
                     "RevealedCell": -1, "Corrected": True, "InnerOverlap": 0.04,
                 })
                 # Drifter is left in first 5 discovery samples, then flips right in last 3 holdout samples!
@@ -413,7 +413,7 @@ class RecordingAnalysisTests(unittest.TestCase):
                 habits.append({
                     "Time": f"2026-06-01T{10 + idx:02d}:15:00Z", "Display": "1920x1040", "App": app_drifter, "Partner": None,
                     "Center": 0.22 if drift_left else 0.82, "Width": 0.42 if drift_left else 0.78,
-                    "Order": 0, "RevealedCell": -1, "Corrected": False,
+                    "Order": 0, "RevealedCell": -1, "Corrected": False, "Edited": 3,
                 })
             triad_rows = [
                 {
@@ -473,6 +473,73 @@ class RecordingAnalysisTests(unittest.TestCase):
             # Multi-reference triad scene synthesized
             self.assertIn("Scenes", compiled)
             self.assertEqual(compiled["Scenes"][0]["ReferenceApps"], [app_browser, app_terminal])
+
+
+    def test_propose_uses_only_attributed_axes_and_observed_partner(self):
+        rect = lambda x, y, w, h: dict(X=x, Y=y, Width=w, Height=h)
+        area = rect(0, 0, 1920, 1040)
+        app, bystander, partner = ("A" * 24, "B" * 24, "C" * 24)
+
+        def window(wid, key, box):
+            return dict(Id=wid, AppKey=key, Rect=box, WorkArea=area, Manageable=True,
+                        VisibleRatio=1, Foreground=wid == 1, ZOrder=wid - 1)
+
+        rows = []
+        for int_hour in range(10, 16):
+            when = f"2026-06-01T{int_hour}:00:00Z"
+            start, end = rect(240, 50, 900, 790), rect(100, 50, 900, 790)
+            peers = [window(2, bystander, rect(1080, 60, 700, 410)),
+                     window(3, partner, rect(1080, 520, 650, 420))]
+            rows.append(dict(Version=19, Session="s", Time=when, WindowId=1, GestureId=int_hour,
+                Start=start, End=end, StartWorkArea=area, WorkArea=area, Outcome="stable",
+                EligiblePlacementAxes=["position"], StartUsage={"Foreground": 1, "JointPeer": 3},
+                StartContext=dict(Time=when, Truncated=False, Windows=[window(1, app, start), *peers]),
+                SettledContext=dict(Time=when, Truncated=False, Windows=[window(1, app, end), *peers])))
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "observations.zip"
+            with ZipFile(archive, "w") as writer:
+                writer.writestr("adjustments-scope.jsonl", "\n".join(map(json.dumps, rows)))
+            rules = analysis.propose([archive])["CompiledRules"]
+            self.assertEqual(rules["AppSlots"][0]["Side"], "left")
+            self.assertNotIn("WidthBand", rules["AppSlots"][0])
+            self.assertNotIn("HeightBand", rules["AppSlots"][0])
+            self.assertEqual([p["SecondApp"] for p in rules["Pairs"]], [partner])
+            self.assertNotIn("FirstWidthBand", rules["Pairs"][0])
+
+    def test_replay_export_filters_unobserved_rules_and_revalidates_smaller_bundle(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        app, unseen = "A" * 24, "D" * 24
+        report = {"Split": {"CutoffTime": "2026-06-01T18:00:00Z"},
+                  "CompiledRules": {"Version": 8, "AppSlots": [
+                      {"App": app, "Side": "left"}, {"App": unseen, "Side": "left"}]}}
+        tested_app_sets = []
+
+        def replay(args, stdout, **_):
+            if "--validate" in args:
+                return CompletedProcess(args, 0)
+            current = json.loads(Path(args[2]).read_text())
+            if "AppSlots" in current:
+                tested_app_sets.append([slot["App"] for slot in current["AppSlots"]])
+            for resizable in (True, False):
+                row = {"Session": "s", "RequestId": "later", "Truncated": False,
+                       "assumeResizable": resizable, "InputFingerprint": "fixture",
+                       "RuleBindings": [{"Field": "AppSlots", "Index": 0, "Windows": [7]}]
+                                       if current.get("AppSlots") else [],
+                       "ObservedCorrections": [{"Id": 7, "Time": "2026-06-01T18:01:00Z", "Position": .01}]}
+                stdout.write((json.dumps(row) + "\n").encode())
+            return CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(analysis.subprocess, "run", side_effect=replay):
+            archive = Path(tmp) / "recorder.zip"
+            with ZipFile(archive, "w"):
+                pass
+            result = analysis.replay_proposal([archive], report, ["replay"])
+        self.assertEqual(result["Status"], "passed")
+        self.assertEqual(tested_app_sets, [[app, unseen], [app]])
+        self.assertEqual(result["ValidatedRules"]["AppSlots"], [{"App": app, "Side": "left"}])
+        self.assertEqual(result["RuleCoverage"][0]["Measured"], {"Position": 1})
+        self.assertEqual(result["PendingRules"][0]["Rule"]["App"], unseen)
 
 
 if __name__ == "__main__":

@@ -730,9 +730,14 @@ public sealed class ForegroundHistory
     public LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now) => Resolve(windows, now, out _);
 
     internal LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now, out Dictionary<nint, LayoutAttention> attention)
+        => Resolve(windows, now, out attention, out _);
+
+    internal LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now, out Dictionary<nint, LayoutAttention> attention,
+        out nint handoffScorePeer)
     {
         lock (_visits)
         {
+            handoffScorePeer = 0;
             var valid = windows.Where(w => w.IsManageable).ToDictionary(w => w.Handle);
             bool IsLive((nint Handle, uint Pid, long Time) v) =>
                 valid.TryGetValue(v.Handle, out var w) && w.ProcessId == v.Pid;
@@ -878,12 +883,12 @@ public sealed class ForegroundHistory
                 (ranked.Length == 1 || ranked[1].Score < best.Score * .8);
             if (clear) return new(main, best.Peer, best.Count);
 
-            if (_possibleDataHandoff is { } transfer && transfer.Target == main &&
+            if (hasForeground && _possibleDataHandoff is { } transfer && transfer.Target == main &&
                 now - transfer.Tick is >= 0 and <= RecentInputMilliseconds &&
                 valid.TryGetValue(transfer.Source, out var donor) && donor.ProcessId == transfer.SourcePid &&
                 valid[main].ProcessId == transfer.TargetPid && donor.MonitorHandle == monitor &&
                 donor.WorkArea == valid[main].WorkArea)
-                return new(main, donor.Handle, 0, "possible-data-handoff");
+                handoffScorePeer = donor.Handle;
 
             // A first transition supports access to the source, even before repeated switches
             // demonstrate joint use. The weak role expires as attention settles on the new task.
@@ -999,7 +1004,7 @@ public static class LayoutHabits
 
     private static int EditTolerance(uint dpi) => Math.Max(3, (int)Math.Round(4 * dpi / 96d));
 
-    private static HabitAxes EditedAxes(WindowAdjustmentObservation o)
+    internal static HabitAxes EditedAxes(WindowAdjustmentObservation o)
     {
         if (o.StartWorkArea != o.WorkArea) return HabitAxes.None;
         int tolerance = EditTolerance(o.Dpi);

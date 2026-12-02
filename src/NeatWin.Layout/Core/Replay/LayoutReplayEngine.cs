@@ -89,6 +89,9 @@ internal static class LayoutReplayEngine
         return desktop.Select(w => (w, keys.GetValueOrDefault(w.Handle))).ToArray();
     }
 
+    private sealed record ReplayRuleBinding(string Field, int Index, nint[] Handles);
+    private sealed record ReplayCorrection(int Id, DateTimeOffset Time, double? Position, double? Width, double? Height);
+
     private static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, bool? continuation, bool searchPositions, TextWriter output)
     {
         var overrideRules = ReadRules(rulesPath);
@@ -154,9 +157,14 @@ internal static class LayoutReplayEngine
                     var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
                     var keyed = exact == null ? KeyedWindows(desktop, run, activeRules) : [];
                     var observedPair = ctx.GestureAnchor != 0 && ctx.AllowGestureAssist && ctx.GestureAnchor != ctx.Focus?.Main ? null : ctx.Focus;
-                    var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses);
+                    List<ReplayRuleBinding>? bindings = evaluation != null && overrideRules != null ? [] : null;
+                    var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses,
+                        bindings == null ? null : (slot, window) => bindings.Add(new("AppSlots", Array.IndexOf(activeRules.AppSlots!, slot), [window])));
                     var mergedPrefs = CompiledLayoutRules.ApplySlots(ctx.Placement ?? [], slotPrefs);
-                    ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules, RulePairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses), Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
+                    var pairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses,
+                        bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])));
+                    ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules,
+                        RulePairs = pairs, Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
                         activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells) };
                     ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                     var fullDesktop = run.FullDesktop ?? explicitRun;
@@ -166,7 +174,7 @@ internal static class LayoutReplayEngine
                     var replayOptions = run.Input?.Options ?? new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced);
                     if (exact != null)
                     {
-                        ctx = exact.Context! with { Diagnostics = new(TraceCandidateAxes: true),
+                        ctx = exact.Context!.WithScoringHandoff() with { Diagnostics = new(TraceCandidateAxes: true),
                             DisableContinuation = continuation.HasValue ? !continuation.Value : exact.Context!.DisableContinuation };
                         displays = ctx.Displays ?? displays;
                         workingSet = exact.Visible();
@@ -203,6 +211,7 @@ internal static class LayoutReplayEngine
                     bool? regionsPreserved = !frame.Truncated && ctx.WindowHints?.Any(h => h.ProtectedRegions is { Length: > 0 }) == true
                         ? IntentLayoutPlanner.DesktopRegionsPreserved(desktop, projected, ctx) : null;
                     double? horizontalDistance = null, verticalDistance = null;
+                    List<ReplayCorrection>? observedCorrections = bindings == null ? null : [];
                     if (edits.Linked.TryGetValue((run.Session, run.RequestId), out var followups))
                     {
                         double horizontal = 0, vertical = 0;
@@ -216,6 +225,14 @@ internal static class LayoutReplayEngine
                                 .5 * Math.Abs(r.Width - edit.End.Width)) / edit.WorkArea.Width;
                             vertical += (Math.Abs(r.Y + r.Height / 2d - edit.End.Y - edit.End.Height / 2d) +
                                 .5 * Math.Abs(r.Height - edit.End.Height)) / edit.WorkArea.Height;
+                            if (observedCorrections != null)
+                            {
+                                var edited = LayoutHabits.EditedAxes(edit);
+                                observedCorrections.Add(new(edit.WindowId, edit.Time,
+                                    edited.HasFlag(HabitAxes.Position) ? Math.Abs(r.X + r.Width / 2d - edit.End.X - edit.End.Width / 2d) / edit.WorkArea.Width : null,
+                                    edited.HasFlag(HabitAxes.Width) ? Math.Abs(r.Width - edit.End.Width) / (double)edit.WorkArea.Width : null,
+                                    edited.HasFlag(HabitAxes.Height) ? Math.Abs(r.Height - edit.End.Height) / (double)edit.WorkArea.Height : null));
+                            }
                             matched++;
                         }
                         if (matched > 0)
@@ -225,6 +242,16 @@ internal static class LayoutReplayEngine
                             if (assumeResizable) { correctedRuns++; totalReleaseDistance += horizontal; distanceSamples += matched; }
                         }
                     }
+                    // 用相同的历史热区评估两侧。诊断读取旧输入，导入的热区不能给自己当证据。
+                    var empiricalVisibility = bindings == null || frame.Truncated ? null : run.Signals?.InteractionCells?
+                        .Where(e => UserCellWeights.IsValid(e.Value))
+                        .Select(e => (e.Key, e.Value, Window: projected.FirstOrDefault(w => DisplayId(w.Handle) == e.Key)))
+                        .Where(e => e.Window != null).ToDictionary(e => e.Key, e =>
+                        {
+                            var window = e.Window!;
+                            var blockers = projected.Where(o => o.ZOrder < window.ZOrder && !o.IsLocalTo(window)).Select(o => o.VisualRect);
+                            return IntentLayoutPlanner.ScreenExposure(window.VisualRect, blockers, window.WorkArea, window.Dpi, e.Value).WeightedVisible;
+                        });
                     output.WriteLine(JsonSerializer.Serialize(new { run.Session, run.RequestId, run.Trigger, assumeResizable, frame.Truncated,
                         BeforeTime = frame.Time, InputFingerprint = inputFingerprint, CapturedSolverInput = exact != null, SuspendedForShell = shellForeground,
                         BarEvidence = run.Signals?.BrowserBars?.Decision ?? (run.Signals?.Video != null ? "legacy-bars-only" : null),
@@ -236,6 +263,9 @@ internal static class LayoutReplayEngine
                         RecordedManualFollowups = followups?.Count,
                         RecordedLayerReturns = edits.LayerReturns.GetValueOrDefault((run.Session, run.RequestId))?.Count, RecordedUndoOfThisRequest =
                             edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
+                        RuleBindings = bindings?.Where(b => plan.Groups.Any(g => b.Handles.All(h => g.Handles.Contains(h))))
+                            .Select(b => new { b.Field, b.Index, Windows = b.Handles.Select(DisplayId) }),
+                        ObservedCorrections = observedCorrections, EmpiricalVisibility = empiricalVisibility,
                         HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
                         Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
                         SceneEffects = plan.Scene?.Effects(projected, DisplayId),

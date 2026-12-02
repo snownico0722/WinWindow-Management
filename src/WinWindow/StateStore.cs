@@ -42,7 +42,7 @@ internal sealed class StateStore
         try { return ReadJson<T>(path); }
         catch (JsonException)
         {
-            try { File.Move(path, path + ".invalid-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")); }
+            try { PreserveInvalidFile(path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 if (protectOnLock) _settingsReadBlocked = true;
@@ -58,6 +58,9 @@ internal sealed class StateStore
             return default;
         }
     }
+
+    private static void PreserveInvalidFile(string path) =>
+        File.Move(path, $"{path}.invalid-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}");
 
     private static T? ReadJson<T>(string path)
     {
@@ -90,14 +93,22 @@ internal sealed class StateStore
 
     internal List<WindowSnapshot>? TryReadRecovery()
     {
+        string path = Path.Combine(DirectoryPath, "recovery.json");
         try
         {
-            var snapshots = ReadJson<List<WindowSnapshot>>(
-                Path.Combine(DirectoryPath, "recovery.json")) ?? [];
+            List<WindowSnapshot> snapshots;
+            try { snapshots = ReadJson<List<WindowSnapshot>>(path) ?? []; }
+            catch (JsonException)
+            {
+                // 只有坏文件已单独保存，才允许初始化新日志。暂时无法移动时继续保留原件和写保护。
+                PreserveInvalidFile(path);
+                LoadWarning = UiText.Format("InvalidSettings", "recovery.json");
+                snapshots = [];
+            }
             _recoveryReadBlocked = false;
             return snapshots;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _recoveryReadBlocked = true;
             LoadWarning = UiText.Format("InvalidSettings", "recovery.json");

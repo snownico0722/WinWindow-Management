@@ -55,17 +55,28 @@ internal static class V3IntegrationChecks
         focusHistory.ClipboardChanged(2, 2, 1200);
         focusHistory.Visit(1, 1, 1400);
         focusHistory.Interact(1, 1, 1500); // Wheel or focus activity.
-        bool withoutClick = focusHistory.Resolve(desktop, 1550).Evidence != "possible-data-handoff";
+        focusHistory.Resolve(desktop, 1550, out _, out var dragBeforeClick);
         focusHistory.Interact(1, 1, 1575, click: true);
-        withoutClick &= focusHistory.Resolve(desktop, 1590).Evidence != "possible-data-handoff";
+        focusHistory.Resolve(desktop, 1590, out _, out var nonClientDrag);
         focusHistory.Interact(1, 1, 1600, click: true, clientHandoffClick: true);
-        var clipboard = focusHistory.Resolve(desktop, 1700);
+        var clipboard = focusHistory.Resolve(desktop, 1700, out _, out var clipboardPeer);
         focusHistory.CrossWindowGesture(3, 3, 1, 1, 1800);
-        var drag = focusHistory.Resolve(desktop, 1900);
-        check(withoutClick && clipboard is { Companion: 2, Evidence: "possible-data-handoff", IsConfirmedWorkingPair: false } &&
-              drag is { Companion: 3, Evidence: "possible-data-handoff", IsConfirmedWorkingPair: false } &&
-              focusHistory.Resolve([main, reference with { ProcessId = 44 }], 2000).Evidence != "possible-data-handoff",
-            "first clipboard and drag handoffs are bounded hints that require valid window lifetimes");
+        focusHistory.Resolve(desktop, 1900, out _, out var dragPeer);
+        focusHistory.Resolve([main, reference with { ProcessId = 44 }], 2000, out _, out var expiredPeer);
+        check(dragBeforeClick == 0 && nonClientDrag == 0 && clipboardPeer == 2 && dragPeer == 3 && expiredPeer == 0,
+            "clipboard and drag score hints require a qualifying click or drag and a live window lifetime");
+
+        var left = Window(1, new(40, 40, 730, 880), true);
+        var donor = Window(2, new(110, 520, 620, 410));
+        var configured = Window(3, new(1100, 40, 700, 900));
+        WindowSnapshot[] task = [left, donor, configured];
+        var visibleTask = task.Select(w => new VisibleWindow(w, w.VisualRect.Area, w.VisualRect.Area, 1)).ToArray();
+        var taskContext = new TaskLayoutContext(Focus: new(1, 0, 0), UseWorkingPairs: true,
+            RulePairs: [new(1, 3, "left", null)]) { IsWorkspaceObservation = true };
+        var legacy = new RecordedTaskSignals(1, 2, 0, "possible-data-handoff", [], []).ApplyToReplay(taskContext);
+        check(legacy.HandoffScorePeer == 2 && IntentLayoutPlanner.ResolveWorkingPair(visibleTask, legacy).Focus?.Companion == 3 &&
+              ActiveLayoutScene.Resolve(task, legacy)?.Lane == ActiveLayoutScene.Resolve(task, taskContext)?.Lane,
+            "a replayed weak handoff leaves the configured companion and movement constraints intact");
 
         var weights = new double[16]; weights[15] = 1;
         var rules = new CompiledLayoutRules(8,

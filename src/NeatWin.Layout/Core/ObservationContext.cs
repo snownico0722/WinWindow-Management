@@ -172,7 +172,9 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool SingleWindowRelease = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Dictionary<int, double[]>? InteractionCells = null)
+    Dictionary<int, double[]>? InteractionCells = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    int HandoffScorePeer = 0)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -236,7 +238,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor,
             context.InteractionCells is { Count: > 0 } cells
                 ? cells.Where(e => Id(e.Key) != 0 && UserCellWeights.IsValid(e.Value)).ToDictionary(e => Id(e.Key), e => e.Value)
-                : null);
+                : null, Id(context.HandoffScorePeer));
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -246,11 +248,12 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             new(value.WindowId, axis, value.Value, 0, value.Tolerance, change) : null;
 
     // During offline replay the session-local ids are the simulated handles.
-    internal TaskLayoutContext ApplyToReplay(TaskLayoutContext context, int recordVersion = LayoutRunObservation.CurrentVersion) => context with
+    internal TaskLayoutContext ApplyToReplay(TaskLayoutContext context, int recordVersion = LayoutRunObservation.CurrentVersion) => (context with
     {
         Focus = new(Main, Companion, Switches, FocusEvidence ?? "recent-switch-pair",
             Navigation?.Hops.Where(h => h.SourceRole is "waiting" or "return").Select(h => (nint)h.Source).ToArray(),
             Navigation?.Hops.Select(h => new NavigationHop(h.Source, h.Target, h.Evidence, h.AgeMilliseconds)).ToArray()),
+        HandoffScorePeer = HandoffScorePeer,
         NavigationObservedAt = Navigation?.ObservedAt, FirstPlacementWindow = FirstPlacementWindow, OriginSide = OriginSide,
         StandardWorkspace = StandardWorkspace,
         WorkspaceCause = Enum.TryParse<WorkspaceChangeCause>(WorkspaceCause, out var cause) ? cause : WorkspaceChangeCause.None,
@@ -281,5 +284,5 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             proof.WindowId == v.Id && proof.Aspect == v.ContentAspectRatio && recordVersion >= 10
             ? new(v.Id, v.Orientation, v.ContentAspectRatio, v.Viewport, v.Confidence, v.Tendency) : null,
         SizeFloors = SizeFloors?.Select(f => new WindowSizeFloor(f.Id, f.MinWidth, f.MinHeight)).ToArray()
-    };
+    }).WithScoringHandoff();
 }

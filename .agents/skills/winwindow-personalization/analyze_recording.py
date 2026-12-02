@@ -245,7 +245,8 @@ class Recording:
                 start, end = rect(row.get("Start")), rect(row.get("End"))
                 self.adjustments[key] = {
                     **{k: row.get(k) for k in ("Version", "Time", "WindowId", "GestureId", "Dpi",
-                       "Outcome", "DurationMilliseconds", "AfterRequest", "PriorPlacement", "TrialFirstGestureId")},
+                       "Outcome", "DurationMilliseconds", "AfterRequest", "PriorPlacement", "TrialFirstGestureId",
+                       "EligiblePlacementAxes", "StartUsage")},
                     "Start": start, "End": end, "StartWorkArea": start_work, "EndWorkArea": work,
                     "StartFraction": normalized(start, start_work), "EndFraction": normalized(end, work),
                     "ChangedAxesPx": dict(zip(("X", "Y", "Width", "Height"), (b-a for a,b in zip(start,end))))
@@ -1008,7 +1009,7 @@ def analyze(paths, baseline_paths=(), candidate_paths=()):
             "UnlinkedSolverFeedback": list(feedback.values()), "Sessions": reports}
 
 
-def read_replay(path):
+def read_replay(path, *, allow_empty=False):
     rows, summaries, duplicates = {}, [], []
     with open(path, encoding="utf-8-sig") as reader:
         for line, raw in enumerate(reader, 1):
@@ -1031,7 +1032,7 @@ def read_replay(path):
                 duplicates.append(key)
             else:
                 rows[key] = item
-    if not rows:
+    if not rows and not allow_empty:
         raise ValueError(f"{path}: no layout requests to compare")
     return rows, summaries, duplicates
 
@@ -1229,9 +1230,9 @@ def summarize_reference_evaluation(entries, include_window_ids=False):
     }
 
 
-def compare(baseline, candidate):
-    old, old_summaries, old_duplicates = read_replay(baseline)
-    new, new_summaries, new_duplicates = read_replay(candidate)
+def compare(baseline, candidate, *, allow_empty=False):
+    old, old_summaries, old_duplicates = read_replay(baseline, allow_empty=allow_empty)
+    new, new_summaries, new_duplicates = read_replay(candidate, allow_empty=allow_empty)
     sessions = {}
     duplicates = set(old_duplicates) | set(new_duplicates)
     for session, request, resizable in sorted(old.keys() | new.keys()):
@@ -1443,10 +1444,56 @@ def _read_placement_habits_from_archives(paths):
     return habits
 
 
+def _edit_evidence(adj, app):
+    axes = set(adj.get("EligiblePlacementAxes") or ())
+    if not axes or adj["StartWorkArea"] != adj["EndWorkArea"] or not adj.get("EndFraction"):
+        return None
+    before = adj.get("Before") or {}
+    frame = (adj.get("AtRelease") if adj["Outcome"] == "assisted-release" else adj.get("Settled")) or {}
+    if before.get("Truncated") is not False or frame.get("Truncated") is not False:
+        return None
+    windows = {w["Id"]: w for w in frame["Windows"] if w.get("Manageable") and not w.get("LocalSurface")}
+    prior = {w["Id"]: w for w in before["Windows"] if w.get("Manageable") and not w.get("LocalSurface")}
+    wid = adj["WindowId"]
+    moved = windows.get(wid)
+    if not moved or wid not in prior or moved["Rect"] != adj["End"] or (moved.get("VisibleRatio") or 0) < .20:
+        return None
+
+    others = [w for pid, w in windows.items() if pid != wid and w["WorkArea"] == moved["WorkArea"]]
+    usage = adj.get("StartUsage") or {}
+    focus = usage.get("Foreground")
+    confirmed = {usage.get("JointPeer"), *(usage.get("Scrolling") or ())}
+    playback_peers = set(usage.get("Playing") or ()) - {focus}
+    if len(playback_peers) == 1:
+        confirmed |= playback_peers
+    # 共现和层级只提供几何。搭档方向需要动手前的共同使用证据和仍在原位的唯一窗口。
+    peers = [w for w in others if w["Id"] in prior and w["Rect"] == prior[w["Id"]]["Rect"] and
+             w.get("AppKey") == prior[w["Id"]].get("AppKey") and focus in (wid, w["Id"]) and (w["Id"] if focus == wid else wid) in confirmed]
+    peer = peers[0] if len(peers) == 1 and _is_hex_app_key(peers[0].get("AppKey")) else None
+    fx, fy, fw, fh = adj["EndFraction"]
+    center = fx + fw / 2
+    order, overlap = 0, None
+    if peer and "position" in axes and peer.get("WorkAreaFraction"):
+        px, py, pw, ph = peer["WorkAreaFraction"]
+        peer_center = px + pw / 2
+        order = (center > peer_center) - (center < peer_center)
+        if min(fy + fh, py + ph) - max(fy, py) >= .5 * min(fh, ph):
+            overlap = max(0., min(fx + fw, px + pw) - max(fx, px)) / max(.01, min(fw, pw))
+    twins = [w for w in others if (w.get("AppKey") or "").upper() == app and w.get("WorkAreaFraction")]
+    return {
+        "Time": adj["Time"], "App": app, "Partner": peer["AppKey"].upper() if peer else None,
+        "Center": center if "position" in axes else None, "Width": fw if "width" in axes else None,
+        "Height": fh if "height" in axes else None, "Order": order, "Overlap": overlap,
+        "TwinWidths": (fw, twins[0]["WorkAreaFraction"][2]) if len(twins) == 1 else None,
+        "Trial": adj.get("TrialFirstGestureId") or adj.get("GestureId"),
+    }
+
+
 def _collect_propose_observations(sessions, archive_habits):
     events = []
     triad_frames = []
     cell_events = []
+    durable_trials = set()
 
     for h in archive_habits:
         app = h["App"].upper()
@@ -1456,18 +1503,20 @@ def _collect_propose_observations(sessions, archive_habits):
         height = h.get("Height")
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (center, width)):
             continue
+        trial = h.get("Trial") or {}
+        session = trial.get("Session") or "placement-history"
+        first = trial.get("FirstGesture")
+        if first is not None:
+            durable_trials.add((session, first, app))
+        edited = h.get("Edited")
+        # 与运行时一致，老样本没有编辑位时只有位置证据。高度字段本身只在实测过该轴时写入。
+        edited = edited if isinstance(edited, int) else 1
         events.append({
-            "Time": h["Time"],
-            "Session": (h.get("Trial") or {}).get("Session") or "placement-history",
-            "App": app,
-            "Partner": partner,
-            "Center": float(center),
-            "Width": float(width),
-            "Height": float(height) if isinstance(height, (int, float)) else None,
-            "Order": h.get("Order", 0),
-            "Overlap": h.get("InnerOverlap"),
-            "RevealedCell": h.get("RevealedCell", -1),
-            "TwinWidths": None,
+            "Time": h["Time"], "Session": session, "Trial": first, "App": app, "Partner": partner,
+            "Center": float(center) if edited & 1 else None, "Width": float(width) if edited & 2 else None,
+            "Height": float(height) if isinstance(height, (int, float)) and math.isfinite(height) else None,
+            "Order": h.get("Order", 0) if edited & 1 else 0,
+            "Overlap": h.get("InnerOverlap") if edited & 1 else None, "TwinWidths": None,
         })
 
     for session_id, record in sorted(sessions.items()):
@@ -1476,53 +1525,12 @@ def _collect_propose_observations(sessions, archive_habits):
             if adj.get("Outcome") not in ("stable", "assisted-release"):
                 continue
             rel = releases.get((adj.get("GestureId"), adj.get("WindowId")), {})
-            if rel.get("AutomationMarked"):
-                continue
             app = record.identity(adj["WindowId"])
-            if not _is_hex_app_key(app) or not adj.get("Time") or not adj.get("EndFraction"):
+            if rel.get("AutomationMarked") or not _is_hex_app_key(app) or not adj.get("Time"):
                 continue
-            app = app.upper()
-            fx, fy, fw, fh = adj["EndFraction"]
-            center = fx + fw / 2.0
-            settled = adj.get("Settled") or adj.get("AtRelease") or {}
-            peers = [
-                w for w in (settled.get("Windows") or [])
-                if w.get("Id") != adj["WindowId"] and w.get("Manageable") and not w.get("LocalSurface")
-                and (w.get("VisibleRatio") or 0) >= 0.12 and _is_hex_app_key(w.get("AppKey"))
-            ]
-            partner = None
-            order = 0
-            overlap = None
-            twin_widths = None
-            same_app_peers = [w for w in peers if w["AppKey"].upper() == app and w.get("WorkAreaFraction")]
-            if len(same_app_peers) == 1:
-                twin_widths = (fw, same_app_peers[0]["WorkAreaFraction"][2])
-            if len(peers) >= 1:
-                peers_sorted = sorted(peers, key=lambda w: w.get("ZOrder", 99))
-                p = peers_sorted[0]
-                partner = p["AppKey"].upper()
-                pf = p.get("WorkAreaFraction")
-                if pf:
-                    p_center = pf[0] + pf[2] / 2.0
-                    if abs(center - p_center) >= 0.06:
-                        order = -1 if center < p_center else 1
-                    ix_left = max(fx, pf[0])
-                    ix_right = min(fx + fw, pf[0] + pf[2])
-                    min_w = max(0.01, min(fw, pf[2]))
-                    overlap = round(max(0.0, ix_right - ix_left) / min_w, 4)
-            events.append({
-                "Time": adj["Time"],
-                "Session": session_id,
-                "App": app,
-                "Partner": partner,
-                "Center": round(center, 4),
-                "Width": round(fw, 4),
-                "Height": round(fh, 4),
-                "Order": order,
-                "Overlap": overlap,
-                "RevealedCell": -1,
-                "TwinWidths": twin_widths,
-            })
+            if event := _edit_evidence(adj, app.upper()):
+                if (session_id, event["Trial"], event["App"]) not in durable_trials:
+                    events.append(dict(event, Session=session_id))
 
         # Collect multi-window frames (from plans & workspace keyframes) for Scene synthesis
         seen_frames = []
@@ -1554,22 +1562,41 @@ def _collect_propose_observations(sessions, archive_habits):
             sample = interaction_sample(record, event)
             if sample and _is_hex_app_key(sample[0]) and event.get("DeliveredAt"):
                 app, cell, weight = sample
-                cell_events.append({"Time": event["DeliveredAt"], "App": app.upper(), "Cell": cell, "Weight": weight})
+                cell_events.append({"Time": event["DeliveredAt"], "Session": session_id, "Window": event["WindowId"],
+                                    "App": app.upper(), "Cell": cell, "Weight": weight})
 
-    # A burst of edits within one app pair is one independent observation.
-    latest = {}
+    # 连续试摆独立按轴去重，支持旧样本的时间归组，同一次试摆不会跨进两个数据集。
     deduped = []
+    latest = {}
+    trials = {}
     for ev in sorted(events, key=lambda e: stamp(e["Time"])):
         key = ev["Session"], ev["App"], ev["Partner"]
         when = stamp(ev["Time"])
-        if key in latest and (when - latest[key][0]).total_seconds() < 300:
+        trial = ev["Trial"]
+        index = trials.get((key, trial)) if trial is not None else None
+        if trial is None and key in latest and (when - latest[key][0]).total_seconds() < 300:
             index = latest[key][1]
-            deduped[index] = ev
-        else:
+        if index is None:
             index = len(deduped)
             deduped.append(ev)
-        latest[key] = (when, index)
-    deduped.sort(key=lambda e: stamp(e["Time"]))
+        else:
+            prev = deduped[index]
+            deduped[index] = dict(ev, **{axis: prev[axis] for axis in ("Center", "Width", "Height", "TwinWidths")
+                                        if ev[axis] is None})
+            if ev["Center"] is None:
+                deduped[index].update(Order=prev["Order"], Overlap=prev["Overlap"])
+        if trial is not None:
+            trials[key, trial] = index
+        else:
+            latest[key] = when, index
+    trial_ends = {}
+    for event in deduped:
+        if event["Trial"] is not None:
+            key = event["Session"], event["Trial"]
+            trial_ends[key] = max(trial_ends.get(key, event["Time"]), event["Time"], key=stamp)
+    for event in deduped:
+        event["SplitTime"] = trial_ends.get((event["Session"], event["Trial"]), event["Time"])
+    deduped.sort(key=lambda e: stamp(e["SplitTime"]))
     # Before/after, geometry and workspace logs can capture the same co-visibility.
     # Count a time bucket once per session and window combination.
     triads = {}
@@ -1593,8 +1620,8 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
     if len(events) >= 4 and holdout_fraction > 0:
         split_idx = max(min_evidence, int(round(len(events) * (1.0 - holdout_fraction))))
         split_idx = min(split_idx, len(events) - 1)
-        cutoff_time = stamp(events[split_idx]["Time"])
-        split_idx = bisect_left([stamp(e["Time"]) for e in events], cutoff_time)
+        cutoff_time = stamp(events[split_idx]["SplitTime"])
+        split_idx = bisect_left([stamp(e["SplitTime"]) for e in events], cutoff_time)
         discovery, holdout = events[:split_idx], events[split_idx:]
         holdout_status = "chronological-holdout" if discovery else "insufficient-independent-times"
     else:
@@ -1606,6 +1633,10 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
     disc_triads = [f for f in triad_frames if cutoff_time is None or stamp(f["Time"]) < cutoff_time]
     hold_triads = [f for f in triad_frames if cutoff_time is not None and stamp(f["Time"]) >= cutoff_time]
     disc_cells = [c for c in cell_events if cutoff_time is None or stamp(c["Time"]) < cutoff_time]
+    held_cells = defaultdict(dict)
+    for cell in cell_events:
+        if cutoff_time is not None and stamp(cell["Time"]) >= cutoff_time:
+            held_cells[cell["Session"]].setdefault(str(cell["Window"]), cell["Time"])
 
     # Empirical 16-cell weights per app from Discovery
     app_cell_Accum = defaultdict(lambda: [0.0] * 16)
@@ -1630,111 +1661,60 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
     for ev in holdout:
         hold_by_app[ev["App"]].append(ev)
 
-    for app, samples in sorted(by_app.items()):
-        twin_samples = [s for s in samples if s.get("TwinWidths") and abs(s["TwinWidths"][0] - s["TwinWidths"][1]) >= 0.14]
-        if len(twin_samples) >= min_evidence:
-            for disamb, pick_wide in (("wide", True), ("narrow", False)):
-                sub = [s for s in twin_samples if (s["TwinWidths"][0] > s["TwinWidths"][1]) == pick_wide]
-                if len(sub) < min_evidence:
-                    continue
-                centers = sorted(s["Center"] for s in sub)
-                widths = sorted(s["Width"] for s in sub)
-                med_c = _quantile(centers, 0.50)
-                med_w = round(_quantile(widths, 0.50), 4)
-                side = _side_of_center(med_c)
-                w_band = _band_dict(widths, (.18, .88))
-                slot = {"App": app, "Side": side, "Disambiguator": disamb}
-                if w_band:
-                    slot.update(Width=med_w, WidthBand=w_band)
-                h_samples = [e for e in hold_by_app[app] if e.get("TwinWidths") and
-                             abs(e["TwinWidths"][0] - e["TwinWidths"][1]) >= .14 and
-                             (e["TwinWidths"][0] > e["TwinWidths"][1]) == pick_wide]
-                contradictions = sum(_side_of_center(e["Center"]) != side or
-                                     w_band is not None and not w_band["Low"] - .06 <= e["Width"] <= w_band["High"] + .06
-                                     for e in h_samples)
-                summary = {"Kind": "AppSlot", "Rule": slot, "DiscoveryCount": len(sub), "HoldoutCount": len(h_samples),
-                           "HoldoutConfirmations": len(h_samples) - contradictions, "HoldoutCounterexamples": contradictions}
-                if len(h_samples) >= 2 and contradictions > len(h_samples) * .25:
-                    summary["RejectionReason"] = "holdout-twin-contradiction"
-                    rejected.append(summary)
-                else:
-                    accepted.append(summary)
-            continue
-
-        if len(samples) < min_evidence:
-            continue
-        centers = sorted(s["Center"] for s in samples)
-        widths = sorted(s["Width"] for s in samples)
-        heights = sorted(s["Height"] for s in samples if s.get("Height") is not None)
-        sides = [_side_of_center(s["Center"]) for s in samples]
-        dominant_side, side_count = Counter(sides).most_common(1)[0]
-        side_consistent = side_count >= len(samples) * 0.75
-        c_band = _band_dict(centers, (.08, .92), max_spread=0.18) if side_consistent else None
-        w_band = _band_dict(widths, (.18, .88), max_spread=0.22)
-        h_band = _band_dict(heights, (.18, .98), max_spread=0.22) if len(heights) >= min_evidence else None
-        cells = app_cells.get(app)
-
-        if not (side_consistent or w_band or h_band or cells):
-            continue
-
+    def synthesize_slot(app, samples, held, disambiguator=None):
         slot = {"App": app}
-        if side_consistent:
-            slot["Side"] = dominant_side
-            if c_band:
-                slot["CenterBand"] = c_band
-        if w_band:
-            slot["Width"] = round(_quantile(widths, 0.50), 4)
-            slot["WidthBand"] = w_band
-        if h_band:
-            slot["Height"] = round(_quantile(heights, 0.50), 4)
-            slot["HeightBand"] = h_band
-        if cells:
-            slot["CellWeights"] = cells
-
-        # Holdout validation
-        h_samples = hold_by_app.get(app, [])
-        confirmations = 0
-        counterexamples = 0
-        baseline_err = []
-        rule_err = []
-        for hs in h_samples:
-            contradicted = False
-            if "Side" in slot and _side_of_center(hs["Center"]) != slot["Side"]:
-                if abs(hs["Center"] - 0.50) >= 0.08:
-                    contradicted = True
-            if "WidthBand" in slot:
-                wb = slot["WidthBand"]
-                if hs["Width"] < wb["Low"] - 0.06 or hs["Width"] > wb["High"] + 0.06:
-                    contradicted = True
-                base_w_err = abs(hs["Width"] - 0.55)
-                rule_w_err = 0.0 if wb["Low"] <= hs["Width"] <= wb["High"] else min(abs(hs["Width"] - wb["Low"]), abs(hs["Width"] - wb["High"]))
-                baseline_err.append(base_w_err)
-                rule_err.append(rule_w_err)
-            if contradicted:
-                counterexamples += 1
-            else:
-                confirmations += 1
-
-        mean_delta = (round((sum(rule_err) - sum(baseline_err)) / len(rule_err), 6)
-                      if rule_err else None)
-        regressed = (len(h_samples) >= 2 and (
-            counterexamples > confirmations * 0.40
-            or (mean_delta is not None and mean_delta > 0.015)
-        ))
-        evidence_summary = {
-            "Kind": "AppSlot",
-            "Rule": slot,
-            "DiscoveryCount": len(samples),
-            "HoldoutCount": len(h_samples),
-            "HoldoutConfirmations": confirmations,
-            "HoldoutCounterexamples": counterexamples,
-            "HoldoutMeanWidthDistanceDelta": mean_delta,
-        }
-        if regressed:
-            evidence_summary["RejectionReason"] = "holdout-contradiction-or-distance-regression"
-            rejected.append(evidence_summary)
+        if disambiguator is not None:
+            slot["Disambiguator"] = disambiguator
+        centers = sorted(e["Center"] for e in samples if e["Center"] is not None)
+        if len(centers) >= min_evidence:
+            side, count = Counter(map(_side_of_center, centers)).most_common(1)[0]
+            if count >= len(centers) * .75:
+                slot["Side"] = side
+                if band := _band_dict(centers, (.08, .92), max_spread=.18):
+                    slot["CenterBand"] = band
+        for axis, bounds in (("Width", (.18, .88)), ("Height", (.18, .98))):
+            values = sorted(e[axis] for e in samples if e[axis] is not None)
+            if len(values) >= min_evidence and (band := _band_dict(values, bounds)):
+                slot[axis + "Band"] = band
+                slot[axis] = round(_quantile(values, .50), 4)
+        if disambiguator is None and app in app_cells:
+            slot["CellWeights"] = app_cells[app]
+        geometry = set(slot) - {"App", "Disambiguator", "CellWeights"}
+        if not geometry and "CellWeights" not in slot:
+            return
+        confirmations = counterexamples = 0
+        for sample in held:
+            checks = []
+            if "Side" in slot and sample["Center"] is not None:
+                checks.append(_side_of_center(sample["Center"]) == slot["Side"] or abs(sample["Center"] - .50) < .08)
+            for axis in ("Width", "Height"):
+                if (band := slot.get(axis + "Band")) and sample[axis] is not None:
+                    checks.append(band["Low"] - .06 <= sample[axis] <= band["High"] + .06)
+            if checks:
+                if all(checks):
+                    confirmations += 1
+                else:
+                    counterexamples += 1
+        summary = {"Kind": "AppSlot", "Rule": slot, "DiscoveryCount": len(samples),
+                   "HoldoutCount": confirmations + counterexamples, "HoldoutConfirmations": confirmations,
+                   "HoldoutCounterexamples": counterexamples}
+        if confirmations + counterexamples >= 2 and counterexamples > confirmations * .40:
+            rejected.append(dict(summary, RejectionReason="holdout-contradiction"))
         else:
-            accepted.append(evidence_summary)
+            accepted.append(summary)
+
+    def twin_role(sample):
+        widths = sample["TwinWidths"]
+        return ("wide" if widths[0] > widths[1] else "narrow") if widths and abs(widths[0] - widths[1]) >= .14 else None
+
+    for app in sorted(by_app.keys() | app_cells.keys()):
+        samples = by_app[app]
+        if sum(twin_role(e) is not None for e in samples) >= min_evidence:
+            for role in ("wide", "narrow"):
+                synthesize_slot(app, [e for e in samples if twin_role(e) == role],
+                                [e for e in hold_by_app[app] if twin_role(e) == role], role)
+        else:
+            synthesize_slot(app, samples, hold_by_app[app])
 
     # 2. Synthesize Pair rules (with OnlyWhenPaired=True default)
     by_pair = defaultdict(list)
@@ -1760,8 +1740,8 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
             continue
         first_side = "left" if left_votes >= right_votes else "right"
         overlaps = sorted(ev["Overlap"] for _, ev in items if isinstance(ev.get("Overlap"), (int, float)) and 0 <= ev["Overlap"] <= 0.45)
-        first_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == first_app)
-        second_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == second_app)
+        first_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == first_app and ev["Width"] is not None)
+        second_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == second_app and ev["Width"] is not None)
         pair_rule = {
             "FirstApp": first_app,
             "SecondApp": second_app,
@@ -1770,8 +1750,8 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
         }
         if len(overlaps) >= min_evidence and (overlaps[-1] - overlaps[0]) <= 0.16:
             pair_rule["Overlap"] = round(_quantile(overlaps, 0.50), 4)
-        fw_band = _band_dict(first_widths, (.18, .88))
-        sw_band = _band_dict(second_widths, (.18, .88))
+        fw_band = _band_dict(first_widths, (.18, .88)) if len(first_widths) >= min_evidence else None
+        sw_band = _band_dict(second_widths, (.18, .88)) if len(second_widths) >= min_evidence else None
         if fw_band:
             pair_rule["FirstWidthBand"] = fw_band
         if sw_band:
@@ -1865,6 +1845,7 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
             "CutoffTime": cutoff_time.isoformat() if cutoff_time else None,
         },
         "CompiledRules": compiled,
+        "HoldoutInteractionSamples": dict(held_cells),
         "AcceptedCandidates": accepted,
         "RejectedCandidates": rejected,
     }
@@ -1897,6 +1878,87 @@ def write_holdout(paths, cutoff, target):
                             writer.write(line.rstrip() + b"\n")
 
 
+def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interactions):
+    old, _, _ = read_replay(baseline_path, allow_empty=True)
+    new, _, _ = read_replay(candidate_path, allow_empty=True)
+    coverage = {}
+    scenes = {rule["Id"]: index for index, rule in enumerate(rules.get("Scenes", []))}
+
+    def note(key, field, request, delta=0):
+        hit = coverage.setdefault(key, defaultdict(dict))
+        # Two resize assumptions on one historical request are not two independent samples.
+        prior = hit[field].get(request)
+        hit[field][request] = delta if prior is None else max(prior, delta)
+
+    for key in old.keys() & new.keys():
+        a, b = old[key], new[key]
+        if a.get("Truncated") is not False or not a.get("InputFingerprint") or a["InputFingerprint"] != b.get("InputFingerprint"):
+            continue
+        request = key[:2]
+        applied = {e["Rule"] for e in b.get("SceneEffects") or []}
+        for subject in evaluate_reference_pair(a, b, True)["Subjects"]:
+            name = subject["Rule"]
+            if name in scenes and name in applied:
+                note(("Scenes", scenes[name]), "Reference", request,
+                     subject["CandidateLostVisible"] - subject["BaselineLostVisible"])
+
+        edits_a = {(e["Id"], e["Time"]): e for e in a.get("ObservedCorrections") or []}
+        edits_b = {(e["Id"], e["Time"]): e for e in b.get("ObservedCorrections") or []}
+        empirical_a = a.get("EmpiricalVisibility") or {}
+        empirical_b = b.get("EmpiricalVisibility") or {}
+        for binding in b.get("RuleBindings") or []:
+            field, index, ids = binding["Field"], binding["Index"], binding["Windows"]
+            rule = rules[field][index]
+            hit = field, index
+            for edit in edits_a.keys() & edits_b.keys():
+                if edit[0] not in ids:
+                    continue
+                for axis in ("Position", "Width", "Height"):
+                    before, after = edits_a[edit].get(axis), edits_b[edit].get(axis)
+                    if before is None or after is None:
+                        continue
+                    if field == "AppSlots":
+                        note(hit, axis, request, after - before)
+                    else:
+                        if axis in ("Position", "Width"):
+                            note(hit, "Relation", request, after - before)
+                        if axis == "Width":
+                            note(hit, "FirstWidth" if edit[0] == ids[0] else "SecondWidth", request, after - before)
+            if field == "AppSlots" and rule.get("CellWeights") and b.get("BeforeTime"):
+                interactions = holdout_interactions.get(request[0], {})
+                for wid in map(str, ids):
+                    if (wid in empirical_a and wid in empirical_b and wid in interactions and
+                            stamp(interactions[wid]) <= stamp(b["BeforeTime"])):
+                        note(hit, "Cells", request, empirical_a[wid] - empirical_b[wid])
+
+    result = []
+    for field in ("AppSlots", "Pairs", "Scenes"):
+        for index, rule in enumerate(rules.get(field, [])):
+            if field == "AppSlots":
+                required = set()
+                if rule.get("Side", "either") != "either" or "CenterBand" in rule:
+                    required.add("Position")
+                required.update(axis for axis in ("Width", "Height") if axis in rule or axis + "Band" in rule)
+                if "CellWeights" in rule:
+                    required.add("Cells")
+            elif field == "Pairs":
+                required = {"Relation"} | {axis for axis in ("FirstWidth", "SecondWidth") if axis + "Band" in rule}
+            else:
+                required = {"Reference"}
+            hits = coverage.get((field, index), {})
+            missing = sorted(required - hits.keys())
+            regressed = []
+            for axis in sorted(required & hits.keys()):
+                deltas = list(hits[axis].values())
+                if (max(deltas) > 0.000001 if axis in ("Reference", "Cells") else
+                        sum(deltas) / len(deltas) > .015):
+                    regressed.append(axis)
+            result.append({"Field": field, "Index": index, "Rule": rule,
+                           "Measured": {axis: len(hits[axis]) for axis in sorted(required & hits.keys())},
+                           "MissingEvidence": missing, "Regressed": regressed})
+    return result
+
+
 def replay_proposal(paths, report, command):
     def run(*args, output):
         result = subprocess.run([*command, *map(str, args)], stdout=output, stderr=subprocess.PIPE, timeout=300)
@@ -1907,7 +1969,8 @@ def replay_proposal(paths, report, command):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         candidate, baseline = root / "candidate.json", root / "default.json"
-        write_rules(candidate, report["CompiledRules"])
+        rules = report["CompiledRules"]
+        write_rules(candidate, rules)
         write_rules(baseline, {"Version": 1})
         run("--validate", candidate, output=subprocess.DEVNULL)
         cutoff = report["Split"]["CutoffTime"]
@@ -1916,24 +1979,36 @@ def replay_proposal(paths, report, command):
         holdout = root / "holdout.zip"
         write_holdout(paths, stamp(cutoff), holdout)
         old_path, new_path = root / "default.jsonl", root / "candidate.jsonl"
-        for rules, target in ((baseline, old_path), (candidate, new_path)):
-            with target.open("wb") as output:
-                run(holdout, rules, "*", candidate, output=output)
-        comparison = compare(old_path, new_path)
+        pending = []
+        while True:
+            write_rules(candidate, rules)
+            for layout_rules, target in ((baseline, old_path), (candidate, new_path)):
+                with target.open("wb") as output:
+                    run(holdout, layout_rules, "*", candidate, output=output)
+            comparison = compare(old_path, new_path, allow_empty=True)
+            if not comparison["CompletePairing"]:
+                return {"Status": "unpaired", "Comparison": comparison, "PendingRules": pending}
+            checked = _replay_rule_coverage(rules, old_path, new_path, report.get("HoldoutInteractionSamples", {}))
+            missing = [entry for entry in checked if entry["MissingEvidence"]]
+            if not missing:
+                break
+            pending.extend(missing)
+            if len(missing) == len(checked):
+                return {"Status": "insufficient-rule-coverage", "PendingRules": pending, "Comparison": comparison}
+            # 先拿掉未被独立证据覆盖的规则，再用最终组合重放，避免一条规则替另一条遮挡退化。
+            rules = {"Version": 8}
+            for entry in checked:
+                if not entry["MissingEvidence"]:
+                    rules.setdefault(entry["Field"], []).append(entry["Rule"])
+
         rows = [row for session in comparison["Sessions"].values()
                 for view in session["Assumptions"].values() for row in view["Requests"]]
-        measurable = [r for r in rows if r.get("Truncated") is False and
-                      (r.get("ReferenceEvaluation", {}).get("Subjects") or
-                       any(r.get(axis + "ReleaseDistanceDelta") is not None for axis in ("Horizontal", "Vertical")))]
-        regression = any(r.get("Harm") or any(loss["LossLimitExceeded"] for loss in r.get("ReferenceVisibilityLosses", []))
-                         for r in rows)
-        for axis in ("Horizontal", "Vertical"):
-            distances = [r[axis + "ReleaseDistanceDelta"] for r in measurable if r[axis + "ReleaseDistanceDelta"] is not None]
-            if distances and sum(distances) / len(distances) > .015:
-                regression = True
-        status = ("unpaired" if not comparison["CompletePairing"] else "regression" if regression
-                  else "no-measurable-holdout-requests" if not measurable else "passed")
-        return {"Status": status, "MeasuredRows": len(measurable), "Comparison": comparison}
+        regression = any(entry["Regressed"] for entry in checked)
+        regression |= any(r.get("Harm") or any(loss["LossLimitExceeded"] for loss in r.get("ReferenceVisibilityLosses", []))
+                          for r in rows)
+        status = "insufficient-rule-coverage" if not checked else "regression" if regression else "passed"
+        return {"Status": status, "RuleCoverage": checked, "PendingRules": pending, "Comparison": comparison,
+                **({"ValidatedRules": rules} if status == "passed" else {})}
 
 
 def main():
@@ -1966,7 +2041,9 @@ def main():
             result = propose(args.archives, args.holdout_fraction, args.min_evidence)
             result["ReplayValidation"] = (replay_proposal(args.archives, result, args.replay_command)
                                           if args.replay_command else {"Status": "not-run"})
-            if args.rules_output and result["ReplayValidation"]["Status"] in ("passed", "not-run"):
+            if args.rules_output and result["ReplayValidation"]["Status"] == "passed":
+                write_rules(Path(args.rules_output), result["ReplayValidation"]["ValidatedRules"])
+            elif args.rules_output and result["ReplayValidation"]["Status"] == "not-run":
                 write_rules(Path(args.rules_output), result["CompiledRules"])
         else:
             result = (analyze(args.archives, args.baseline_replay, args.candidate_replay)

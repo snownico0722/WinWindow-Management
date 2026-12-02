@@ -67,13 +67,7 @@ internal static partial class IntentLayoutPlanner
                 (windows[i].Window.Handle == focus.Main && windows[j].Window.Handle == focus.Companion ||
                  windows[j].Window.Handle == focus.Main && windows[i].Window.Handle == focus.Companion);
             string? purpose = null;
-            if (activePair && focus!.Evidence == "possible-data-handoff")
-            {
-                // 剪贴板和手势只提供很弱的协作可能性，保持轮用选择和原位比较。
-                joint = .45;
-                source = focus.Evidence;
-            }
-            else if (activePair)
+            if (activePair)
             {
                 bool coVisible = windows[i].VisibleRatio >= .25 && windows[j].VisibleRatio >= .25;
                 bool configured = focus!.Evidence == "configured-pair";
