@@ -96,7 +96,7 @@ public sealed class AutomaticLayoutScheduler
     private bool _pending, _pointerRetry;
     private Guid _id;
     private long _started, _retryDue;
-    private int _attempt;
+    private int _attempt, _pointerRetries;
     private string? _lastStage;
     internal long? NextObservation { get; private set; }
     internal WorkspaceTiming? Timing { get; init; }
@@ -111,7 +111,7 @@ public sealed class AutomaticLayoutScheduler
         RecordSchedule?.Invoke(new LayoutScheduleEvent(_id, _attempt, now, _started, stage, _cause, due, decision)
         {
             ChangeEvents = _changeEvents.Count == 0 ? null : _changeEvents.ToArray(),
-            OmittedChanges = _omittedChanges,
+            OmittedChanges = _omittedChanges, PointerRetries = _pointerRetries,
         });
     }
 
@@ -323,7 +323,7 @@ public sealed class AutomaticLayoutScheduler
             }
         }
         Report("dispatch", now, decision: Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn));
-        var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause);
+        var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause) { PointerRetries = _pointerRetries };
         _pending = false; _manual.Clear();
         _notBefore = Timing == null ? now + MinimumIntervalMilliseconds : now;
         var events = _trigger == LayoutTrigger.WorkspaceChange && _changeEvents.Count > 0 ? _changeEvents.ToArray() : null;
@@ -345,6 +345,7 @@ public sealed class AutomaticLayoutScheduler
             _started = Math.Min(now, retry?.Started ?? started ?? now);
             _retryDue = retry?.Due ?? 0;
             _pointerRetry = retry?.Due.HasValue == true;
+            _pointerRetries = retry?.PointerRetries ?? 0;
             _lastStage = null;
         }
         _cause = trigger == LayoutTrigger.AfterGesture ? WorkspaceChangeCause.None : (_pending ? _cause | cause : cause);

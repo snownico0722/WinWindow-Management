@@ -21,8 +21,8 @@ internal sealed class LayoutRunJournal : IDisposable
         if (_recorder?.CanWriteDiagnostics == true) _writer.Enqueue("layout-lifecycle", entry);
     }
     internal void Schedule(LayoutScheduleEvent entry) => Note(entry.Stage, entry,
-        new { entry.Started, entry.Cause, entry.Due, entry.Decision, entry.ChangeEvents, entry.OmittedChanges }, entry.Tick);
-    internal void SaveTiming(WorkspaceTimingProfile profile) => _writer.Enqueue("workspace-timing", profile);
+        new { entry.Started, entry.Cause, entry.Due, entry.Decision, entry.ChangeEvents, entry.OmittedChanges, entry.PointerRetries }, entry.Tick);
+    internal bool SaveTiming(WorkspaceTimingProfile profile) => _writer.Enqueue("workspace-timing", profile);
     internal object FlushDiagnostics() { _writer.Flush(); return _writer.Coverage(); }
     internal void ResetDiagnostics() => _writer.Reset();
     private readonly ObservationIdentityTracker _identity;

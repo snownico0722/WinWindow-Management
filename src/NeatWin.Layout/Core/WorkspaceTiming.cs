@@ -12,6 +12,7 @@ internal readonly record struct LayoutScheduleEvent(Guid Id, int Attempt, long T
 {
     internal long[]? ChangeEvents { get; init; }
     internal int OmittedChanges { get; init; }
+    internal int PointerRetries { get; init; }
 }
 
 // 每个样本记录同一活动紧接着发生的动作，或完整观察后没有续动作。布置回声、菜单及按住期间的时间不参与拟合。

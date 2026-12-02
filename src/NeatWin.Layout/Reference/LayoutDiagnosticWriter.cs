@@ -53,8 +53,11 @@ internal sealed class LayoutDiagnosticWriter(IntentReferenceStore store) : IDisp
                 foreach (var (_, row) in group)
                 {
                     try { rows.Add(JsonSerializer.Serialize(row is Func<object> materialize ? materialize() : row)); }
-                    catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
-                    { Interlocked.Increment(ref _writeFailures); }
+                    catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or InvalidCastException or ArgumentException)
+                    {
+                        Interlocked.Increment(ref _writeFailures);
+                        Trace.TraceWarning($"Layout diagnostic row unavailable: {ex.Message}");
+                    }
                 }
                 Interlocked.Add(ref _serializeTicks, Stopwatch.GetTimestamp() - started);
                 if (rows.Count == 0) continue;

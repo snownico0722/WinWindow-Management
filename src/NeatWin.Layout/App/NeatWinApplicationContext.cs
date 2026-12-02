@@ -54,7 +54,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private readonly TaskLayoutSession _taskSession = new();
     private readonly GesturePreviewCache _gesturePreview = new();
     private readonly PointerApproach _pointerApproach = new();
-    private (nint Foreground, long? OpeningVisit)? _pointerRetry;
+    private bool _useTimingPersonalization;
     private TaskPreferences _taskPreferences;
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
@@ -83,6 +83,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _preferencesPath = Path.Combine(directory, "human-factors.json");
         _taskPreferences = TaskPreferences.Load(_preferencesPath);
         _referenceStore = new IntentReferenceStore(Path.Combine(directory, "Recorder"));
+        _useTimingPersonalization = _referenceStore.Enabled;
         _tidyOptions = _settingsStore.LoadTidyOptions();
         _smartBehaviorOptions = _settingsStore.LoadSmartBehaviorOptions();
         _autoTidyManager = new AutoTidyManager();
@@ -116,7 +117,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             ResetObserved = _recorder.ResetSurfaceObservations };
         _recorder.IsLocalSurface = w => _surfaces.IsLocal(w) || _recorder.CaptureOverlay(w);
         _workspaceMonitor = new WorkspaceAutoTidyMonitor(fresh => fresh ? _windowManager.Capture() : _windowManager.CaptureCoalesced(),
-            () => _tidyRunning || _autoTidyManager.IsGestureInProgress, _focus, _surfaces, _recorder.WorkspaceChanged, () => _referenceStore.Enabled, _journal.Schedule,
+            () => _tidyRunning || _autoTidyManager.IsGestureInProgress, _focus, _surfaces, _recorder.WorkspaceChanged, () => _useTimingPersonalization, _journal.Schedule,
             sample => _journal.Note("timing-sample", detail: sample, tick: sample.Ended));
         _workspaceMonitor.ForegroundObserved += (handle, tick) => _journal.ObserveFollowup("focus", handle, tick: tick);
         _workspaceMonitor.Timing.Restore(_referenceStore.ReadTiming());
@@ -275,7 +276,13 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _settingsStore.VisualSampling = value.VisualSampling;
             _recorder.VisualSampling = value.VisualSampling;
         }
-        if (value.UseReference != _referenceStore.Enabled) _referenceStore.SetEnabled(value.UseReference);
+        if (value.UseReference != _useTimingPersonalization)
+        {
+            _workspaceMonitor.Timing.Cancel(Environment.TickCount64);
+            if (!value.UseReference) SaveWorkspaceTiming();
+            _referenceStore.SetEnabled(value.UseReference);
+            _useTimingPersonalization = value.UseReference;
+        }
         if (value.UseImportedPlacement != _useImportedPlacement)
         {
             _settingsStore.UseImportedPlacement = value.UseImportedPlacement;
@@ -328,8 +335,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     {
         var timing = _workspaceMonitor.Timing;
         if (_savedTimingRevision == timing.Revision || !_referenceStore.Enabled) return;
-        _journal.SaveTiming(timing.Snapshot());
-        _savedTimingRevision = timing.Revision;
+        if (_journal.SaveTiming(timing.Snapshot())) _savedTimingRevision = timing.Revision;
     }
     internal void ClearRecorderData()
     {
@@ -393,7 +399,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     {
         if ((AutomaticLayoutPolicy.UsesFollowHand(mode) || mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.Standard) && !_autoTidyManager.IsAvailable) return false;
         _placementRetryPending = false;
-        _pointerRetry = null;
         _gesturePreview.Clear();
         if (!_workspaceMonitor.SetMode(mode, arrangeNow))
         {
@@ -429,8 +434,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         if (request.Trigger == LayoutTrigger.NewTaskOpening && request.Schedule is { } openingSchedule)
             _journal.Schedule(openingSchedule);
         var route = AutomaticLayoutPolicy.Route(request.Mode, request.Trigger);
-        bool retryPointer = _pointerRetry != (NativeMethods.GetForegroundWindow(), request.LocalOpening?.Visit);
-        _pointerRetry = null;
+        bool retryPointer = request.Schedule?.PointerRetries is not > 0;
         if (route == LayoutRoute.LocalOpening && request.LocalOpening is { } local)
         {
             var opened = _recorder.WorkspaceChanged(local.Incoming, "confirmed-opening");
@@ -560,7 +564,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         void Retry(string reason, long? due = null)
         {
             outcome = reason;
-            _workspaceMonitor.RequestCurrent(cause, schedule is { } current ? current with { Due = due } : null, localOpening?.Visit);
+            _workspaceMonitor.RequestCurrent(cause, schedule is { } current ? current with { Due = due, PointerRetries = current.PointerRetries + (due.HasValue ? 1 : 0) } : null, localOpening?.Visit);
         }
         IntentLayoutPlan Solve(Func<IntentLayoutPlan> run)
         {
@@ -876,7 +880,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 if (retryPointer)
                 {
                     finishOpening = null;
-                    _pointerRetry = (foreground, localOpening?.Visit);
                     Retry("pointer-retry", _pointerApproach.Expires(deferredAim));
                 }
                 else outcome = "pointer-retry-exhausted";

@@ -9,6 +9,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
 {
     private const int WorkspacePollMilliseconds = 150;
     private const int OpeningEvidenceDeliveryMs = 450;
+    private const int OpeningEvidenceProbeMs = 64;
     private const int ChangedMessage = 0x8000 + 79;
     private readonly Func<bool, IReadOnlyList<WindowSnapshot>> _capture;
     private readonly Func<bool> _busy;
@@ -328,8 +329,14 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                     _recordSchedule?.Invoke(held.Schedule with { Tick = tick, Stage = reason, Due = quiet > tick ? quiet : null });
                 }
             }
-            if (_scheduler.HasPending || Timing.ObserveUntil.HasValue || (request == null && (localOpening != null || tick < _openingProbeUntil)))
-                ScheduleNextObservation(request == null && localOpening != null && quiet > tick ? quiet : null);
+            bool openingProbe = request == null && tick < _openingProbeUntil;
+            if (_scheduler.HasPending || Timing.ObserveUntil.HasValue || request == null && localOpening != null || openingProbe)
+            {
+                // 延迟到达的创建证据比学习采样先到期。一次快速探测不会延后已确认的开窗。
+                long? openingDue = request == null && localOpening != null && quiet > tick ? quiet :
+                    openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
+                ScheduleNextObservation(openingDue);
+            }
             else { _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds; }
             if (request is not null) Requested?.Invoke(request with { Opening = opening, LocalOpening = localOpening, ObservationMs = snapshotMs }, snapshot);
         }
