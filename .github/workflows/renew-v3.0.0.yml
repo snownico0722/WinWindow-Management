@@ -1,0 +1,157 @@
+name: Rebuild WinWindow 3.0.0
+on:
+  push:
+    branches: [codex/renew-v3.0.0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winwindow-v3.0.0-renewal
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.repository == 'snownico0722/WinWindow-Management' && github.event.head_commit.message == 'Rebuild and replace WinWindow 3.0.0 releases'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RELEASE_SOURCE: 80e220790194de0ce90944815bb0a115401c3b36
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify release source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:RELEASE_SOURCE) { throw 'Unexpected release source.' }
+          if (-not (Select-String -Path src/WinWindow/WinWindow.csproj -SimpleMatch '<Version>3.0.0</Version>')) {
+            throw 'Unexpected application version.'
+          }
+      - name: Check layout model and learning
+        run: dotnet run --project tests/LayoutModel -c Release
+      - name: Run NeatWin regression tests
+        run: dotnet test tests/NeatWin.Tests/NeatWin.Tests.csproj -c Release --logger "console;verbosity=minimal"
+      - name: Build WPF
+        run: dotnet build src/WinWindow/WinWindow.csproj -c Release
+      - name: Build standard and self-contained packages
+        shell: pwsh
+        run: ./scripts/package.ps1 -TestNative -IncludeRuntime
+      - name: Native window and UI smoke tests from the published executables
+        shell: pwsh
+        run: |
+          $env:WINWINDOW_RECOVERY_FIXTURE = (Resolve-Path 'artifacts/native-x64/Release/AudioFixture.exe').Path
+          $executables = @(
+            @{ Name = 'standard'; Path = 'artifacts/WinWindow-win-x64.exe' }
+          )
+          if (Test-Path 'artifacts/WinWindow-win-x64-self-contained.exe') {
+            $executables += @{ Name = 'self-contained'; Path = 'artifacts/WinWindow-win-x64-self-contained.exe' }
+          }
+          foreach ($entry in $executables) {
+            $results = Join-Path 'TestResults' $entry.Name
+            if (Test-Path $results) { Remove-Item $results -Recurse -Force }
+            $exe = (Resolve-Path $entry.Path).Path
+            $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', $results) -PassThru
+            if (-not $p.WaitForExit(180000)) {
+              $log = Join-Path $results 'smoke-tests.txt'
+              if (Test-Path $log) { Get-Content $log -Tail 20 }
+              $p.Kill($true)
+              throw "Packaged desktop tests timed out for $($entry.Name)."
+            }
+            $log = Join-Path $results 'smoke-tests.txt'
+            if (Test-Path $log) { Get-Content $log }
+            if ($p.ExitCode -ne 0) { throw "Smoke tests failed for $($entry.Name) ($($p.ExitCode))" }
+          }
+      - name: Publish new 3.0.0 and remove old Releases
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const source = process.env.RELEASE_SOURCE;
+            const tag = 'v3.0.0';
+            const temporary = `draft-${tag}-${source.slice(0, 12)}`;
+            const oldReleaseId = 466729246;
+            const oldSource = '5cafd4b633c863fe85ccc15d5f269e4fce5b63af';
+            const marker = `<!-- WinWindow renewal source: ${source} -->`;
+            const files = ['WinWindow-win-x64.exe', 'WinWindow-win-x64-self-contained.exe',
+              'NoFocusLoss-LICENSE.txt', 'MinHook-LICENSE.txt'].map(name => ({
+                name,
+                path: `artifacts/${name}`,
+                size: fs.statSync(`artifacts/${name}`).size,
+                type: name.endsWith('.exe') ? 'application/octet-stream' : 'text/plain',
+              }));
+            if (files.some(file => file.size <= 0)) throw new Error('A package file is empty.');
+            if (files[0].size >= 27891855) throw new Error('The rebuilt standard package did not shrink.');
+            const notes = fs.readFileSync(`docs/releases/${tag}.md`, 'utf8');
+            const intro = `**标准版已定向压缩 Windows SDK 投影。** 完整 EXE 为 ${(files[0].size / 1e6).toFixed(2)} MB，依赖 .NET 10 Desktop Runtime x64。`;
+            const body = `${notes.replace('## 桌面整理', intro + '\n\n## 桌面整理')}\n${marker}\n`;
+
+            const { data: versionRef } = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+            if (versionRef.object.type !== 'commit' || ![oldSource, source].includes(versionRef.object.sha))
+              throw new Error(`${tag} moved to an unexpected commit.`);
+            const listReleases = () => github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            const listAssets = release => github.paginate(github.rest.repos.listReleaseAssets,
+              { owner, repo, release_id: release.id, per_page: 100 });
+            const releases = await listReleases();
+            const current = releases.find(release => release.tag_name === tag);
+            let published;
+            if (current && current.id !== oldReleaseId) {
+              if (current.draft || current.prerelease || !current.body?.includes(marker) || versionRef.object.sha !== source)
+                throw new Error('A different 3.0.0 release exists.');
+              const assets = await listAssets(current);
+              if (files.some(file => !assets.some(asset => asset.name === file.name && asset.state === 'uploaded' && asset.size > 0)))
+                throw new Error('The replacement release is missing files.');
+              published = current;
+            } else {
+              let stage = releases.find(release => release.tag_name === temporary);
+              if (stage && (!stage.draft || stage.target_commitish !== source || !stage.body?.includes(marker)))
+                throw new Error('The staging release belongs to another publication.');
+              if (!stage) {
+                ({ data: stage } = await github.rest.repos.createRelease({
+                  owner, repo, tag_name: temporary, target_commitish: source, name: tag, body, draft: true, prerelease: false
+                }));
+              }
+              const existingAssets = await listAssets(stage);
+              for (const file of files) {
+                const existing = existingAssets.find(asset => asset.name === file.name);
+                if (existing) await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: existing.id });
+                await github.rest.repos.uploadReleaseAsset({
+                  owner, repo, release_id: stage.id, name: file.name, data: fs.readFileSync(file.path),
+                  headers: { 'content-type': file.type, 'content-length': file.size }
+                });
+                core.info(`Staged ${file.name} (${file.size} bytes)`);
+              }
+              const uploaded = await listAssets(stage);
+              if (files.some(file => !uploaded.some(asset => asset.name === file.name && asset.size === file.size && asset.state === 'uploaded')))
+                throw new Error('The draft has missing or incomplete uploads.');
+
+              if (current) {
+                await github.rest.repos.deleteRelease({ owner, repo, release_id: current.id });
+                core.info(`Removed former release ${tag} (${current.id})`);
+              }
+              if (versionRef.object.sha !== source)
+                await github.rest.git.updateRef({ owner, repo, ref: `tags/${tag}`, sha: source, force: true });
+              ({ data: published } = await github.rest.repos.updateRelease({
+                owner, repo, release_id: stage.id, tag_name: tag, target_commitish: source,
+                name: tag, body, draft: false, prerelease: false, make_latest: 'true'
+              }));
+            }
+
+            if (published.draft || published.prerelease || published.tag_name !== tag)
+              throw new Error('GitHub did not return a public, stable 3.0.0 release.');
+            for (const release of await listReleases()) {
+              if (release.id === published.id) continue;
+              await github.rest.repos.deleteRelease({ owner, repo, release_id: release.id });
+              core.info(`Removed old release ${release.tag_name} (${release.id})`);
+            }
+            const remaining = await listReleases();
+            if (remaining.length !== 1 || remaining[0].id !== published.id)
+              throw new Error('The repository does not contain exactly one replacement release.');
+            core.info(`Published ${published.html_url} from ${source}`);
