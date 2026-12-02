@@ -19,6 +19,9 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
     internal const int MaxPastSurfaceEvents = 5 * MaxLiveSurfaceEvents;
     private readonly object _gate = new();
     private readonly Queue<DesktopSnapshot.Sample> _windows = new();
+    private const int MaxDiagnostics = 4096, MaxPastDecisions = 512, MaxLiveDecisions = 256;
+    private readonly Queue<LayoutDiagnostic> _diagnostics = new();
+    private int _droppedDiagnostics, _droppedDecisions;
     private readonly Queue<Feedback> _feedback = new();
     internal sealed record Feedback(long Tick, SolverFeedback Sample);
     private readonly Queue<Decision> _decisions = new();
@@ -40,6 +43,12 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
         DesktopSnapshot.Sample[] PastWindows, Decision[] PastDecisions, Gesture[] PastGestures,
         SurfaceEvent[] PastSurfaces, long EarliestTick, long? SurfaceDroppedThrough)
     {
+        internal LayoutDiagnostic[] PastDiagnostics { get; init; } = [];
+        internal ConcurrentQueue<LayoutDiagnostic> LiveDiagnostics { get; } = new();
+        internal int DroppedDiagnosticHistory { get; init; }
+        internal int DroppedLiveDiagnostics;
+        internal int DroppedDecisionHistory { get; init; }
+        internal int DroppedLiveDecisions;
         internal Feedback[] PastFeedback { get; init; } = [];
         internal ConcurrentQueue<Feedback> LiveFeedback { get; } = new();
         internal DesktopInteraction[] PastInteractions { get; init; } = [];
@@ -108,9 +117,33 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
             if (_timer is not null)
             {
                 Trim(decision.Tick);
+                if (_decisions.Count == MaxPastDecisions) { _decisions.Dequeue(); _droppedDecisions++; }
                 _decisions.Enqueue(decision);
             }
-            _capture?.LiveDecisions.Enqueue(decision);
+            if (_capture is { } capture)
+            {
+                if (capture.LiveDecisions.Count < MaxLiveDecisions) capture.LiveDecisions.Enqueue(decision);
+                else capture.DroppedLiveDecisions++;
+            }
+        }
+    }
+
+    internal void ObserveDiagnostic(LayoutDiagnostic entry)
+    {
+        lock (_gate)
+        {
+            if (entry.Tick < _clearedAt) return;
+            if (_timer != null)
+            {
+                Trim(Now);
+                if (_diagnostics.Count == MaxDiagnostics) { _diagnostics.Dequeue(); _droppedDiagnostics++; }
+                _diagnostics.Enqueue(entry);
+            }
+            if (_capture is { } capture && entry.Tick >= capture.EarliestTick)
+            {
+                if (capture.LiveDiagnostics.Count < MaxDiagnostics) capture.LiveDiagnostics.Enqueue(entry);
+                else capture.DroppedLiveDiagnostics++;
+            }
         }
     }
 
@@ -202,6 +235,9 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
                 _surfaces.Where(surface => surface.Tick >= earliest).OrderBy(surface => surface.Tick).ToArray(),
                 earliest, _surfaceDroppedThrough >= earliest ? _surfaceDroppedThrough : null)
             {
+                PastDiagnostics = _diagnostics.Where(e => e.Tick >= earliest).ToArray(),
+                DroppedDiagnosticHistory = _droppedDiagnostics,
+                DroppedDecisionHistory = _droppedDecisions,
                 PastFeedback = _feedback.Where(f => f.Tick >= earliest).ToArray(),
                 PastInteractions = _interactions.Where(e => e.Tick >= earliest).ToArray(),
                 InteractionDroppedThrough = _interactionDroppedThrough >= earliest ? _interactionDroppedThrough : null
@@ -218,6 +254,7 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
     private void Trim(long now)
     {
         var earliest = now - LookbackMilliseconds;
+        while (_diagnostics.TryPeek(out var entry) && entry.Tick < earliest) _diagnostics.Dequeue();
         while (_feedback.TryPeek(out var vote) && vote.Tick < earliest) _feedback.Dequeue();
         while (_windows.TryPeek(out var sample) && sample.Tick < earliest) _windows.Dequeue();
         while (_interactions.TryPeek(out var input) && input.Tick < earliest) _interactions.Dequeue();
@@ -232,6 +269,7 @@ internal sealed class DesktopSnapshotHistory(Func<long>? clock = null) : IDispos
         {
             _clearedAt = Now;
             _windows.Clear();
+            _diagnostics.Clear(); _droppedDiagnostics = _droppedDecisions = 0;
             _decisions.Clear(); _feedback.Clear();
             _gestures.Clear();
             _interactions.Clear(); _interactionDroppedThrough = null;

@@ -62,6 +62,8 @@ def stream_of(name):
         return "plans"
     if name == "gestures.jsonl":
         return "gestures"
+    if name == "layout-lifecycle.jsonl" or name.startswith("layout-lifecycle-") and name.endswith(".jsonl"):
+        return "layout-lifecycle"
     return next((s for s in ("activity", "focus", "workspace", "plans", "gestures", "adjustments", "behavior", "surfaces", "interactions")
                  if name.startswith(s + "-") and name.endswith(".jsonl")), None)
 
@@ -88,6 +90,8 @@ class Recording:
         self.gestures = {}
         self.dropped = 0
         self.plans = {}
+        self.lifecycle = []
+        self.stream_coverage = {}
         self.plan_evidence = {}
         self.frame_counts = Counter()
         self.display_profiles = set()
@@ -118,9 +122,20 @@ class Recording:
         self.counts[stream] += 1
         if row.get("Version") is not None:
             self.versions[stream].add(row["Version"])
-        if row.get("Time"):
-            self.times.append(row["Time"])
-        if stream == "activity":
+        observed_time = row.get("Time") or (row.get("Before") or {}).get("Time")
+        if observed_time:
+            self.times.append(observed_time)
+        observed_tick = row.get("Tick")
+        coverage = self.stream_coverage.setdefault(stream, {"Rows": 0, "FirstTick": None, "LastTick": None,
+                                                            "FirstTime": None, "LastTime": None})
+        coverage["Rows"] += 1
+        for value, first, last in ((observed_tick, "FirstTick", "LastTick"), (observed_time, "FirstTime", "LastTime")):
+            if value is not None:
+                coverage[first] = value if coverage[first] is None else min(value, coverage[first])
+                coverage[last] = value if coverage[last] is None else max(value, coverage[last])
+        if stream == "layout-lifecycle":
+            self.lifecycle.append(row)
+        elif stream == "activity":
             if row.get("Frame"):
                 record = context(row["Frame"])
                 self.frame(row["Frame"], stream)
@@ -175,14 +190,19 @@ class Recording:
             key = row["RequestId"]
             previous = self.plans.get(key)
             has_actual = bool(row.get("Actual"))
-            if previous is None or (has_actual, row["Version"]) > (
-                    previous["ActualObserved"], previous["Version"]):
+            resolved = str(row.get("Outcome", "")).startswith("verification-")
+            if previous is None or (has_actual, resolved, row["Version"]) > (
+                    previous["ActualObserved"], str(previous.get("Outcome", "")).startswith("verification-"), previous["Version"]):
                 before = row.get("Before") or {}
                 active = next((w for w in before.get("Windows", []) if w.get("Foreground")), {})
                 targets = [move["Id"] for move in row.get("Targets") or []]
                 self.plan_evidence[key] = context(before), context(row.get("Actual"))
                 self.plans[key] = {"Version": row["Version"], "Trigger": row["Trigger"],
                                    "Outcome": row.get("Outcome"), "ActualObserved": has_actual,
+                                   "LayoutId": row.get("LayoutId"), "Attempt": row.get("Attempt"), "Timing": row.get("Timing"),
+                                   "NativeTiming": {key: row.get(key) for key in ("PreflightMs", "LayersMs", "GeometryMs")},
+                                   "Execution": row.get("Execution"), "SubmitGuard": row.get("SubmitGuard"),
+                                   "CapturedSolverInput": bool(row.get("Input")),
                                    "FullDesktop": row.get("FullDesktop"), "Truncated": before.get("Truncated"),
                                    "Time": before.get("Time"), "ForegroundId": active.get("Id"),
                                    "ActualTime": (row.get("Actual") or {}).get("Time"),
@@ -273,6 +293,8 @@ class Recording:
                 "Identities": {k: {"Identity": self.identity(k), **{f: sorted(vals) for f, vals in attrs.items()}}
                                for k, attrs in sorted(self.ids.items())},
                 **use, "MissedAssistance": missed, "InterventionAssessment": interventions, "PlanTriggers": field_counts(self.plans.values(), "Trigger"),
+                "LayoutCoverage": self.layout_coverage(), "StreamCoverage": self.stream_coverage,
+                "LayoutLifecycle": sorted(self.lifecycle, key=lambda row: row["Tick"]),
                 "Plans": self.plans, "AdjustmentEvidence": field_counts(self.adjustments.values(), "Evidence"),
                 "Adjustments": sorted(self.adjustments.values(), key=lambda row: row["Time"] or ""),
                 "Gestures": sorted(self.gestures.values(), key=lambda row: row["Tick"]), "DroppedGestureEvents": self.dropped,
@@ -282,6 +304,57 @@ class Recording:
                 "InteractionKinds": field_counts(self.interactions.values(), "Kind"),
                 "Interactions": sorted(self.interactions.values(), key=lambda e: (e["Tick"], e["Sequence"])),
                 "DroppedDiskInteractions": self.dropped_interactions}
+
+    def layout_coverage(self):
+        runs = defaultdict(list)
+        for event in self.lifecycle:
+            if event.get("LayoutId"):
+                runs[event["LayoutId"]].append(event)
+        has_plan = {(plan["LayoutId"], plan["Attempt"]) for plan in self.plans.values() if plan["LayoutId"]}
+        dispatched = {(event["LayoutId"], event.get("Attempt")) for event in self.lifecycle
+                      if event.get("LayoutId") and event["Stage"] == "dispatch"}
+        actual = [plan for plan in self.plans.values() if plan["SubmittedChange"]]
+        timing = defaultdict(list)
+        for plan in self.plans.values():
+            for key, value in {**(plan.get("Timing") or {}), **(plan.get("NativeTiming") or {})}.items():
+                if isinstance(value, (int, float)):
+                    timing[key].append(value)
+        follow_starts = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
+                         if event["Stage"] == "followup-started"}
+        follow_ends = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
+                       if event["Stage"] == "followup-ended"}
+        def percentiles(values):
+            values = sorted(values)
+            return {"Count": len(values), "P50": values[(len(values) - 1) // 2],
+                    "P95": values[((len(values) - 1) * 95 + 99) // 100]}
+        timing_samples = [event["Detail"] for event in self.lifecycle if event["Stage"] == "timing-sample"
+                          and isinstance(event.get("Detail"), dict)]
+        horizons = {}
+        for policy in ("Legacy", "Shared", "Personal"):
+            possible, caught, quiet_wait = 0, 0, []
+            for sample in timing_samples:
+                prediction = sample.get("Prediction") or {}
+                if policy == "Legacy":
+                    depth = prediction.get("NavigationDepth", 0)
+                    wait = min(3600, 1400 + (depth - 1) * 900) if depth else 450
+                else:
+                    wait = prediction.get("SharedWaitMs" if policy == "Shared" else "WaitMs")
+                if wait is None:
+                    continue
+                if isinstance(sample.get("GapMs"), int):
+                    possible += 1
+                    caught += sample["GapMs"] <= wait
+                elif sample.get("Outcome") == "quiet-through-horizon":
+                    quiet_wait.append(wait)
+            horizons[policy] = {"KnownContinuations": possible, "InsideWait": caught,
+                                "EstimatedWaitOnQuiet": percentiles(quiet_wait) if quiet_wait else None}
+        return {"KnownRuns": len(runs), "Stages": field_counts(self.lifecycle, "Stage"),
+                "TimingPolicyReplay": horizons,
+                "CensoredTimingSamples": sum(s.get("Outcome") == "censored" for s in timing_samples),
+                "DispatchedWithoutPlan": len(dispatched - has_plan), "PlansWithoutDispatch": len(has_plan - dispatched),
+                "Submitted": len(actual), "MissingActual": sum(not plan["ActualObserved"] for plan in actual),
+                "FollowupStartsWithoutEnd": len(follow_starts - follow_ends),
+                "TimingMs": {key: percentiles(values) for key, values in timing.items()}}
 
     def display_profiles_report(self):
         return [[{"Bounds": b, "WorkArea": w} for b, w in conf] for conf in sorted(self.display_profiles)]
@@ -816,9 +889,17 @@ def read_recordings(paths, include_probe_frames=False, feedback=None):
     for path in paths:
         streams = Counter()
         archive_sessions = set()
+        manifest = None
         with ZipFile(path) as archive:
             snapshots = any(entry.filename == "timeline.jsonl" for entry in archive.infolist())
             for entry in archive.infolist():
+                if Path(entry.filename).name == "layout-coverage.json":
+                    try:
+                        with archive.open(entry) as reader:
+                            manifest = json.load(reader)
+                    except (ValueError, UnicodeError):
+                        malformed.append({"Archive": Path(path).name, "Entry": entry.filename})
+                    continue
                 if feedback is not None and Path(entry.filename).name == "solver-feedback-v1.json":
                     try:
                         with archive.open(entry) as reader:
@@ -856,7 +937,7 @@ def read_recordings(paths, include_probe_frames=False, feedback=None):
                         seen.add(fingerprint)
                         sessions[row["Session"]].add(stream, row)
         archives.append({"Archive": Path(path).name, "Streams": dict(streams), "Sessions": sorted(archive_sessions),
-                         "HasDiagnosticTimeline": snapshots})
+                         "HasDiagnosticTimeline": snapshots, "LayoutCoverageManifest": manifest})
     return sessions, archives, malformed, dup
 
 

@@ -10,6 +10,20 @@ public sealed class IntentReferenceStore
     public static string DefaultDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeatWin", "Recorder");
     private readonly string _directory;
+    private readonly object _diagnosticFiles = new();
+    private int _prunedLogs;
+    private string TimingPath => Path.Combine(_directory, "workspace-timing.json");
+
+    internal WorkspaceTimingProfile? ReadTiming()
+    {
+        try { return ReadCandidate<WorkspaceTimingProfile>(TimingPath, LayoutRuleFile.Json); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    internal void SaveTiming(WorkspaceTimingProfile profile)
+    {
+        lock (_diagnosticFiles) WriteCandidate(TimingPath, profile, LayoutRuleFile.Json);
+    }
     internal string DirectoryPath => _directory;
     internal PlacementHistoryStore Placement { get; }
     internal LayoutRuleFile Rules { get; }
@@ -162,11 +176,17 @@ public sealed class IntentReferenceStore
         File.Delete(ProfilePath);
         File.Delete(ProfilePath + ".tmp");
         File.Delete(BehaviorFitsPath);
+        File.Delete(TimingPath);
+        Interlocked.Exchange(ref _prunedLogs, 0);
     }
 
-    public void ExportRecords(string destination)
+    public void ExportRecords(string destination) => ExportRecords(destination, null);
+
+    internal void ExportRecords(string destination, object? diagnosticsCoverage)
     {
         using var archive = ZipFile.Open(destination, ZipArchiveMode.Create);
+        var copied = new List<string>();
+        var vanished = new List<string>();
         if (Directory.Exists(_directory))
             foreach (var file in LogFiles())
             {
@@ -175,8 +195,9 @@ public sealed class IntentReferenceStore
                     using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var output = archive.CreateEntry(Path.GetFileName(file)).Open();
                     input.CopyTo(output);
+                    copied.Add(Path.GetFileName(file));
                 }
-                catch (FileNotFoundException) { }
+                catch (FileNotFoundException) { vanished.Add(Path.GetFileName(file)); }
             }
         using (var guide = typeof(IntentReferenceStore).Assembly.GetManifestResourceStream("NeatWin.Layout.RecordingGuide")!)
         using (var output = archive.CreateEntry("layout-guide.md").Open())
@@ -195,11 +216,20 @@ public sealed class IntentReferenceStore
             JsonSerializer.Serialize(preferences, Placement.Read());
         using (var feedback = archive.CreateEntry(PlacementHistoryStore.FeedbackFile).Open())
             JsonSerializer.Serialize(feedback, Placement.DurableFeedback());
+        using (var fit = archive.CreateEntry("behavior-fit.json").Open())
+            JsonSerializer.Serialize(fit, ReadBehaviorProfile(), LayoutRuleFile.Json);
+        if (ReadTiming() is { } timing)
+            using (var profile = archive.CreateEntry("workspace-timing.json").Open())
+                JsonSerializer.Serialize(profile, timing, LayoutRuleFile.Json);
+        using (var coverage = archive.CreateEntry("layout-coverage.json").Open())
+            JsonSerializer.Serialize(coverage, new { Version = 1, ExportedAt = DateTimeOffset.UtcNow, Diagnostics = diagnosticsCoverage,
+                Files = copied.Order().ToArray(), VanishedDuringExport = vanished.ToArray(),
+                PrunedDuringProcess = Volatile.Read(ref _prunedLogs) });
         using var writer = new StreamWriter(archive.CreateEntry("intent-reference.json").Open());
         writer.Write(JsonSerializer.Serialize(Read(respectEnabled: false)));
     }
 
-    private IEnumerable<string> LogFiles() => new[] { "adjustments-*.jsonl", "workspace-*.jsonl", "plans-*.jsonl", "activity-*.jsonl", "behavior-*.jsonl", "gestures-*.jsonl", "focus-*.jsonl", "surfaces-*.jsonl", "interactions-*.jsonl" }
+    private IEnumerable<string> LogFiles() => new[] { "adjustments-*.jsonl", "workspace-*.jsonl", "plans-*.jsonl", "activity-*.jsonl", "behavior-*.jsonl", "gestures-*.jsonl", "focus-*.jsonl", "surfaces-*.jsonl", "interactions-*.jsonl", "layout-lifecycle-*.jsonl" }
         .SelectMany(pattern => Directory.EnumerateFiles(_directory, pattern));
 
     internal void AppendActivity(ActivitySample sample, WorkspaceFrame? geometry, long geometryTick) =>
@@ -214,6 +244,22 @@ public sealed class IntentReferenceStore
     internal void AppendBehavior(WindowBehaviorFrame frame) => AppendJson("behavior", frame);
     public void AppendTransition(WorkspaceTransition observation) => AppendJson("workspace", observation);
     public void AppendPlan(LayoutRunObservation observation) => AppendJson("plans", observation);
+
+    internal void AppendDiagnosticBatch(string prefix, IReadOnlyList<string> rows)
+    {
+        lock (_diagnosticFiles)
+        {
+            // 诊断与主线程的活动日志可能同轮轮换。追加句柄允许读取，同时禁止删除正在写入的段。
+            Directory.CreateDirectory(_directory);
+            var index = 0;
+            string path;
+            do { path = Path.Combine(_directory, $"{prefix}-{DateTime.UtcNow:yyyyMMdd}-{index++:D3}.jsonl"); }
+            while (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024 && index < 1000);
+            using (var writer = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)))
+                foreach (string row in rows) writer.WriteLine(row);
+            Prune();
+        }
+    }
 
     private void AppendJson<T>(string prefix, T value)
     {
@@ -232,7 +278,9 @@ public sealed class IntentReferenceStore
         var files = LogFiles().Select(p => new FileInfo(p)).Where(f => f.Exists)
             .OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
         // 高频指针流单独轮换。游戏中的大量点击不能把用于长期学习的手势和决策提前挤掉。
-        foreach (var group in files.GroupBy(f => f.Name.StartsWith("interactions-", StringComparison.Ordinal)))
+        foreach (var group in files.GroupBy(f => f.Name.StartsWith("interactions-", StringComparison.Ordinal) ? "interactions" :
+            f.Name.StartsWith("layout-lifecycle-", StringComparison.Ordinal) || f.Name.StartsWith("plans-", StringComparison.Ordinal)
+                ? "layout-diagnostics" : "activity-and-learning"))
         {
             long retainedBytes = 0;
             int count = 0;
@@ -242,9 +290,12 @@ public sealed class IntentReferenceStore
                 {
                     retainedBytes += file.Length;
                     if (++count > 128 || retainedBytes > 128L * 1024 * 1024 || file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30))
+                    {
                         file.Delete();
+                        Interlocked.Increment(ref _prunedLogs);
+                    }
                 }
-                catch (FileNotFoundException) { } // Another writer may prune a closed log concurrently.
+                catch (IOException) { } // 另一个记录流可能正在写入或轮换此段。
             }
         }
     }

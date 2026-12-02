@@ -159,6 +159,7 @@ internal sealed record BehaviorWindow(int Id, string App, long ProcessStartedUtc
 internal enum BehaviorDeparture { Closed, Hidden, Minimized }
 
 internal sealed record BehaviorUpdate(int? Dismiss = null, WindowBehaviorFit? Fit = null, int? Reopened = null);
+internal sealed record BehaviorDecision(string Reason, int Source, int? Target, long? Due = null);
 
 /// <summary>One visit to a helper and its following task. Uses only evidence available at the current tick.</summary>
 internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
@@ -171,6 +172,8 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
     private int? _autoWindow, _actionTarget, _blockedTarget;
     private long _blockedUntil;
 
+    internal BehaviorDecision? Decision { get; private set; }
+
     internal bool IsAutomatic(int id) => _autoWindow == id;
 
     internal void SubmissionFailed(int id)
@@ -182,6 +185,7 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
         IReadOnlyDictionary<int, BehaviorDeparture> departures, WindowBehaviorFit fit, bool learn, bool canAct, IReadOnlySet<int>? automaticDepartures = null,
         IReadOnlySet<int>? preservedSources = null)
     {
+        Decision = null;
         var foreground = windows.FirstOrDefault(window => window.Foreground);
         var sourceForeground = foreground is not null && rule.MatchesSource(foreground.App);
         int? sourceId = sourceForeground ? foreground!.Id : null;
@@ -198,7 +202,11 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
                 _blockedUntil = tick + VisitTimeout;
                 return new(Fit: learn ? fit.ObserveReopen() : null, Reopened: actionWindow);
             }
-            if (tick - _actionTick <= 30_000) return new();
+            if (tick - _actionTick <= 30_000)
+            {
+                Decision = new("observing-departure", actionWindow, _actionTarget, _actionTick + 30_000);
+                return new();
+            }
             _autoWindow = null;
         }
 
@@ -244,10 +252,13 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
         bool targetInFront = _target is not null && foreground?.Id == _target.Id;
         if (targetInFront && !_targetWasForeground) _foregroundSince = tick;
         _targetWasForeground = targetInFront;
-        if (!canAct || preservedSources?.Contains(_source.Id) == true || fit.Suppressed || !targetInFront ||
-            (_target?.Id == _blockedTarget && tick < _blockedUntil) || tick - _foregroundSince < fit.DelayFor(rule) ||
-            windows.Count(window => rule.MatchesSource(window.App)) != 1)
-            return new();
+        long due = _foregroundSince + fit.DelayFor(rule);
+        string? reason = !targetInFront ? "awaiting-target" : !canAct ? "automation-not-authorized" :
+            preservedSources?.Contains(_source.Id) == true ? "navigation-protected" : fit.Suppressed ? "reopen-suppressed" :
+            _target?.Id == _blockedTarget && tick < _blockedUntil ? "reopen-cooldown" : tick < due ? "observing-target" :
+            windows.Count(window => rule.MatchesSource(window.App)) != 1 ? "ambiguous-source" : null;
+        Decision = new(reason ?? "ready", _source.Id, _target?.Id, reason == "observing-target" ? due : null);
+        if (reason != null) return new();
         int dismiss = _source.Id;
         _actionTick = tick;
         _autoWindow = dismiss;

@@ -9,6 +9,8 @@ public enum WorkspaceChangeCause { None = 0, Focus = 1, Membership = 2, Geometry
 public enum LayoutRoute { ManualAlgorithm, LightAssist, Smart, FullTiling, LocalOpening }
 public sealed record AutomaticLayoutRequest(AutomaticLayoutMode Mode, LayoutTrigger Trigger)
 {
+    internal double? ObservationMs { get; init; }
+    internal LayoutScheduleEvent? Schedule { get; init; }
     internal long[]? ChangeEvents { get; init; }
     internal int OmittedChanges { get; init; }
     public WorkspaceChangeCause Cause { get; init; }
@@ -91,7 +93,35 @@ public sealed class AutomaticLayoutScheduler
     private readonly Dictionary<nint, WindowSnapshot> _own = new();
     private readonly HashSet<nint> _manual = [];
     private long _ownUntil, _settleUntil, _notBefore, _lastChange;
-    private bool _pending;
+    private bool _pending, _pointerRetry;
+    private Guid _id;
+    private long _started, _retryDue;
+    private int _attempt;
+    private string? _lastStage;
+    internal long? NextObservation { get; private set; }
+    internal WorkspaceTiming? Timing { get; init; }
+    internal Func<bool>? Personalize { get; init; }
+    internal Action<LayoutScheduleEvent>? RecordSchedule { get; init; }
+
+    private void Report(string stage, long now, long? due = null, WorkspaceTimingDecision? decision = null)
+    {
+        if (stage == _lastStage && due == NextObservation) return;
+        _lastStage = stage;
+        NextObservation = due;
+        RecordSchedule?.Invoke(new LayoutScheduleEvent(_id, _attempt, now, _started, stage, _cause, due, decision)
+        {
+            ChangeEvents = _changeEvents.Count == 0 ? null : _changeEvents.ToArray(),
+            OmittedChanges = _omittedChanges,
+        });
+    }
+
+    internal void Cancel(string reason, long now)
+    {
+        if (_pending) Report(reason, now);
+        _pending = false;
+        Timing?.Cancel(now);
+    }
+
     internal TaskSurfaces Surfaces { get; init; } = new();
     private bool _localForeground, _captureForeground;
     internal nint WorkingForeground => _foreground;
@@ -116,6 +146,7 @@ public sealed class AutomaticLayoutScheduler
 
     public void Reset(AutomaticLayoutMode mode, IReadOnlyList<WindowSnapshot> snapshot, long now)
     {
+        Cancel("mode-reset", now);
         Mode = AutomaticLayoutPolicy.Read((int)mode, false);
         _own.Clear(); _manual.Clear(); _pending = false; _foreground = _dragging = 0; _release = null;
         _cause = WorkspaceChangeCause.None; ClearChangeEvents();
@@ -124,23 +155,43 @@ public sealed class AutomaticLayoutScheduler
         _observed = Normalize(snapshot); _notBefore = now; _lastChange = now; _settleUntil = now;
     }
 
-    public void RequestCurrent(long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested)
+    public void RequestCurrent(long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested) =>
+        RequestCurrent(now, cause, null);
+
+    internal void RequestCurrent(long now, WorkspaceChangeCause cause, LayoutScheduleEvent? retry)
     {
         if (!_pending) ClearChangeEvents();
-        if (AutomaticLayoutPolicy.WatchesWorkspace(Mode)) Queue(LayoutTrigger.WorkspaceChange, now, cause);
+        if (AutomaticLayoutPolicy.WatchesWorkspace(Mode)) Queue(LayoutTrigger.WorkspaceChange, now, cause, retry);
     }
 
     internal void DeferWorkspaceWhileBusy(long now)
     {
-        if (_pending && _release == null) _lastChange = now;
+        Timing?.Cancel(now);
+        if (_pending && _release == null)
+        {
+            if (Timing == null) _lastChange = now;
+            Report("input-busy", now);
+        }
     }
 
-    internal void CancelLocalGesture() { _manual.Remove(_dragging); _dragging = 0; _release = null; }
+    internal void ReportReleaseBusy(long now) => Report("gesture-input-busy", now);
+
+    internal void InputResumed(long now)
+    {
+        if (_pending && _retryDue > now) _retryDue = now;
+    }
+    internal void CancelLocalGesture()
+    {
+        _manual.Remove(_dragging);
+        _dragging = 0;
+        if (_release != null) Cancel("local-gesture-cancelled", Environment.TickCount64);
+        _release = null;
+    }
 
     public void GestureStarted(nint handle)
     {
         if (!AutomaticLayoutPolicy.UsesFullPlanner(Mode)) return;
-        if (_release != null) _pending = false;
+        if (_release != null) Cancel("superseded-by-gesture", Environment.TickCount64);
         _release = null; _dragging = handle;
         if (_manual.Count >= 128) _manual.Clear();
         _manual.Add(handle); _own.Remove(handle);
@@ -163,28 +214,32 @@ public sealed class AutomaticLayoutScheduler
         }
         _release = gesture.ProcessId == 0 && previous != null ? gesture with { ProcessId = previous.ProcessId } : gesture;
         _manual.Add(gesture.WindowHandle); _own.Remove(gesture.WindowHandle);
-        Queue(LayoutTrigger.AfterGesture, now);
+        Queue(LayoutTrigger.AfterGesture, now, started: gesture.ReleasedTick);
     }
 
     public void ApplicationRequested(IReadOnlyList<WindowSnapshot> before, IntentLayoutPlan plan, long now)
     {
+        if (_pending) Report("superseded-by-submission", now);
         _pending = false; _release = null; _dragging = 0; _manual.Clear(); _observed = Normalize(before);
+        // 快速调度允许上一轮的异步回声晚于本次原位决定。原位不覆盖已有的回声归属。
+        if (Timing != null && plan.Moves.Count == 0 && plan.Layers.Count == 0) return;
         _own.Clear();
         var targets = plan.Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
         foreach (var window in plan.Moves.Select(m => m.Window).Concat(plan.Layers.SelectMany(l => l.FrontToBack)))
             _own[window.Handle] = window with { VisualRect = targets.GetValueOrDefault(window.Handle, window.VisualRect) };
         _ownUntil = now + 2000; _settleUntil = now + 750;
-        _notBefore = now + MinimumIntervalMilliseconds;
+        // 自己的几何与层级仍由回声识别过滤。真实的新操作不必等上一轮的固定冷却。
+        _notBefore = Timing == null ? now + MinimumIntervalMilliseconds : now;
     }
 
     public AutomaticLayoutRequest? Observe(IReadOnlyList<WindowSnapshot> snapshot, long now, bool busy,
         IReadOnlySet<nint>? markedByNeatWin = null, bool desktopFocused = false, long navigationSettleUntil = 0, bool openingReady = false,
-        bool newTaskOpeningReady = false)
+        bool newTaskOpeningReady = false, int navigationDepth = 0)
     {
         // 桌面、任务栏和托盘取得焦点时取消待执行动作。采样暂停不等于工作窗口全部关闭。
         if (desktopFocused)
         {
-            _pending = false; _release = null; _foreground = _dragging = 0; _manual.Clear();
+            Cancel("desktop-focus", now); _release = null; _foreground = _dragging = 0; _manual.Clear();
             _cause = WorkspaceChangeCause.None; ClearChangeEvents();
             Surfaces.Reset();
             return null;
@@ -213,12 +268,23 @@ public sealed class AutomaticLayoutScheduler
         var changed = UpdateObserved(next, ignored, ignoredOrder);
         if (now >= _ownUntil) _own.Clear();
         bool menuOpen = Surfaces.HasOpenMenu(snapshot, _foreground);
+        bool learn = Personalize?.Invoke() == true;
+        var intent = navigationDepth > 0 ? WorkspaceTimingIntent.Navigation :
+            changed.HasFlag(WorkspaceChangeCause.Focus) ? WorkspaceTimingIntent.FocusTransfer : WorkspaceTimingIntent.Structural;
+        if (menuOpen || _localForeground || busy) Timing?.Cancel(now);
+        else if ((changed & (WorkspaceChangeCause.Focus | WorkspaceChangeCause.Membership)) != 0)
+            Timing?.Observe(intent, now, _foreground, learn, navigationDepth);
+        else Timing?.Advance(now);
         // 标准档的开窗触发需要独立任务证据。普通前台、层级和几何变化只更新现场。
         if (_release == null && AutomaticLayoutPolicy.WatchesOpenings(Mode) && newTaskOpeningReady && !busy && !_localForeground && !menuOpen &&
             now >= navigationSettleUntil)
-            return new(Mode, LayoutTrigger.NewTaskOpening) { Cause = WorkspaceChangeCause.Membership };
+            return new(Mode, LayoutTrigger.NewTaskOpening) { Cause = WorkspaceChangeCause.Membership,
+                Schedule = new(Guid.NewGuid(), 1, now, now, "dispatch", WorkspaceChangeCause.Membership) };
         if (changed != WorkspaceChangeCause.None)
         {
+            if (changed.HasFlag(WorkspaceChangeCause.Focus) && _pending && _pointerRetry)
+                Cancel("retry-superseded-by-focus", now);
+            _lastIntent = intent;
             if (AutomaticLayoutPolicy.WatchesWorkspace(Mode)) Queue(LayoutTrigger.WorkspaceChange, now, changed);
             else if (_pending) _lastChange = now;
         }
@@ -229,36 +295,62 @@ public sealed class AutomaticLayoutScheduler
             // A release instead needs the actual captured foreground and process identity.
             var active = snapshot.FirstOrDefault(w => w.IsForeground && w.IsManageable && !w.IsTopmost);
             var state = AutomaticLayoutPolicy.ReleaseState(gesture, active?.Handle ?? 0, active?.ProcessId ?? 0, now, busy);
-            if (state == GestureReleaseState.Wait) return null;
+            if (state == GestureReleaseState.Wait) { Report("gesture-input-busy", now); return null; }
             _release = null;
             if (state == GestureReleaseState.Discard)
             {
-                _manual.Clear(); _pending = false;
+                _manual.Clear(); Cancel("gesture-focus-or-expiry", now);
                 if (AutomaticLayoutPolicy.WatchesWorkspace(Mode) && active != null) Queue(LayoutTrigger.WorkspaceChange, now);
                 return null;
             }
         }
         else
         {
-            if (busy) { _lastChange = now; return null; }
+            if (busy) { DeferWorkspaceWhileBusy(now); return null; }
             // 临时表面的停留不续期。原任务若已有真实变化，浮层离开即可依据原时钟判断。
             // 菜单关闭后再看邻窗真实剩余的遮挡。已经发生的独立变更仍保留在待处理请求里。
-            if (menuOpen || _localForeground && !_captureForeground) return null;
+            if (menuOpen || _localForeground && !_captureForeground)
+            { Report(menuOpen ? "menu-open" : "local-surface", now); return null; }
             // 已确认的开窗碰撞可以抢在常规静稳期之前处理。导航静默期仍优先，让用户有时间点开下一层内容。
-            if (now < navigationSettleUntil || !openingReady && (now - _lastChange < SettleMilliseconds || now < _notBefore)) return null;
+            var decision = Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn);
+            long settleAt = _lastChange + (decision?.WaitMs ?? SettleMilliseconds);
+            // 只等预测点击的重试可以直接重判。
+            long due = Math.Max(_retryDue, Math.Max(navigationSettleUntil, openingReady || _pointerRetry ? now : Math.Max(settleAt, _notBefore)));
+            if (now < due)
+            {
+                Report(now < _retryDue ? "pointer-wait" : now < navigationSettleUntil ? "navigation" : now < _notBefore ? "submission-spacing" : "settling", now, due, decision);
+                return null;
+            }
         }
-        _pending = false; _manual.Clear(); _notBefore = now + MinimumIntervalMilliseconds;
+        Report("dispatch", now, decision: Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn));
+        var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause);
+        _pending = false; _manual.Clear();
+        _notBefore = Timing == null ? now + MinimumIntervalMilliseconds : now;
         var events = _trigger == LayoutTrigger.WorkspaceChange && _changeEvents.Count > 0 ? _changeEvents.ToArray() : null;
         int omitted = events != null ? _omittedChanges : 0;
         ClearChangeEvents();
-        return new(Mode, _trigger) { Cause = _cause, ChangeEvents = events, OmittedChanges = omitted };
+        return new(Mode, _trigger) { Cause = _cause, Schedule = schedule, ChangeEvents = events, OmittedChanges = omitted };
     }
 
-    private void Queue(LayoutTrigger trigger, long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested)
+    private WorkspaceTimingIntent _lastIntent;
+    private void Queue(LayoutTrigger trigger, long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested,
+        LayoutScheduleEvent? retry = null, long? started = null)
     {
+        bool start = !_pending || trigger == LayoutTrigger.AfterGesture;
+        if (start)
+        {
+            if (_pending) Report("superseded-by-gesture", now);
+            _id = retry?.Id ?? (RecordSchedule == null ? Guid.Empty : Guid.NewGuid());
+            _attempt = (retry?.Attempt ?? 0) + 1;
+            _started = Math.Min(now, retry?.Started ?? started ?? now);
+            _retryDue = retry?.Due ?? 0;
+            _pointerRetry = retry?.Due.HasValue == true;
+            _lastStage = null;
+        }
         _cause = trigger == LayoutTrigger.AfterGesture ? WorkspaceChangeCause.None : (_pending ? _cause | cause : cause);
         if (!_pending || trigger == LayoutTrigger.AfterGesture) _trigger = trigger;
         _pending = true; _lastChange = now;
+        if (start) Report(retry == null ? "queued" : "retry-queued", now);
     }
 
     private WindowSnapshot[] Normalize(IReadOnlyList<WindowSnapshot> snapshot)

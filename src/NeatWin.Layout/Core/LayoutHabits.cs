@@ -118,6 +118,8 @@ public sealed class ForegroundHistory
     internal const double WorkingAttention = .50;
     internal const int EstablishedTaskMilliseconds = 6_000;
     internal const int RecentInputMilliseconds = 15_000;
+    // 访问是否足以建立搭档证据是独立判断。它不决定调度器开始求解的时间。
+    private const int VisitEvidenceMilliseconds = 450;
     private const int AttentionHalfLifeMilliseconds = 12_000;
     private readonly List<(nint Handle, uint Pid, long Time)> _visits = [];
     private readonly Dictionary<(nint Handle, uint Pid), long> _input = new();
@@ -180,7 +182,7 @@ public sealed class ForegroundHistory
             if (handle != 0 && _visits.Count >= 2 && _visits[^1].Handle != 0)
             {
                 var last = _visits[^1];
-                if (now - last.Time is >= 0 and < AutomaticLayoutScheduler.SettleMilliseconds &&
+                if (now - last.Time is >= 0 and < VisitEvidenceMilliseconds &&
                     !ReceivedInput(last, now) && (!_created.TryGetValue((last.Handle, last.Pid), out var birth) ||
                     now - birth.Time > 3_000))
                 {
@@ -239,7 +241,7 @@ public sealed class ForegroundHistory
                 // 允许任务栏或打开器短暂接管焦点。若中间还用过其他工作窗，旧侧别已经不是这次动作的来源。
                 int index = _visits.FindLastIndex(v => v.Time == last.Visit);
                 bool connected = index >= 0 && index + 1 < _visits.Count &&
-                    (_visits[index + 1].Time - last.Visit >= AutomaticLayoutScheduler.SettleMilliseconds ||
+                    (_visits[index + 1].Time - last.Visit >= VisitEvidenceMilliseconds ||
                      ReceivedInput(_visits[index], _visits[index + 1].Time)) &&
                     current.Time - _visits[index + 1].Time <= 1500 &&
                     _visits.Skip(index + 1).SkipLast(1).All(v => v.Handle == 0 || !desktop.Any(w => w.IsManageable && w.Handle == v.Handle && w.ProcessId == v.Pid));
@@ -650,7 +652,7 @@ public sealed class ForegroundHistory
                         bool click = _clicks.Any(c => c.Handle == source.Handle && c.Pid == source.Pid &&
                             c.Time >= source.Time && birth.Time - c.Time is >= -150 and <= 2_000);
                         bool owned = live[target.Handle].Owner == source.Handle;
-                        bool continuous = source.Pid == target.Pid && target.Time - source.Time >= AutomaticLayoutScheduler.SettleMilliseconds;
+                        bool continuous = source.Pid == target.Pid && target.Time - source.Time >= VisitEvidenceMilliseconds;
                         if (!click && !owned && !continuous) break;
                         evidence = click ? "click-open" : owned ? "owner-open" : "foreground-open";
                         _created[(target.Handle, target.Pid)] = birth with { Source = source.Handle, SourcePid = source.Pid, Evidence = evidence };
@@ -853,7 +855,7 @@ public sealed class ForegroundHistory
             // demonstrate joint use. The weak role expires as attention settles on the new task.
             if (foregroundVisit >= 0 && foregroundVisit == _visits.Count - 1 &&
                 now - foregroundSince <= AttentionHalfLifeMilliseconds &&
-                (now - foregroundSince >= AutomaticLayoutScheduler.SettleMilliseconds ||
+                (now - foregroundSince >= VisitEvidenceMilliseconds ||
                     ReceivedInput(_visits[foregroundVisit], now)))
             {
                 if (foreground!.Owner != 0 && valid.TryGetValue(foreground.Owner, out var owner) &&
@@ -865,7 +867,7 @@ public sealed class ForegroundHistory
                     if (IsLive(source) && source.Handle != main && valid[source.Handle].MonitorHandle == monitor &&
                         partners.GetValueOrDefault(source.Handle).Count <= 1 &&
                         weights.GetValueOrDefault(source.Handle)?.Weight >= WorkingAttention &&
-                        (foregroundSince - source.Time >= AutomaticLayoutScheduler.SettleMilliseconds ||
+                        (foregroundSince - source.Time >= VisitEvidenceMilliseconds ||
                             ReceivedInput(source, foregroundSince)))
                         return new(main, source.Handle, 1, "handoff");
                 }

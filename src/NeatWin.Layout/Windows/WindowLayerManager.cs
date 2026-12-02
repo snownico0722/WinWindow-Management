@@ -1,10 +1,19 @@
 using NeatWin.Core;
+using System.Diagnostics;
 
 namespace NeatWin.Windows;
 
 public sealed record WindowMoveFailure(TidyMove Move, int Win32Error);
+internal sealed record LayerSubmission(WindowLayerOrder Order, string Outcome, int? Error = null);
+
 public sealed record LayoutApplication(IntentLayoutPlan Plan, string[] Notes)
 {
+    internal string? Guard { get; init; }
+    internal double? PreflightMs { get; init; }
+    internal double? LayersMs { get; init; }
+    internal double? GeometryMs { get; init; }
+    internal LayerSubmission[] LayerSubmissions { get; init; } = [];
+    internal IReadOnlyDictionary<nint, string> GeometryGuards { get; init; } = new Dictionary<nint, string>();
     public bool Interrupted { get; init; }
     internal long? FirstGeometrySubmittedTick { get; init; }
     internal long? GestureWindowSubmittedTick { get; init; }
@@ -24,20 +33,29 @@ public sealed partial class WindowManager
         Func<TidyMove, bool>? allowsMove = null, Func<IReadOnlyList<WindowSnapshot>, IReadOnlyList<WindowSnapshot>>? layoutView = null,
         Func<IReadOnlyList<WindowSnapshot>, IntentLayoutPlan, bool>? deferForPointer = null)
     {
+        long start = Stopwatch.GetTimestamp();
+        LayoutApplication Stop(string guard, string note, bool interrupted = false) =>
+            new(plan with { Moves = [], Layers = [] }, [note])
+            { Guard = guard, Interrupted = interrupted, PreflightMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
+        // 原位胜出的请求没有原生位置或层级需要核验。输入门槛仍要保护稍后的独立回收路径。
+        if (plan.Moves.Count == 0 && plan.Layers.Count == 0)
+            return InteractionChanged(automaticForeground)
+                ? Stop("input-changed", "检测到新的手动调整，未覆盖窗口位置。", true)
+                : new(plan, []) { PreflightMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
         var current = Capture();
         var needed = plan.Moves.Select(m => m.Window).Concat(plan.Layers.SelectMany(l => l.FrontToBack))
             .GroupBy(w => w.Handle).Select(g => g.First()).ToArray();
         // 求解和松手预览可以早于最近一次回拖。提交整组前再核对，避免只执行旧方案的一半。
         if (InteractionChanged(automaticForeground) || allowsMove != null && plan.Moves.Any(m => !allowsMove(m)))
-            return new(plan with { Moves = [], Layers = [] }, ["检测到新的手动调整，未覆盖窗口位置。"]) { Interrupted = true };
+            return Stop("input-changed", "检测到新的手动调整，未覆盖窗口位置。", true);
         // 接缝联动只提交搭档。若主窗松手后又移动，搭档的目标也随即失去依据。
         if (plan.IsDividerGesture && plan.Moves.Count > 0 && context?.RecentGesture is { } release &&
             !current.Any(w => w.Handle == release.WindowHandle && w.ProcessId == release.ProcessId && w.VisualRect == release.EndRect &&
                 w.IsForeground && w.WorkArea == release.WorkArea))
-            return new(plan with { Moves = [], Layers = [] }, ["接缝起点已变化。"]) { Interrupted = true };
+            return Stop("divider-changed", "接缝起点已变化。", true);
         if (needed.Any(w => !current.Any(c => c.Handle == w.Handle &&
             c.IsManageable && WindowStateRules.Matches(w, c, w.VisualRect))))
-            return new(plan with { Moves = [], Layers = [] }, ["桌面在规划后发生变化，本次未执行。"]);
+            return Stop("desktop-changed", "桌面在规划后发生变化，本次未执行。");
 
         // A click can enter an edit field in the same foreground HWND during a solve.
         // Read the input queue again immediately before sending the automatic layout.
@@ -56,17 +74,21 @@ public sealed partial class WindowManager
         var working = layoutView?.Invoke(current) ?? current;
         if (context != null && (!IntentLayoutPlanner.TextViewAcceptsPlan(working, plan, context, caret) ||
             plan.Layers.Count > 0 && !IntentLayoutPlanner.TextViewAcceptsPlan(working, plan with { Moves = [] }, context, caret)))
-            return new(plan with { Moves = [], Layers = [] }, ["已保留当前文字窗口的阅读位置。"])
-                { Interrupted = caret != 0 && context.WindowHints?.Any(h => h.Handle == caret && h.TextFocus) != true };
+            return Stop("reading-protected", "已保留当前文字窗口的阅读位置。",
+                caret != 0 && context.WindowHints?.Any(h => h.Handle == caret && h.TextFocus) != true);
 
         if (plan.Scene is { } scene && (!scene.Allows(working, plan) ||
             plan.Layers.Count > 0 && !scene.Allows(working, plan with { Moves = [] })))
-            return new(plan with { Moves = [], Layers = [] }, ["当前参照窗的可见区域已变化，本轮保留现场。"]);
+            return Stop("reference-protected", "当前参照窗的可见区域已变化，本轮保留现场。");
         // 鼠标正靠近的落点同时受几何与层序影响。在第一项变更前用实际桌面核对，避免只执行半组。
         if (needed.Length != 0 && deferForPointer?.Invoke(current, plan) == true)
-            return new(plan with { Moves = [], Layers = [] }, ["指针正在靠近窗口，本轮未调整位置或层级。"]) { Interrupted = true };
+            return Stop("pointer-conflict", "指针正在靠近窗口，本轮未调整位置或层级。", true);
+        double preflightMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        long layerStart = Stopwatch.GetTimestamp();
+        var layerSubmissions = new List<LayerSubmission>();
+        var geometryGuards = new Dictionary<nint, string>();
         var targetRects = plan.Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        var notes = ApplyLayers(plan.Layers, targetRects, automaticForeground).ToList();
+        var notes = ApplyLayers(plan.Layers, targetRects, automaticForeground, layerSubmissions).ToList();
         var afterLayers = plan.Layers.Count == 0 ? current : Capture();
         var failed = plan.Layers.Where(l => !WindowLayerSafety.CanReorder(l.FrontToBack, afterLayers, targetRects) || !WindowLayerSafety.MatchesOrder(l, afterLayers)).ToArray();
         var failedHandles = failed.SelectMany(l => l.FrontToBack.Select(w => w.Handle)).ToHashSet();
@@ -75,6 +97,8 @@ public sealed partial class WindowManager
             Moves = plan.Moves.Where(m => !failedHandles.Contains(m.Window.Handle)).ToArray(),
             Layers = plan.Layers.Except(failed).ToArray(),
         };
+        double layersMs = Stopwatch.GetElapsedTime(layerStart).TotalMilliseconds;
+        foreach (var handle in failedHandles) geometryGuards[handle] = "dependent-layer-failed";
         if (failed.Length != 0) notes.Add("指定层级未实现，未套用依赖该层级的窗口位置。");
         var afterCaret = plan.Layers.Count > 0 || initialReading.HasValue || workspaceReading.HasValue ? ProtectedInputRoot(afterLayers) : caret;
         var afterWorking = ReferenceEquals(afterLayers, current) ? working : layoutView?.Invoke(afterLayers) ?? afterLayers;
@@ -82,20 +106,24 @@ public sealed partial class WindowManager
         if (context != null && (failed.Length > 0 || afterCaret != caret) &&
             !IntentLayoutPlanner.TextViewAcceptsPlan(afterWorking, accepted with { Layers = [] }, context, afterCaret))
         {
+            foreach (var move in accepted.Moves) geometryGuards[move.Window.Handle] = "reading-protected";
             accepted = accepted with { Moves = [] };
             readingChanged = afterCaret != 0 && afterCaret != caret;
             notes.Add("层级变化后已保留当前文字窗口的阅读位置。");
         }
         if (failed.Length > 0 && accepted.Scene?.Allows(afterWorking, accepted with { Layers = [] }) == false)
         {
+            foreach (var move in accepted.Moves) geometryGuards[move.Window.Handle] = "reference-protected";
             accepted = accepted with { Moves = [] };
             notes.Add("层级未完全实现，已保留后台参照窗的可见区域。");
         }
+        long geometryStart = Stopwatch.GetTimestamp();
         bool deferMoves = CanDeferMoves(accepted.Moves);
         bool interrupted = InteractionChanged(automaticForeground) ||
             allowsMove != null && accepted.Moves.Any(m => !allowsMove(m));
         if (interrupted)
         {
+            foreach (var move in accepted.Moves) geometryGuards[move.Window.Handle] = "input-changed";
             accepted = accepted with { Moves = [] };
             notes.Add("检测到新的手动调整，未覆盖窗口位置。");
         }
@@ -106,13 +134,15 @@ public sealed partial class WindowManager
             accepted = accepted with { Moves = accepted.Moves.Where(m => !refused.Contains(m.Window.Handle)).ToArray() };
         }
         return new(accepted, notes.ToArray()) { Failures = failures, Interrupted = interrupted || readingChanged,
-            FirstGeometrySubmittedTick = firstSubmit, GestureWindowSubmittedTick = gestureSubmit };
+            FirstGeometrySubmittedTick = firstSubmit, GestureWindowSubmittedTick = gestureSubmit,
+            PreflightMs = preflightMs, LayersMs = layersMs, GeometryMs = Stopwatch.GetElapsedTime(geometryStart).TotalMilliseconds,
+            LayerSubmissions = layerSubmissions.ToArray(), GeometryGuards = geometryGuards };
     }
 
     public string[] ApplyLayers(IReadOnlyList<WindowLayerOrder> orders, IReadOnlyDictionary<nint, RectI>? targetRects = null) =>
         ApplyLayers(orders, targetRects, null);
 
-    private string[] ApplyLayers(IReadOnlyList<WindowLayerOrder> orders, IReadOnlyDictionary<nint, RectI>? targetRects, nint? automaticForeground)
+    private string[] ApplyLayers(IReadOnlyList<WindowLayerOrder> orders, IReadOnlyDictionary<nint, RectI>? targetRects, nint? automaticForeground, List<LayerSubmission>? submissions = null)
     {
         var notes = new List<string>();
         foreach (var order in orders)
@@ -120,26 +150,34 @@ public sealed partial class WindowManager
             var current = Capture();
             if (InteractionChanged(automaticForeground) || !WindowLayerSafety.CanReorder(order.FrontToBack, current, targetRects))
             {
+                submissions?.Add(new(order, "guarded"));
                 notes.Add("层级未执行：窗口状态改变或被其他窗口隔开。");
                 continue;
             }
             var originalOrder = current.Where(w => order.FrontToBack.Any(d => d.Handle == w.Handle)).OrderBy(w => w.ZOrder).ToArray();
             InvalidateCache();
-            var succeeded = SetOrder(order.FrontToBack, automaticForeground);
+            var succeeded = SetOrder(order.FrontToBack, automaticForeground, out int? error);
             var actual = Capture();
             if (!succeeded || !WindowLayerSafety.MatchesOrder(order, actual))
             {
-                if (!InteractionChanged(automaticForeground) && WindowLayerSafety.CanReorder(originalOrder, actual))
-                    _ = SetOrder(originalOrder, automaticForeground);
+                bool canRestore = !InteractionChanged(automaticForeground) && WindowLayerSafety.CanReorder(originalOrder, actual);
+                bool restored = canRestore && SetOrder(originalOrder, automaticForeground, out _) &&
+                    WindowLayerSafety.MatchesOrder(new(originalOrder), Capture());
+                submissions?.Add(new(order, restored ? "restored" : canRestore ? "restore-failed" : "restore-blocked", error));
                 notes.Add("层级调用未全部成功，已在安全条件允许时恢复原顺序。");
             }
-            else notes.Add("组内层级已核对，未设置永久置顶。");
+            else
+            {
+                submissions?.Add(new(order, "submitted"));
+                notes.Add("组内层级已核对，未设置永久置顶。");
+            }
         }
         return notes.ToArray();
     }
 
-    private static bool SetOrder(IReadOnlyList<WindowSnapshot> order, nint? automaticForeground)
+    private static bool SetOrder(IReadOnlyList<WindowSnapshot> order, nint? automaticForeground, out int? error)
     {
+        error = null;
         // Following members move behind their desired predecessor, preserving external neighbors.
         // No HWND_TOPMOST, foreground activation or cross-monitor promotion is used.
         for (var i = 1; i < order.Count; i++)
@@ -148,7 +186,11 @@ public sealed partial class WindowManager
             if (InteractionChanged(automaticForeground) || !StillNormal(window) || !StillNormal(predecessor)) return false;
             AutomationGuard.Mark(window.Handle);
             if (!NativeMethods.SetWindowPos(window.Handle, predecessor.Handle, 0, 0, 0, 0,
-                0x0001 | 0x0002 | NativeMethods.SwpNoActivate | NativeMethods.SwpNoOwnerZOrder)) return false;
+                0x0001 | 0x0002 | NativeMethods.SwpNoActivate | NativeMethods.SwpNoOwnerZOrder))
+            {
+                error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return false;
+            }
         }
         return true;
     }

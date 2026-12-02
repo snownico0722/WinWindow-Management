@@ -279,9 +279,12 @@ internal static partial class IntentLayoutPlanner
                 // Finish useful geometry in this call, but freeze task evidence, content demand,
                 // safety floors and movement origin. Never learn or re-infer from our own output.
                 // This is bounded candidate lookahead, not repeated native window application.
+                portfolio.CompletionStop = localOnly ? "single-window-authority" : group.Length is < 2 or > 8 ? "group-size" :
+                    best.Kind == "keep" ? "keep-won" : "generation-budget";
                 if (!localOnly && group.Length is >= 2 and <= 8)
                 for (var generation = 1; generation <= (wholeDisplay ? 3 : 2) && best.Kind != "keep"; generation++)
                 {
+                    portfolio.GenerationPasses++;
                     var seed = best;
                     var completion = new List<Candidate>();
                     AddGroupLayouts(completion, seed.Rects);
@@ -291,7 +294,8 @@ internal static partial class IntentLayoutPlanner
                     AddOverlapping(completion, group, seed.Rects, area);
                     foreach (var proposal in completion)
                         if (portfolio.Offer(proposal)) Evaluate(proposal, generation);
-                    if (ReferenceEquals(seed, best)) break;
+                    if (ReferenceEquals(seed, best))
+                    { portfolio.CompletionStop = "no-improvement"; break; }
                 }
 
                 // 从实际胜出的方案中逐窗试着保留一组原边界。联合解决遮挡仍然可选；没有额外收益的横移或邻窗联动可被删掉。
@@ -475,7 +479,8 @@ internal static partial class IntentLayoutPlanner
                     PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
                 var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * minimumThreshold,
                     groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
-                    continuation, continuationBudget: .25 * minimumThreshold);
+                    continuation, continuationBudget: .25 * minimumThreshold,
+                    audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
                 best = decision.Chosen;
                 for (var i = 0; i < group.Length; i++)
                 {

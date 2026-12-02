@@ -905,13 +905,19 @@ internal static class SmokeTests
         var coverage = new NeatWin.Core.FocusCoverage(tick, tick + 1, 1, 2, "observed", [new(tick + 1, 2)], 0, null, null);
         recorder.AppendFocusBoundary("fixture", "export", coverage);
         recorder.AppendGestures(new(1, "fixture", DateTimeOffset.UtcNow, [], 0));
+        using var diagnostics = new NeatWin.Reference.LayoutDiagnosticWriter(recorder);
+        var scheduledId = Guid.NewGuid();
+        diagnostics.Enqueue("layout-lifecycle", new LayoutDiagnostic("fixture", tick, DateTimeOffset.UtcNow, "queued", scheduledId, 1));
+        diagnostics.Enqueue("layout-lifecycle", new LayoutDiagnostic("fixture", tick + 1, DateTimeOffset.UtcNow, "desktop-focus", scheduledId, 1));
+        diagnostics.Flush();
         var path = Path.Combine(root, "activity-fixture.zip");
-        recorder.ExportRecords(path);
+        recorder.ExportRecords(path, diagnostics.Coverage());
         using (var archive = System.IO.Compression.ZipFile.OpenRead(path))
             Assert(archive.Entries.Any(e => e.Name.StartsWith("activity-")) && archive.Entries.Any(e => e.Name.StartsWith("gestures-")) &&
                 archive.Entries.Any(e => e.Name.StartsWith("focus-")) && archive.GetEntry("identity.key") == null &&
-                archive.GetEntry("compiled-rules.json") != null && archive.GetEntry("layout-guide.md") != null,
-                "export includes activity but excludes the installation identity secret");
+                archive.GetEntry("compiled-rules.json") != null && archive.GetEntry("layout-guide.md") != null &&
+                archive.GetEntry("layout-coverage.json") != null && archive.Entries.Any(e => e.Name.StartsWith("layout-lifecycle-")),
+                "export includes activity and queued diagnostics but excludes the installation identity secret");
         recorder.Clear();
     }
 

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace NeatWin.Core;
 
 // Only geometry crosses the worker boundary. Attention, exclusions, visibility, gesture speed,
@@ -116,19 +118,23 @@ internal sealed class GesturePreviewDesktop(IReadOnlyList<WindowSnapshot> window
 internal sealed class GesturePreviewCache
 {
     private sealed record Session(Lazy<GesturePreviewDesktop> Desktop, SmartTidyStrength Strength);
-    private sealed record Request(Session Session, ManualWindowGesture Frame, long Tick);
+    private sealed record Request(Session Session, ManualWindowGesture Frame, long Tick, long Enqueued);
     private readonly object _gate = new();
     private Session? _session;
     private Request? _pending;
     private GesturePreview? _ready;
     private Task? _worker;
     private long _lastSample;
+    private double? _queueMs, _computeMs;
+    private int _replaced;
+    internal RecordedGesturePreview LastTake { get; private set; } = new("not-requested");
 
     internal void Begin(SmartTidyStrength strength, Func<GesturePreviewDesktop> capture)
     {
         lock (_gate)
         {
             _ready = null; _pending = null;
+            _queueMs = _computeMs = null; _replaced = 0;
             _session = new(new(capture), strength);
         }
     }
@@ -144,7 +150,8 @@ internal sealed class GesturePreviewCache
                 return Task.CompletedTask;
             }
             // 拖动时鼠标事件可能快过求解。只保留最新的待算位置，避免松手后还要等后台算完一串已经经过的坐标。
-            _pending = new(_session, frame, now);
+            if (_pending != null) _replaced++;
+            _pending = new(_session, frame, now, Stopwatch.GetTimestamp());
             return _worker ??= Task.Run(Work);
         }
     }
@@ -164,6 +171,7 @@ internal sealed class GesturePreviewCache
                     continue;
                 }
             }
+            long started = Stopwatch.GetTimestamp();
             GesturePreview? candidate = null;
             try
             {
@@ -177,6 +185,8 @@ internal sealed class GesturePreviewCache
             lock (_gate)
             {
                 if (!ReferenceEquals(work.Session, _session) || _pending != null) continue;
+                _queueMs = Stopwatch.GetElapsedTime(work.Enqueued, started).TotalMilliseconds;
+                _computeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 _ready = candidate;
                 _lastSample = work.Tick;
             }
@@ -187,12 +197,18 @@ internal sealed class GesturePreviewCache
     {
         GesturePreview? ready;
         long lastSample;
+        RecordedGesturePreview result;
         lock (_gate)
         {
             lastSample = _lastSample;
-            ready = _ready; _ready = null; _session = null; _pending = null;
+            ready = _ready;
+            result = new(ready != null ? "available" : _pending != null || _worker != null ? "still-pending" :
+                _computeMs.HasValue ? "no-candidate" : "not-offered", _queueMs, _computeMs, Replaced: _replaced);
+            _ready = null; _session = null; _pending = null;
         }
-        return ready?.Matches(gesture, live, foreground, now, lastSample) == true ? ready : null;
+        bool valid = ready?.Matches(gesture, live, foreground, now, lastSample) == true;
+        LastTake = ready != null && !valid ? result with { Outcome = "stale-or-different-desktop" } : result;
+        return valid ? ready : null;
     }
 
     internal void Clear()

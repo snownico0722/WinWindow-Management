@@ -25,6 +25,7 @@ ContinuingLayoutChecks.Run(Check);
 GeneralLayoutChecks.Run(Check);
 GesturePreviewChecks.Run(Check);
 StandardWorkspaceChecks.Run(Check);
+WorkspaceTimingChecks.Run(Check);
 SurfaceAndSolverV4Checks.Run(Check);
 var home = new RectI(560, 100, 810, 700);
 WindowSnapshot Window(int id, RectI rect) => new(id, rect, rect, area, 1, default, true, id == 1, true, id - 1, 96, (uint)id);
@@ -1098,16 +1099,20 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
             // Fingerprint only request-time inputs shared by A/B. Later frames and
             // gestures label the observation and never enter this prediction.
             var inputFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                new { run.Before, run.Trigger, run.Signals, run.Strength, run.FullDesktop })));
+                run.Input == null ? (object)new { run.Before, run.Trigger, run.Signals, run.Strength, run.FullDesktop } : run.Input)));
             bool shellForeground = run.Trigger.StartsWith("automatic-", StringComparison.Ordinal) &&
                 WindowClassification.IsSystemSurface(frame.Windows.FirstOrDefault(w => w.Foreground)?.Identity?.ClassName);
             var areas = frame.Windows.Select(w => w.WorkArea).Distinct().ToArray();
             bool explicitRun = run.Trigger == "explicit";
             bool localOpening = run.Trigger == "automatic-opening";
             if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
-            foreach (bool assumeResizable in new[] { true, false })
+            var exact = overrideRules == null && run.Input is { Context: not null, WindowIds: not null } recorded &&
+                recorded.WindowIds.Length == recorded.Desktop.Length ? recorded : null;
+            var ids = exact?.Desktop.Select((w, i) => (w.Handle, Id: exact.WindowIds![i])).ToDictionary(p => p.Handle, p => p.Id);
+            int DisplayId(nint handle) => ids == null ? (int)handle : ids.GetValueOrDefault(handle);
+            foreach (bool assumeResizable in exact == null ? new[] { true, false } : new[] { true })
             {
-                var desktop = TaskSurfaces.ResolveLocalRoots(frame.Windows.OrderBy(w => w.ZOrder).Select(w => new WindowSnapshot(w.Id, w.Rect, w.Rect,
+                var desktop = exact?.Desktop ?? TaskSurfaces.ResolveLocalRoots(frame.Windows.OrderBy(w => w.ZOrder).Select(w => new WindowSnapshot(w.Id, w.Rect, w.Rect,
                     w.WorkArea, Array.IndexOf(areas, w.WorkArea) + 1, default, w.Resizable ?? (assumeResizable && w.Manageable),
                     w.Foreground, w.Manageable && !w.LocalSurface, w.ZOrder, w.Dpi, IsTopmost: w.Topmost,
                     SurfaceState: w.LocalSurface ? null : w.SurfaceState) { Owner = w.OwnerId }).ToArray());
@@ -1135,12 +1140,22 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                 ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                 var fullDesktop = run.FullDesktop ?? explicitRun;
                 var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
-                var plan = shellForeground ? new IntentLayoutPlan([], [], []) : LayoutDispatch.Create(explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening : LayoutRoute.Smart,
-                    workingSet, new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced), null, desktop, ctx);
+                var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening : LayoutRoute.Smart;
+                var replayOptions = run.Input?.Options ?? new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced);
+                if (exact != null)
+                {
+                    ctx = exact.Context! with { Diagnostics = new(TraceCandidateAxes: true),
+                        DisableContinuation = continuation.HasValue ? !continuation.Value : exact.Context!.DisableContinuation };
+                    displays = ctx.Displays ?? displays;
+                    workingSet = exact.Visible();
+                    replayRoute = exact.Route;
+                }
+                var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
+                    LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                 if (searchPositions && !shellForeground && !frame.Truncated && !localOpening && (explicitRun || run.Trigger == "automatic-workspace"))
                 {
                     var expanded = LayoutDispatch.Create(explicitRun ? LayoutRoute.ManualAlgorithm : LayoutRoute.Smart,
-                        workingSet, new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced), null, desktop,
+                        workingSet, replayOptions, run.Input?.Reference, desktop,
                         ctx with { SearchReplayPositions = true });
                     var standardWindows = TaskLayoutSession.Project(desktop, plan);
                     var expandedWindows = TaskLayoutSession.Project(desktop, expanded);
@@ -1152,7 +1167,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                         InputFingerprint = inputFingerprint, assumeResizable,
                         Candidates = expanded.Groups.Sum(g => g.Candidates.Count(c => c.Kind == "replay-translation")),
                         Changed = !standardWindows.Select(w => (w.VisualRect, w.ZOrder)).SequenceEqual(expandedWindows.Select(w => (w.VisualRect, w.ZOrder))),
-                        Windows = standardWindows.Zip(expandedWindows, (a, b) => new { Id = (int)a.Handle, Standard = a.VisualRect,
+                        Windows = standardWindows.Zip(expandedWindows, (a, b) => new { Id = DisplayId(a.Handle), Standard = a.VisualRect,
                             Expanded = b.VisualRect, StandardLayer = a.ZOrder, ExpandedLayer = b.ZOrder,
                             StandardReading = Reading(a, standardWindows), ExpandedReading = Reading(b, expandedWindows) }),
                         StandardContinuations = plan.Groups.Count(g => g.Portfolio?.Continuation != null),
@@ -1172,7 +1187,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     int matched = 0;
                     foreach (var edit in followups)
                     {
-                        if (edit.WorkArea.IsEmpty || projected.FirstOrDefault(w => w.Handle == edit.WindowId) is not { } predicted)
+                        if (edit.WorkArea.IsEmpty || projected.FirstOrDefault(w => DisplayId(w.Handle) == edit.WindowId) is not { } predicted)
                             continue;
                         var r = predicted.VisualRect;
                         horizontal += (Math.Abs(r.X + r.Width / 2d - edit.End.X - edit.End.Width / 2d) +
@@ -1189,23 +1204,23 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     }
                 }
                 Console.WriteLine(JsonSerializer.Serialize(new { run.Session, run.RequestId, run.Trigger, assumeResizable, frame.Truncated,
-                    BeforeTime = frame.Time, InputFingerprint = inputFingerprint, SuspendedForShell = shellForeground,
+                    BeforeTime = frame.Time, InputFingerprint = inputFingerprint, CapturedSolverInput = exact != null, SuspendedForShell = shellForeground,
                     BarEvidence = run.Signals?.BrowserBars?.Decision ?? (run.Signals?.Video != null ? "legacy-bars-only" : null),
                     VerifiedTaskRepeat = run.Signals?.VerifiedTaskRepeat == true,
                     ProjectedWindows = desktop.Zip(projected, (before, after) =>
-                        new { Id = (int)before.Handle, Before = before.VisualRect, Rect = after.VisualRect }),
+                        new { Id = DisplayId(before.Handle), Before = before.VisualRect, Rect = after.VisualRect }),
                     run.GestureTiming, run.ShadowReplay, ObservedReleaseDetails = edits.Releases.GetValueOrDefault((run.Session, run.RequestId))?
                         .OrderBy(g => g.Tick).Select(g => new { g.GestureId, g.WindowId, g.AutomationMarked, ElapsedMs = g.Prior!.ElapsedMs, g.Change }),
                     RecordedManualFollowups = followups?.Count, RecordedUndoOfThisRequest =
                         edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
                     HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
-                    Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => (int)w.Handle)),
-                    SceneEffects = plan.Scene?.Effects(projected, h => (int)h),
-                    EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, h => (int)h) ?? [],
+                    Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
+                    SceneEffects = plan.Scene?.Effects(projected, DisplayId),
+                    EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, DisplayId) ?? [],
                     Roles = (ctx.WindowHints ?? []).Where(h => h.Role != WindowUseRole.Unknown || h.FloatingAffinity > 0 || h.TextFocus)
-                        .Select(h => new { Id = (int)h.Handle, Role = h.Role.ToString(), h.FloatingAffinity, h.TextFocus }),
+                        .Select(h => new { Id = DisplayId(h.Handle), Role = h.Role.ToString(), h.FloatingAffinity, h.TextFocus }),
                     Moves = plan.Moves.Select(m => new { Id = (int)m.Window.Handle, Before = m.Window.VisualRect, After = m.TargetVisualRect }),
-                    CandidateGroups = plan.Groups.Select(g => new { Ids = g.Handles.Select(h => (int)h), g.Selected, g.AxisCoverage, Limits = g.Task?.Limits,
+                    CandidateGroups = plan.Groups.Select(g => new { Ids = g.Handles.Select(DisplayId), g.Selected, g.AxisCoverage, Limits = g.Task?.Limits,
                         Relations = g.Task?.Relations, Objectives = g.Task?.Objectives, g.Portfolio,
                         HeldAxes = g.Candidates.Where(c => c.Held != null).Select(c => new { c.Held, c.Rejection }) }),
                     Selected = plan.Groups.Select(g => g.Selected) }));

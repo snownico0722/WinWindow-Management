@@ -98,6 +98,8 @@ internal sealed class PointerApproach
         _published = aim;
     }
 
+    internal long Expires(PointerAim aim) => aim.Tick + _validFor + 1;
+
     internal PointerAim? Current(long now) =>
         _published != null && now >= _publishedAt && now - _published.Tick <= _validFor ? _published : null;
 

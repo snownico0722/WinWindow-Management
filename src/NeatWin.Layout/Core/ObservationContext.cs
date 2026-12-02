@@ -43,7 +43,10 @@ public sealed record LayoutRunObservation(int Version, string Session, string Re
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     SceneEffect[]? ActualSceneEffects = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    RecordedShadowFinding[]? ShadowReplay = null)
+    RecordedShadowFinding[]? ShadowReplay = null,
+    Guid? LayoutId = null, int? Attempt = null, RecordedLayoutInput? Input = null, LayoutStageTiming? Timing = null,
+    RecordedWindowExecution[]? Execution = null, string? SubmitGuard = null, double? PreflightMs = null,
+    double? LayersMs = null, double? GeometryMs = null)
 {
     internal const int ContinuationVersion = 18;
     internal const int CurrentVersion = ContinuationVersion;

@@ -68,6 +68,10 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     IReadOnlyDictionary<nint, string>? Activities = null, IReadOnlyDictionary<nint, LayoutAttention>? Attention = null,
     nint GestureAnchor = default, RectI? GestureTarget = null)
 {
+    // JSON 通过属性恢复原生句柄，避免序列化器把可选 IntPtr 构造参数的元数据零值当作 int。
+    [System.Text.Json.Serialization.JsonConstructor]
+    internal TaskLayoutContext() : this(Profile: null) { }
+
     // A workspace event can still carry the last gesture as an anchor without granting
     // another placement adjustment. Live and replay callers set this from the event kind.
     internal IReadOnlyDictionary<nint, string>? InstanceUses { get; init; }
