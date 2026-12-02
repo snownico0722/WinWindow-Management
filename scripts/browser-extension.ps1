@@ -1,24 +1,35 @@
 param(
     [string]$WinWindowExe,
     [string[]]$ExtensionId,
-    [switch]$Remove
+    [switch]$Remove,
+    [switch]$Dev,
+    [ValidateSet('Chrome', 'Edge')]
+    [string[]]$Browser = @('Chrome', 'Edge')
 )
 
 $ErrorActionPreference = 'Stop'
 $hostName = 'com.winwindow.browser'
-$directory = Join-Path $env:LOCALAPPDATA 'WinWindow-Management\Layout\BrowserBridge'
+$profileDirectory = if ($Dev) { 'WinWindow-Management-dev' } else { 'WinWindow-Management' }
+$directory = Join-Path $env:LOCALAPPDATA "$profileDirectory\Layout\BrowserBridge"
 $manifest = Join-Path $directory 'native-host.json'
-$registrations = @(
-    'HKCU:\Software\Google\Chrome\NativeMessagingHosts',
-    'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts'
-)
+$roots = @{
+    Chrome = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts'
+    Edge = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts'
+}
+$registrations = $Browser | Select-Object -Unique | ForEach-Object { $roots[$_] }
 
 if ($Remove) {
     foreach ($root in $registrations) {
         $key = Join-Path $root $hostName
-        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }
+        if ((Test-Path -LiteralPath $key) -and (Get-Item -LiteralPath $key).GetValue('') -eq $manifest) {
+            Remove-Item -LiteralPath $key
+        }
     }
-    if (Test-Path -LiteralPath $manifest) { Remove-Item -LiteralPath $manifest }
+    $stillRegistered = $roots.Values | ForEach-Object {
+        $key = Join-Path $_ $hostName
+        (Test-Path -LiteralPath $key) -and (Get-Item -LiteralPath $key).GetValue('') -eq $manifest
+    }
+    if ($true -notin $stillRegistered -and (Test-Path -LiteralPath $manifest)) { Remove-Item -LiteralPath $manifest }
     Write-Host 'WinWindow browser host removed. Restart WinWindow to close the connection.'
     return
 }
@@ -43,4 +54,4 @@ foreach ($root in $registrations) {
     [void](New-Item -Path $key -Force)
     Set-Item -Path $key -Value $manifest
 }
-Write-Host 'WinWindow browser host registered for Chrome and Edge. Restart WinWindow and reload the extension.'
+Write-Host "WinWindow browser host registered for $($Browser -join ', '). Restart WinWindow and reload the extension."

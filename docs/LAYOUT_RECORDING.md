@@ -230,6 +230,12 @@ Smart v2.4 的普通候选可在 `Breakdown.Interruption` 查看已经计入总�
 
 在快照的 `interactions-snapshot.jsonl` 或长期记录的 `interactions-*.jsonl` 中筛选 `Kind = "pointer-prediction"`。每条对应一次被观测的物理鼠标左键按下。外层 `Tick`、`Point`、`Handle`、`ProcessId` 来自按下事件。窗口身份取当时命中控件所属的根窗。内层 `PointerPrediction` 仅使用按下之前已发布且仍有效的预测。长期记录暂停时，已开启的快照追溯和正在采集的快照仍可保留事件。
 
+外层 `Frame` 是消息派发时读取的原始命中窗外框。长期录制的 `pointer-stream-*.jsonl` 保存完整的 `pointer-click` 和 `pointer-settled` 片段，独立保留至多 30 天、512 MiB。关闭自动整理和使用仅松手整理时，已启用的录制照常收集。点击通过 `PointerMotion.ClickSequence` 关联普通交互流中的 `pointer-prediction`。
+
+`PointerMotion.Samples` 保留从开始移动到点击前或停稳的实际采样时刻和坐标。长段保留起点与最新尾段，并标记中段抽稀。`TravelPixels` 是采样累计路程。近 160 毫秒才进入实时推断，采样断档会使该段速度未知。源窗有独立的原始句柄、PID 和 DPI。停稳未点表示在观察窗内未收到左键按下，仍保存实际命中窗。它可能是悬停或较迟的点击。
+
+`PointerMotion.Geometry` 保存工作区观测中的可见外框、DPI、工作区和上层遮挡。稳定桌面的几何可以长时间复用。窗口变化后、命中不一致或无法确定时，该字段留空。分析输出的 `PointerApproach` 按会话汇总轨迹、几何覆盖、命中率和提前量。`MotionSampleGapMs` 衡量相邻移动点的实际间隔，定时器请求间隔为 16 毫秒。
+
 提交前因落点冲突而推迟布局时，另记一条 `pointer-layout-deferred`，保留决定时刻、预测窗口的句柄和 PID 及预计落点。可按会话、时刻和窗口身份与后续按下对照。这条记录只证明整理曾推迟，点击覆盖率和准确率均以实际按下为准。
 
 | `Outcome` | 含义 |
@@ -242,6 +248,21 @@ Smart v2.4 的普通候选可在 `Breakdown.Interruption` 查看已经计入总�
 快照 `summary.txt` 的 `Covered/labeled` 为 (hit + miss) / (hit + miss + abstained)。分母包括记录到的前台及其他已知根窗上的左键按下，因此它衡量的是所有已标注按下中的预测覆盖率。`Correct/guessed` 为 hit / (hit + miss)。两项均排除 unlabeled，分母为零表示没有可评估的样本。
 
 有预测时，`PredictedHandle` 和 `PredictedProcessId` 标识预测窗口，`PredictedPoint` 是当时估计的屏幕落点。`SampleTick` 为最近一次贡献轨迹的移动采样时刻。`FirstIssuedTick` 为同一段轨迹首次实际发布该目标预测的时刻。`LeadMs` 等于按下的 `Tick` 减去 `FirstIssuedTick`，连续更新同一目标不会重算起点。摘要给出命中样本的提前量中位数。复验时一起报告覆盖率、准确率和样本数，并查看快照的交互丢弃计数。旧录制和未捕获时段不提供这组指标。
+
+### 拟合与回放个人鼠标习惯
+
+```text
+python analyze_recording.py fit-mouse Discovery.zip Validation.zip -o compiled-rules.json --report mouse-fit.json
+dotnet run --project tests/LayoutModel -c Release -- --validate compiled-rules.json
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy legacy Validation.zip > legacy.txt
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy shared Validation.zip > shared.txt
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy personal Validation.zip compiled-rules.json > personal.txt
+python analyze_recording.py compare shared.txt personal.txt -o mouse-comparison.json
+```
+
+`fit-mouse` 保留首份导出中的其他规则。可用 `--base-rules` 指定起始规则。多个会话时留出最后一个会话，只有一个会话时按完整运动段顺序留出后段。工具按实际露出比例校准顶栏、左缘、右缘和正文四区的落点分布，从已观测的鼠标跨窗距离估计舒适和上限分位，并对制动比与三态线性模型做留出对照。分类和热区参数需在留出数据上通过对照。切换距离需要有足够的留出跨窗点击，并核对两个分位数的覆盖。距离上限只参与软计价。日志无法测出用户何时选择键盘切窗。
+
+整理输入中的 `MouseFeatures`、`MousePhase`、`MousePoint` 和 `MouseProfile` 保存求解当时实际读到的证据。`Decision.Mouse` 和 `UnadjustedWaitMs` 记录调度器采用的概率及原等待。应用的 `--replay --mouse-policy` 和布局模型程序的 `--mouse-policy` 共用一个入口。三个策略选择使用同一请求的几何和已有非鼠标规则。回放比较候选结果，Windows 的实际提交时延和误点率仍由现场录制测量。
 
 ## 第 12 版整理请求
 
@@ -311,3 +332,25 @@ Smart v3.7 的决策可在 `Signals.StandardWorkspace` 核对标准档的可动�
 - `timing-sample` 保存调度先验、个性化权重、真实续接间隔及删失。分析工具按同一观测比较旧等待、通用等待和个人等待，属于离线时标对照。用户在改用其他调度策略后的真实行为需由安装后记录检验。
 - 后台影子回放保存批次、来源请求和松手、排队和求解耗时、基线和替代目标以及发布的规则。规则被采用时可通过求解输入中的批次编号关联。行为学习事件补记规则的状态转移和等待参数变化。长期导出含行为拟合状态及本地时间模型。
 - `layout-coverage.json` 保存实际打包的流、未能复制的轮换段、本进程轮换计数和诊断队列丢弃或写入失败。快照时间线头部保存诊断事件容量计数。分析脚本先汇总分会话、分流覆盖和计划、生命周期、实际验证的关联缺口，再报告时长分位数。
+
+### 从应用执行离线回放
+
+已安装运行时的标准版和自包含版均可从终端启动回放。PowerShell 可用 `Start-Process` 等待退出并保存原样输出。
+
+```powershell
+Start-Process .\WinWindow-win-x64.exe -ArgumentList '--replay', 'Recorder.zip' -Wait -NoNewWindow -RedirectStandardOutput replay.jsonl -RedirectStandardError replay-error.txt
+```
+
+追加 `--session-rollout` 到 `--replay` 与 ZIP 路径之间可连续回放。系统会在实际历史外框连续时传播反事实坐标，手动拖动、窗口消失或工作区变化时以新观测为准。焦点、输入和层序来自原记录，模拟不验证窗口是否接受原生提交。请求与原规则的逐步对照仍可使用原有命令。新增记录中的 `Signals.InteractionCells` 和 `Input.Context.InteractionCells` 保存有效的 4×4 交互分布。
+
+## 个人规则 v8 与合成验证
+
+v8 同时支持 `Mouse` 和 `AppSlots` 中的 `CenterBand`、`WidthBand`、`HeightBand` 及 4×4 `CellWeights`。两类参数可在同一份文件导入。先用 `propose` 得到经过回放的摆放规则，再将它作为 `fit-mouse --base-rules` 的起始文件，可以保留已有摆放规则。同应用的多个窗口可以按宽度明显分离或本次确认的打开关系区分。场景可用 `ReferenceApps` 指定多扇可唯一匹配的后台参照窗。已有 v1–v7 文件继续可导入。新录制的 `ClientClick` 来自 Windows 客户区边界。旧录制缺少这个字段时，点击不会用于学习热区。
+
+```powershell
+python .\export\analyze_recording.py propose Recorder.zip --replay-command .\WinWindow.exe --replay-command=--replay --rules-output compiled-rules.json -o evidence.json
+```
+
+按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。只有实际移动或缩放过的轴才能为对应字段投票。同一次试摆在时间切分前合并。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时只写出留出回放中命中且有对应测量的规则。证据缺口记录在 `ReplayValidation.PendingRules`，移除这些规则后重新验证可导入的组合。多窗保护的候选需要在重复的主任务中观测到每个参照窗的实际操作，并在独立的留出段观察到同类共同工作。单纯同时可见的窗只为几何提供背景。省略引擎时，报告带有待评审候选，`ReplayValidation.Status` 为 `not-run`，`--rules-output` 需要引擎验证通过才产生文件。
+
+静态和连续回放中的 `RecordedLayerReturns` 仅统计按会话与请求 ID 关联的历史切回，可用来查看用户在实际布局上做过的后续动作。

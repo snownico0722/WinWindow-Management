@@ -102,6 +102,7 @@ public sealed record LayoutFocus(nint Main, nint Companion, int Switches, string
     nint[]? NavigationAncestors = null, NavigationHop[]? Navigation = null)
 {
     internal bool? OpeningResidentLeft => Evidence switch { "opening-resident-left" => true, "opening-resident-right" => false, _ => null };
+    internal bool IsConfirmedWorkingPair => Evidence == "recent-switch-pair" && Switches >= 2;
     public bool IsNavigationAncestor(nint handle) => NavigationAncestors?.Contains(handle) == true;
 }
 
@@ -142,6 +143,18 @@ public sealed class ForegroundHistory
     private readonly Dictionary<(nint Handle, uint Pid), WindowBirth> _created = [];
     private readonly Dictionary<(nint Handle, uint Pid), long> _shown = [];
     private readonly List<(nint Handle, uint Pid, long Time)> _clicks = [];
+    private (nint Source, uint Pid, long Tick)? _clipboardChange;
+    private (nint Source, uint SourcePid, nint Target, uint TargetPid, long Tick)? _possibleDataHandoff;
+
+    internal void ClipboardChanged(nint source, uint pid, long now)
+    {
+        lock (_visits) _clipboardChange = (source, pid, now);
+    }
+
+    internal void CrossWindowGesture(nint source, uint sourcePid, nint target, uint targetPid, long now)
+    {
+        lock (_visits) _possibleDataHandoff = (source, sourcePid, target, targetPid, now);
+    }
 
     // A show/restore/Alt-Tab is not a birth. Bind only the first foreground visit in this HWND lifetime.
     public void Created(nint handle, uint pid, long now)
@@ -555,7 +568,7 @@ public sealed class ForegroundHistory
         lock (_visits) return _clicks.Any(c => c.Handle == w.Handle && c.Pid == w.ProcessId && tick - c.Time is >= 0 and <= 1500);
     }
 
-    internal void Interact(nint handle, uint pid, long now, bool click = false)
+    internal void Interact(nint handle, uint pid, long now, bool click = false, bool clientHandoffClick = false)
     {
         if (handle == 0 || pid == 0 || pid == Environment.ProcessId) return;
         lock (_visits)
@@ -565,6 +578,13 @@ public sealed class ForegroundHistory
             _input[(handle, pid)] = now;
             if (click)
             {
+                if (clientHandoffClick && _clipboardChange is { } copy && copy.Source != handle &&
+                    now - copy.Tick is >= 0 and <= RecentInputMilliseconds)
+                {
+                    // 一次剪贴板变化最多关联第一个随后操作的窗口。停留、滚动及跨到第三扇都不会续写这条证据。
+                    _clipboardChange = null;
+                    _possibleDataHandoff = (copy.Source, copy.Pid, handle, pid, now);
+                }
                 _clicks.Add((handle, pid, now));
                 if (_clicks.Count > 64) _clicks.RemoveAt(0);
             }
@@ -710,9 +730,14 @@ public sealed class ForegroundHistory
     public LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now) => Resolve(windows, now, out _);
 
     internal LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now, out Dictionary<nint, LayoutAttention> attention)
+        => Resolve(windows, now, out attention, out _);
+
+    internal LayoutFocus Resolve(IReadOnlyList<WindowSnapshot> windows, long now, out Dictionary<nint, LayoutAttention> attention,
+        out nint handoffScorePeer)
     {
         lock (_visits)
         {
+            handoffScorePeer = 0;
             var valid = windows.Where(w => w.IsManageable).ToDictionary(w => w.Handle);
             bool IsLive((nint Handle, uint Pid, long Time) v) =>
                 valid.TryGetValue(v.Handle, out var w) && w.ProcessId == v.Pid;
@@ -858,6 +883,13 @@ public sealed class ForegroundHistory
                 (ranked.Length == 1 || ranked[1].Score < best.Score * .8);
             if (clear) return new(main, best.Peer, best.Count);
 
+            if (hasForeground && _possibleDataHandoff is { } transfer && transfer.Target == main &&
+                now - transfer.Tick is >= 0 and <= RecentInputMilliseconds &&
+                valid.TryGetValue(transfer.Source, out var donor) && donor.ProcessId == transfer.SourcePid &&
+                valid[main].ProcessId == transfer.TargetPid && donor.MonitorHandle == monitor &&
+                donor.WorkArea == valid[main].WorkArea)
+                handoffScorePeer = donor.Handle;
+
             // A first transition supports access to the source, even before repeated switches
             // demonstrate joint use. The weak role expires as attention settles on the new task.
             if (foregroundVisit >= 0 && foregroundVisit == _visits.Count - 1 &&
@@ -972,7 +1004,7 @@ public static class LayoutHabits
 
     private static int EditTolerance(uint dpi) => Math.Max(3, (int)Math.Round(4 * dpi / 96d));
 
-    private static HabitAxes EditedAxes(WindowAdjustmentObservation o)
+    internal static HabitAxes EditedAxes(WindowAdjustmentObservation o)
     {
         if (o.StartWorkArea != o.WorkArea) return HabitAxes.None;
         int tolerance = EditTolerance(o.Dpi);

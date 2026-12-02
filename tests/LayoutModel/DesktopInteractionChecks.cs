@@ -72,6 +72,31 @@ internal static class DesktopInteractionChecks
         check(JsonSerializer.Deserialize<WorkspaceFrame>(JsonSerializer.Serialize(frame))!.Windows.Single().Identity == identity,
             "raw identity, including case, full path and title, survives the recording round trip");
 
+        var content = new RectI(170, 90, 1041, 757);
+        var reference = Host(10, content);
+        var cellHistory = new DesktopInteractionHistory();
+        var right = new PointI(content.Right - 25, content.Top + 352);
+        for (var i = 0; i < 5; i++)
+            cellHistory.Pointer("left-down", 10, 17, 3000 + i * 100, i, right, content);
+        check(cellHistory.ReadCellWeights([reference], 3500) == null, "non-client clicks do not create empirical exposure evidence");
+        for (var i = 0; i < 5; i++)
+            cellHistory.Pointer("left-down", 10, 17, 4000 + i * 100, i + 5, right, content, clientClick: true);
+        var weights = cellHistory.ReadCellWeights([reference], 4500)!;
+        var heatSignals = RecordedTaskSignals.From(new() { InteractionCells = weights }, new Dictionary<nint, int> { [10] = 3 });
+        var replayWeights = JsonSerializer.Deserialize<RecordedTaskSignals>(JsonSerializer.Serialize(heatSignals))!
+            .ApplyToReplay(new()).InteractionCells![3];
+        double Protected(RectI cover) => OcclusionMetrics.Measure(content, [cover], 96, replayWeights).WeightedVisible;
+        int quarter = content.Width / 4;
+        double leftCovered = Protected(new(content.Left, content.Top, quarter, content.Height));
+        double rightCovered = Protected(new(content.Right - quarter, content.Top, quarter, content.Height));
+        check(leftCovered > rightCovered + .6 &&
+            weights[10].Zip(replayWeights).All(pair => Math.Abs(pair.First - pair.Second) < 1e-9),
+            "recorded client interactions reproduce a preference for exposing the used region");
+        long renewed = 4500 + 4 * 60 * 60_000L + 100;
+        cellHistory.Pointer("wheel", 10, 17, renewed, 20, new(content.Left + 10, content.Top + 400), content);
+        check(cellHistory.ReadCellWeights([reference], renewed) == null,
+            "one new input cannot reactivate expired heatmap samples");
+
         var aim = new PointerAim(2, 17, new(180, 120), 990);
         var predicted = RecordedPointerPrediction.AtPress(aim, 2, 17, 1000, 960);
         check(predicted is { Outcome: "hit", SampleTick: 990, LeadMs: 40 } &&

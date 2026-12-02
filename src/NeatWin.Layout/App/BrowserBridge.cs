@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32;
 using NeatWin.Core;
 
 namespace NeatWin.App;
@@ -24,8 +25,49 @@ internal sealed class BrowserBridge : IDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<(Guid Session, int Window), BrowserExtensionSample> _latest = [];
 
-    internal static string DefaultDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WinWindow-Management", "Layout", "BrowserBridge");
+    internal static string? ResolveHostDirectory(string origin, string? executable)
+    {
+        var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var directories = new[] { "WinWindow-Management", "WinWindow-Management-dev" }
+            .Select(profile => Path.Combine(localData, profile, "Layout", "BrowserBridge"));
+        var registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string browser in new[] { @"Software\Google\Chrome", @"Software\Microsoft\Edge" })
+        {
+            foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
+            {
+                try
+                {
+                    using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view);
+                    using var key = user.OpenSubKey(browser + @"\NativeMessagingHosts\com.winwindow.browser");
+                    if (key?.GetValue(null) is string path) registered.Add(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+            }
+        }
+        return SelectHostDirectory(origin, executable, directories, registered);
+    }
+
+    internal static string? SelectHostDirectory(string origin, string? executable, IEnumerable<string> directories,
+        IReadOnlySet<string> registered)
+    {
+        if (string.IsNullOrEmpty(executable)) return null;
+        var matches = directories.Where(directory =>
+        {
+            string manifest = Path.Combine(directory, ManifestFile);
+            if (!registered.Contains(manifest)) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllBytes(manifest));
+                return document.RootElement.ValueKind == JsonValueKind.Object &&
+                    document.RootElement.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+                    string.Equals(path.GetString(), executable, StringComparison.OrdinalIgnoreCase) &&
+                    document.RootElement.TryGetProperty("allowed_origins", out var origins) && origins.ValueKind == JsonValueKind.Array &&
+                    origins.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.GetString() == origin);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return false; }
+        }).Take(2).ToArray();
+        return matches is [var directory] ? directory : null;
+    }
 
     internal static bool IsConfigured(string layoutDirectory) => File.Exists(Path.Combine(layoutDirectory, "BrowserBridge", ManifestFile));
 

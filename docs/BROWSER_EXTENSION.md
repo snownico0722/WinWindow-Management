@@ -24,7 +24,9 @@ Chrome 和 Edge 的当前网页可向 WinWindow 提供布局信号。Windows 回
 
 4. 重启 WinWindow 的常规实例，在扩展管理页重新加载扩展。标签页辅助随后可用。打开需要更深适配的网站，点工具栏里的扩展图标并允许访问该站点。图标上的 `ON` 表示此站已授权，再点一次可撤销。
 
-移动可执行文件后重新执行第 3 步。卸载扩展时可运行 `./scripts/browser-extension.ps1 -Remove` 移除本机连接。扩展通过 Chromium 的 [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 发消息给 WinWindow，适用于常规数据目录。当前以 Chrome / Edge 为目标，扩展以解压目录交付。
+移动可执行文件后重新执行第 3 步。卸载扩展时可运行 `./scripts/browser-extension.ps1 -Remove` 移除本机连接。扩展通过 Chromium 的 [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 发消息给 WinWindow。当前以 Chrome / Edge 为目标，扩展以解压目录交付。
+
+开发版使用默认开发数据目录时，可用 `-Dev -Browser Edge` 将 Edge 绑定到开发版，Chrome 继续使用正式版注册。建议为两个实例设置不同的可执行文件路径。移除开发版注册时同样使用 `-Dev`，脚本只清理指向所选配置的注册。
 
 ## 实现边界
 

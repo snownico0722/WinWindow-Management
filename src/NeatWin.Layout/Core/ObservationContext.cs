@@ -170,7 +170,19 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     RecordedWindowGesture? Release = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool SingleWindowRelease = false)
+    bool SingleWindowRelease = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Dictionary<int, double[]>? InteractionCells = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    int HandoffScorePeer = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MouseMotionFeatures? MouseFeatures = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MousePhase? MousePhase = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PointI? MousePoint = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MouseHabitProfile? MouseProfile = null)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -231,7 +243,11 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.AllowGestureAssist && Id(context.GestureAnchor) != 0 && context.RecentGesture is { } g &&
                 g.WindowHandle == context.GestureAnchor && double.IsFinite(g.EndSpeedPixelsPerSecond)
                 ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond) : null,
-            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor);
+            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor,
+            context.InteractionCells is { Count: > 0 } cells
+                ? cells.Where(e => Id(e.Key) != 0 && UserCellWeights.IsValid(e.Value)).ToDictionary(e => Id(e.Key), e => e.Value)
+                : null, Id(context.HandoffScorePeer),
+            context.MouseFeatures, context.MousePhase, context.MousePoint, context.MouseProfile);
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -241,13 +257,15 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             new(value.WindowId, axis, value.Value, 0, value.Tolerance, change) : null;
 
     // During offline replay the session-local ids are the simulated handles.
-    internal TaskLayoutContext ApplyToReplay(TaskLayoutContext context, int recordVersion = LayoutRunObservation.CurrentVersion) => context with
+    internal TaskLayoutContext ApplyToReplay(TaskLayoutContext context, int recordVersion = LayoutRunObservation.CurrentVersion) => (context with
     {
         Focus = new(Main, Companion, Switches, FocusEvidence ?? "recent-switch-pair",
             Navigation?.Hops.Where(h => h.SourceRole is "waiting" or "return").Select(h => (nint)h.Source).ToArray(),
             Navigation?.Hops.Select(h => new NavigationHop(h.Source, h.Target, h.Evidence, h.AgeMilliseconds)).ToArray()),
+        HandoffScorePeer = HandoffScorePeer,
         NavigationObservedAt = Navigation?.ObservedAt, FirstPlacementWindow = FirstPlacementWindow, OriginSide = OriginSide,
         StandardWorkspace = StandardWorkspace,
+        MouseFeatures = MouseFeatures, MousePhase = MousePhase, MousePoint = MousePoint, MouseProfile = MouseProfile,
         WorkspaceCause = Enum.TryParse<WorkspaceChangeCause>(WorkspaceCause, out var cause) ? cause : WorkspaceChangeCause.None,
         WindowHints = Hints.Select(h => new TaskWindowHint(h.Id, h.Passive, ProtectedRegions: h.Regions,
             Anchor: h.Anchor, MediaCompanion: h.Media, Role: h.Role, FloatingAffinity: h.FloatingAffinity, TextFocus: h.TextFocus, InitialTextPlacement: h.InitialTextPlacement, UsefulWidthDip: h.UsefulWidthDip, UsefulHeightDip: h.UsefulHeightDip)).ToArray(),
@@ -264,8 +282,10 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         ShadowAxes = (ShadowRules ?? []).Select(ReadShadowRule).OfType<ShadowAxis>().ToArray(),
         VerifiedTaskRepeat = VerifiedTaskRepeat,
         DisableContinuation = context.DisableContinuation || recordVersion < LayoutRunObservation.ContinuationVersion,
-        ReadingInput = ReadingInput?.Where(e => e.Key > 0 && e.Value is { Scrolling: >= 0 and <= 1, CaretMotion: >= 0 and <= 1 })
+        ReadingInput = ReadingInput?.Where(e => e.Key > 0 && e.Value is { Scrolling: >= 0 and <= 1, CaretMotion: >= 0 and <= 1, KeyboardActivity: >= 0 and <= 1 })
             .ToDictionary(e => (nint)e.Key, e => e.Value),
+        InteractionCells = InteractionCells?.Where(e => e.Key > 0 && UserCellWeights.IsValid(e.Value))
+            .ToDictionary(e => (nint)e.Key, e => UserCellWeights.Normalize(e.Value, uniformFloor: 0)!),
         ObservedChangeEvents = ObservedChangeEvents, OmittedChanges = OmittedChanges,
         // 旧档只保存暗带和算出的比例。可以审查历史决定，但没有足够证据给新引擎重新授权缩窗。
         VideoFits = recordVersion < 10 ? null : VideoFits?.Where(pair => pair.Key > 0 && pair.Value is { IsValid: true })
@@ -274,5 +294,5 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             proof.WindowId == v.Id && proof.Aspect == v.ContentAspectRatio && recordVersion >= 10
             ? new(v.Id, v.Orientation, v.ContentAspectRatio, v.Viewport, v.Confidence, v.Tendency) : null,
         SizeFloors = SizeFloors?.Select(f => new WindowSizeFloor(f.Id, f.MinWidth, f.MinHeight)).ToArray()
-    };
+    }).WithScoringHandoff();
 }

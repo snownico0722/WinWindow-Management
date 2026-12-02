@@ -1,25 +1,34 @@
 namespace NeatWin.Core;
 
 // 相同程序在独立编辑、双窗协作和游戏旁监看时可以采用不同的底层取舍。规则顺序即优先级，每次只覆盖一个场景。
+// Version 8 新增 ReferenceApps 数组，支持在 16:9 桌面上同时约束两扇及以上后台参照窗（如编辑器+文档+终端三窗协同）。
 public sealed record LayoutScene(string Id, string Trigger, string[]? ForegroundApps = null,
     string? ReferenceApp = null, int? MinWindows = null, int? MaxWindows = null, double MinVisible = .10,
     double? MaxVisibleLoss = null, SceneWeights? Weights = null, bool? AllowResize = null, bool ReconsiderSettled = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Intent = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ForegroundUse = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ReferenceUse = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ReferenceUse = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null)
 {
     internal bool HasSemanticFields => Intent != null || ForegroundUse != null || ReferenceUse != null;
+    internal bool HasV8Fields => ReferenceApps != null;
+    internal bool HasAnyReference => ReferenceApp != null || ReferenceApps is { Length: > 0 };
+
     internal bool IsValid()
     {
         static bool Key(string? key) => key is { Length: 24 } && key.All(char.IsAsciiHexDigit);
+        bool validRefs = ReferenceApps == null || (ReferenceApp == null && ReferenceApps is { Length: >= 1 and <= 8 } &&
+            ReferenceApps.All(Key) && ReferenceApps.Distinct(StringComparer.OrdinalIgnoreCase).Count() == ReferenceApps.Length);
         return Id is { Length: > 0 and <= 64 } && Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
             Trigger is "workspace" or "gesture" or "explicit" &&
             (ForegroundApps == null || ForegroundApps is { Length: > 0 and <= 64 } && ForegroundApps.All(Key)) &&
-            (ReferenceApp == null || Key(ReferenceApp)) && (MinWindows is null or >= 1 and <= 128) &&
+            (ReferenceApp == null || Key(ReferenceApp)) && validRefs &&
+            (MinWindows is null or >= 1 and <= 128) &&
             (MaxWindows is null or >= 1 and <= 128) && !(MinWindows > MaxWindows) &&
-            MinVisible is >= 0 and <= 1 && (MaxVisibleLoss == null || ReferenceApp != null && MaxVisibleLoss is >= 0 and <= 1) &&
+            MinVisible is >= 0 and <= 1 && (MaxVisibleLoss == null || HasAnyReference && MaxVisibleLoss is >= 0 and <= 1) &&
             (Intent is null or "read-together" or "keep-in-view" or "alternate") &&
-            (Intent == null && ReferenceUse == null || ReferenceApp != null) &&
+            (Intent == null && ReferenceUse == null || HasAnyReference) &&
+            (Intent is not ("read-together" or "alternate") || ReferenceApps is not { Length: > 1 }) &&
             (ForegroundUse == null || CompiledLayoutRules.IsInstanceUse(ForegroundUse)) &&
             (ReferenceUse == null || CompiledLayoutRules.IsInstanceUse(ReferenceUse)) &&
             (Weights?.Valid ?? true) && (Intent != null || Weights != null || AllowResize != null || ReconsiderSettled || MaxVisibleLoss != null);
@@ -52,12 +61,15 @@ internal sealed class ReferenceExposure
     internal double Limit { get; }
     private readonly List<RectI> _exposed;
     internal double Before { get; }
+    internal RectI ExposedBounds { get; }
 
     internal ReferenceExposure(WindowSnapshot w, IReadOnlyList<WindowSnapshot> desktop, string rule, double limit)
     {
         Window = w; Rule = rule; Limit = limit;
         _exposed = Visible(w.VisualRect, w.ZOrder, desktop, v => v.VisualRect, v => v.ZOrder);
         Before = _exposed.Sum(p => p.Area) / (double)w.VisualRect.Area;
+        ExposedBounds = _exposed.Count == 0 ? default : RectI.FromEdges(
+            _exposed.Min(r => r.Left), _exposed.Min(r => r.Top), _exposed.Max(r => r.Right), _exposed.Max(r => r.Bottom));
     }
 
     private List<RectI> Visible(RectI rect, int rank, IReadOnlyList<WindowSnapshot> desktop,
@@ -182,16 +194,26 @@ internal sealed record ActiveLayoutScene(LayoutScene? Settings, nint Monitor, Re
             if (rule.Trigger != trigger || display.Length < rule.MinWindows || display.Length > rule.MaxWindows ||
                 rule.ForegroundApps != null && !rule.ForegroundApps.Contains(ctx.AppKeys?.GetValueOrDefault(front.Handle), StringComparer.OrdinalIgnoreCase))
                 continue;
-            if (rule.ReferenceApp != null)
+            string[]? requiredRefs = rule.ReferenceApps ?? (rule.ReferenceApp != null ? [rule.ReferenceApp] : null);
+            if (requiredRefs != null)
             {
-                var matches = peers.Where(w => rule.ReferenceApp.Equals(ctx.AppKeys?.GetValueOrDefault(w.Handle), StringComparison.OrdinalIgnoreCase) &&
-                    (rule.ReferenceUse == null || rule.ReferenceUse == ctx.InstanceUses?.GetValueOrDefault(w.Handle))).Take(2).ToArray();
-                if (matches.Length != 1 || rule.Intent is "read-together" or "alternate" &&
-                    (!front.IsManageable || !matches[0].IsManageable)) continue;
-                var reference = new ReferenceExposure(matches[0], desktop, rule.Id, rule.MaxVisibleLoss ?? (rule.Intent == "keep-in-view" ? .10 : 1));
-                if (reference.Before <= 0 || reference.Before < rule.MinVisible) continue;
-                if (rule.MaxVisibleLoss.HasValue || rule.Intent == "keep-in-view") guards.Add(reference);
-                if (rule.Intent != null) intentReference = matches[0].Handle;
+                var matchedExposures = new List<ReferenceExposure>(requiredRefs.Length);
+                bool allMatched = true;
+                foreach (var refKey in requiredRefs)
+                {
+                    var matches = peers.Where(w => refKey.Equals(ctx.AppKeys?.GetValueOrDefault(w.Handle), StringComparison.OrdinalIgnoreCase) &&
+                        (rule.ReferenceUse == null || rule.ReferenceUse == ctx.InstanceUses?.GetValueOrDefault(w.Handle))).Take(2).ToArray();
+                    if (matches.Length != 1 || rule.Intent is "read-together" or "alternate" &&
+                        (!front.IsManageable || !matches[0].IsManageable))
+                    { allMatched = false; break; }
+                    var reference = new ReferenceExposure(matches[0], desktop, rule.Id, rule.MaxVisibleLoss ?? (rule.Intent == "keep-in-view" ? .10 : 1));
+                    if (reference.Before <= 0 || reference.Before < rule.MinVisible)
+                    { allMatched = false; break; }
+                    matchedExposures.Add(reference);
+                }
+                if (!allMatched) continue;
+                if (rule.MaxVisibleLoss.HasValue || rule.Intent == "keep-in-view") guards.AddRange(matchedExposures);
+                if (rule.Intent != null && matchedExposures.Count == 1) intentReference = matchedExposures[0].Window.Handle;
             }
             match = rule;
             break;
@@ -232,7 +254,9 @@ internal sealed record ActiveLayoutScene(LayoutScene? Settings, nint Monitor, Re
     }
 
     internal bool PrefersGlance(nint window, TaskLayoutContext ctx) =>
-        Settings?.Intent == "keep-in-view" && IntentReference == window && ctx.GeometryOnlyWindow == 0 &&
+        Settings?.Intent == "keep-in-view" &&
+        (IntentReference == window || References.Any(r => r.Rule == Settings.Id && r.Window.Handle == window)) &&
+        ctx.GeometryOnlyWindow == 0 &&
         ctx.Focus is not { Evidence: "handoff" } && ctx.Focus?.NavigationAncestors is not { Length: > 0 } &&
         ctx.Focus?.Navigation is not { Length: > 0 } &&
         ctx.PairHints?.Any(h => h.Relation != TaskRelation.Automatic && (h.First == window || h.Second == window)) != true;

@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using NeatWin.Core;
 
 namespace WinWindow;
 
@@ -56,19 +57,42 @@ internal sealed class WindowManager
             if (!_stopping) Changed?.Invoke();
         }
     }
-    public async Task RecoverPreviousSessionAsync()
+    private bool _recoveryPending;
+
+    public Task RecoverPreviousSessionAsync()
     {
-        foreach (var snapshot in _store.ReadRecovery())
+        RecoverPreviousSession();
+        return Task.CompletedTask;
+    }
+
+    private void RecoverPreviousSession()
+    {
+        var snapshots = _store.TryReadRecovery();
+        _recoveryPending = snapshots == null;
+        if (snapshots == null) return;
+        var recovery = new List<WindowItem>();
+        foreach (var snapshot in snapshots)
         {
             if (!Native.Matches(snapshot.Identity) &&
                 snapshot.OriginalAudioMutes is not { Count: > 0 } &&
                 !(snapshot.RestoreActivation && Native.MatchesProcess(snapshot.Identity))) continue;
             var item = new WindowItem { Identity = snapshot.Identity, Title = snapshot.Title, Original = snapshot, Listed = !snapshot.RemovedPendingBackground, IsHidden = !Native.IsWindowVisible(snapshot.Identity.Hwnd), IsMinimized = Native.IsIconic(snapshot.Identity.Hwnd) };
+            var existing = Items.FirstOrDefault(x => Same(x.Identity, snapshot.Identity));
+            if (existing != null) Items.Remove(existing);
             Items.Add(item);
+            recovery.Add(item);
         }
-        Journal();
-        foreach (var item in Items.ToArray()) _ = RecoverOneAsync(item);
-        await Task.CompletedTask;
+        // 加载整份日志后才允许恢复或追加快照。原文件本身已经持久化了恢复意图。
+        foreach (var item in recovery) _ = RecoverOneAsync(item);
+        if (recovery.Count == 0 && snapshots.Count > 0)
+        {
+            try { Journal(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _recoveryPending = true;
+                Notice?.Invoke(UiText.Format("RestoreError", "recovery.json", ex.Message));
+            }
+        }
     }
     private async Task RecoverOneAsync(WindowItem item)
     {
@@ -87,6 +111,7 @@ internal sealed class WindowManager
         _refreshing = true;
         try
         {
+            if (_recoveryPending) RecoverPreviousSession();
             var found = await Task.Run(Native.Enumerate);
             if (_stopping) return;
             bool removed = false;
@@ -113,7 +138,7 @@ internal sealed class WindowManager
                 {
                     if (parking.ParkingPending && hidden)
                         Track(item, snapshot => snapshot.ParkingPending = false);
-                    else if (!parking.ParkingPending && observedParked && !minimized && !hidden &&
+                    else if (!parking.ParkingPending && observedParked && !minimized && !hidden && !Native.IsShellCloaked(item.Hwnd) &&
                         (!item.IsIconCollapsed || Native.HasReachableFrame(item.Hwnd)))
                     {
                         // 外部唤回后让用户保留当前坐标。桌面图标须等窗口回到屏幕再撤下。
@@ -139,12 +164,13 @@ internal sealed class WindowManager
     }
     private void ApplyRules()
     {
+        if (_recoveryPending) return;
         long now = Environment.TickCount64;
         foreach (var expired in _pendingLaunches.Where(p => p.Value.Expires <= now).Select(p => p.Key).ToArray())
             _pendingLaunches.Remove(expired);
 
         var rules = _store.Preferences.Rules.ToArray();
-        // 优先保留精确匹配。只有保存规则和新窗口双方都唯一时，才按 WPF 稳定类名恢复。
+        // 优先保留精确匹配。跨升级路径或稳定类名的回退要求规则和窗口双方都唯一。
         foreach (var rule in rules)
         {
             if (Items.Any(x => x.Identity is not null && x.RuleId == rule.Id))
@@ -155,7 +181,8 @@ internal sealed class WindowManager
             var placeholder = Items.FirstOrDefault(x => x.Identity is null && x.RuleId == rule.Id);
             var candidates = Items.Where(x => x.IsAvailable && !x.IsBusy && x.AutoRemember &&
                 x.Original?.RemovedPendingBackground != true && x.RuleId is null && rule.Matches(x));
-            var item = candidates.FirstOrDefault(x => x.Identity!.ClassName == rule.ClassName);
+            var item = candidates.FirstOrDefault(x => x.Identity!.ClassName == rule.ClassName &&
+                string.Equals(x.Identity.ProcessPath, rule.ProcessPath, StringComparison.OrdinalIgnoreCase));
             if (item is null && candidates.Take(2).ToArray() is [var candidate] &&
                 rules.Count(other => other.Matches(candidate)) == 1)
                 item = candidate;
@@ -184,7 +211,7 @@ internal sealed class WindowManager
             if (!_pendingLaunches.TryGetValue(rule.Id, out var launch)) continue;
             var candidates = Items.Where(x => x.IsAvailable && !x.IsBusy && x.AutoRemember &&
                 x.Original?.RemovedPendingBackground != true && x.RuleId is null && x.Identity is { } id &&
-                string.Equals(id.ProcessPath, launch.Path, StringComparison.OrdinalIgnoreCase) &&
+                ExecutableIdentity.PathsReferToSameApp(id.ProcessPath, launch.Path) &&
                 (launch.ClassName.Length == 0 || WindowRule.MatchesClass(launch.ClassName, id.ClassName)) &&
                 !launch.Existing.Any(previous => Same(previous, id))).Take(2).ToArray();
             if (candidates is not [var matched]) continue;
@@ -319,34 +346,44 @@ internal sealed class WindowManager
         if (pending.Length == 0) return;
         _nextLaunchCheck = Environment.TickCount64 + 800;
         var paths = pending.Select(item => item.SavedProcessPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var available = await Task.Run(() => paths.Where(Native.CanLaunchApplication).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var available = await Task.Run(() => paths.ToDictionary(path => path,
+            path => ResolveLaunchPath(path), StringComparer.OrdinalIgnoreCase));
         if (_stopping) return;
         long now = Environment.TickCount64;
         // ShellExecute 返回时进程可能还没出现。保留同一路径的启动占用，避免播放按钮短暂变回可用。
         var awaitingWindow = _pendingLaunches.Values.Where(launch => launch.Expires > now)
-            .Select(launch => launch.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(launch => ExecutableIdentity.CanonicalizePath(launch.Path)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in pending)
-            item.CanLaunch = available.Contains(item.SavedProcessPath) && !_launching.Contains(item.SavedProcessPath)
-                && !awaitingWindow.Contains(item.SavedProcessPath);
+        {
+            var resolved = available.GetValueOrDefault(item.SavedProcessPath);
+            var key = ExecutableIdentity.CanonicalizePath(resolved);
+            item.CanLaunch = resolved != null && !_launching.Contains(key) && !awaitingWindow.Contains(key);
+        }
     }
+
+    private static string? ResolveLaunchPath(string path) =>
+        ExecutableIdentity.ResolveExistingExecutable(path) is { } resolved && Native.CanLaunchApplication(resolved)
+            ? resolved : null;
 
     public async Task LaunchAsync(WindowItem item)
     {
         if (_stopping || !item.CanLaunch || !Items.Contains(item) || item.RuleId is not { } id ||
             _store.Preferences.Rules.FirstOrDefault(rule => rule.Id == id) is not { } saved) return;
-        string path = item.ProcessPath;
+        var path = await Task.Run(() => ResolveLaunchPath(saved.ProcessPath));
+        if (_stopping || path == null || !Items.Contains(item) || item.Identity != null || item.RuleId != id) return;
+        var key = ExecutableIdentity.CanonicalizePath(path);
         if (_pendingLaunches.Values.Any(launch => launch.Expires > Environment.TickCount64 &&
-            string.Equals(path, launch.Path, StringComparison.OrdinalIgnoreCase)) || !_launching.Add(path)) return;
+            ExecutableIdentity.PathsReferToSameApp(path, launch.Path)) || !_launching.Add(key)) return;
         try
         {
             foreach (var row in Items.Where(row => row.Identity is null &&
-                string.Equals(row.SavedProcessPath, path, StringComparison.OrdinalIgnoreCase)))
+                ExecutableIdentity.PathsReferToSameApp(row.SavedProcessPath, path)))
                 row.CanLaunch = false;
             await OperateAsync(item, async () =>
             {
                 string className = saved.ClassName ?? "";
                 var existing = await Task.Run(() => Native.Enumerate().Where(row =>
-                    string.Equals(row.ProcessPath, path, StringComparison.OrdinalIgnoreCase))
+                    ExecutableIdentity.PathsReferToSameApp(row.ProcessPath, path))
                     .Select(row => row.Identity!).ToArray());
                 if (_stopping || !await _launchProcess(path) || _stopping) return;
                 _pendingLaunches[id] = new PendingLaunch(path, className, existing, Environment.TickCount64 + 15_000);
@@ -355,7 +392,7 @@ internal sealed class WindowManager
         }
         finally
         {
-            _launching.Remove(path);
+            _launching.Remove(key);
             _nextLaunchCheck = 0;
             await RefreshAsync();
         }
@@ -475,7 +512,40 @@ internal sealed class WindowManager
     private WindowItem? AudioOwner(WindowIdentity identity) =>
         AudioRows(identity).FirstOrDefault(row => row.Original?.OriginalAudioMutes is not null);
 
-    private async Task RefreshAudioMutesAsync()
+    private Task? _audioRefresh;
+    private int _audioEndpointGeneration;
+
+    internal async Task OnAudioEndpointChangedAsync()
+    {
+        if (_stopping) return;
+        int generation = ++_audioEndpointGeneration;
+        await RefreshAudioMutesAsync();
+        // 输出变化后应用可能异步重建 WASAPI 会话，短时间内补两轮，避免等到下一次窗口事件。
+        foreach (int delay in new[] { 250, 750 })
+        {
+            if (_stopping || generation != _audioEndpointGeneration) return;
+            await Task.Delay(delay);
+            if (_stopping || generation != _audioEndpointGeneration) return;
+            await RefreshAudioMutesAsync();
+        }
+    }
+
+    internal async Task OnAudioSessionCreatedAsync()
+    {
+        if (_stopping) return;
+        // 接管静音和枚举期间也可能建新会话。等现有操作落地，再读一份新快照。
+        var pending = _operations.Where(entry => entry.Key.Original?.OriginalAudioMutes != null)
+            .Select(entry => entry.Value).ToList();
+        if (_audioRefresh is { IsCompleted: false } scan) pending.Add(scan);
+        await Task.WhenAll(pending);
+        if (!_stopping && Items.Any(item => item.MutedSessionIds != null))
+            await RefreshAudioMutesAsync();
+    }
+
+    private Task RefreshAudioMutesAsync() =>
+        _audioRefresh is { IsCompleted: false } pending ? pending : _audioRefresh = RefreshAudioMutesCoreAsync();
+
+    private async Task RefreshAudioMutesCoreAsync()
     {
         var targets = Items.Where(x => x.IsManaged && x.Identity is not null)
             .Select(x => x.Identity!).DistinctBy(id => (id.ProcessId, id.ProcessStarted)).ToArray();

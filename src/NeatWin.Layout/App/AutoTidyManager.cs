@@ -18,19 +18,17 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private const int WmXButtonDown = 0x020B;
     private const int GesturePreviewMilliseconds = 48;
     private const int SettledPreviewRefreshMilliseconds = 300;
-    private const int AttentionSampleMilliseconds = 120;
     private const int DragSampleMilliseconds = 25;
     private const int MaximumPointerSamples = 96;
 
     private readonly NativeMethods.WinEventProc _winEventProc;
     private readonly NativeMethods.LowLevelMouseProc _mouseProc;
     private readonly System.Windows.Forms.Timer _releaseTimer;
-    private readonly System.Windows.Forms.Timer _attentionTimer;
     private readonly System.Windows.Forms.Timer _dragTimer;
     private readonly System.Windows.Forms.Timer _predictionTimer;
+    private readonly System.Windows.Forms.Timer _keyboardTimer;
     private readonly nint _eventHook;
     private nint _mouseHook;
-    private readonly Dictionary<nint, AttentionState> _attention = new();
     private long _suppressUntilTick;
     private bool _enabled;
     private readonly Dictionary<int, (PointerObservation Input, int Generation)> _pointerMessages = [];
@@ -38,14 +36,20 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private int _predictionGeneration;
     private bool _predictPointer;
     private PointI? _lastPredictionPoint;
+    private long? _lastPointerMotionTick;
     private bool _tracePointer, _restorePointer;
     private bool _trackTaskInput, _previewEnabled, _awaitingPointerUp;
     private bool _disposed;
     private ActiveGesture? _activeGesture;
     private ManualWindowGesture? _pendingGesture;
-    private NativeMethods.Point _lastAttentionPoint;
-    private long _lastAttentionTick;
-    private bool _hasAttentionPoint;
+    private bool _clipboardListening;
+    private uint _lastClipboardSequence;
+    private (nint Root, uint Pid, PointI Point, long Tick)? _clientDragStart;
+    private uint _lastSampledInputTick;
+    private NativeMethods.Point _lastKeyboardSampleCursor;
+    private bool _hasKeyboardBaseline;
+    private nint _lastKeyboardForeground;
+    private long _lastPointerHardwareTick;
 
     internal AutoTidyManager()
     {
@@ -57,12 +61,13 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
         _releaseTimer = new System.Windows.Forms.Timer { Interval = AutomaticLayoutScheduler.ReleaseRetryMilliseconds };
         _releaseTimer.Tick += OnReleaseTick;
-        _attentionTimer = new System.Windows.Forms.Timer { Interval = AttentionSampleMilliseconds };
-        _attentionTimer.Tick += OnAttentionTick;
         _dragTimer = new System.Windows.Forms.Timer { Interval = DragSampleMilliseconds };
         _dragTimer.Tick += OnDragTick;
-        _predictionTimer = new System.Windows.Forms.Timer { Interval = 30 };
+        // 消息循环可能合并采样。运动速度按实际单调时钟间隔计算。
+        _predictionTimer = new System.Windows.Forms.Timer { Interval = 16 };
         _predictionTimer.Tick += OnPredictionTick;
+        _keyboardTimer = new System.Windows.Forms.Timer { Interval = 120 };
+        _keyboardTimer.Tick += OnKeyboardTick;
 
         _winEventProc = OnWinEvent;
         _eventHook = NativeMethods.SetWinEventHook(
@@ -84,14 +89,20 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal event Action? GesturePointerReleased;
     internal event Action<ManualWindowGesture>? GestureObserved;
     internal event Action<ManualWindowGesture>? TidyRequested;
-    internal event Action<nint, uint, long, bool>? TaskInput;
+    internal event Action<nint, uint, long, bool, bool>? TaskInput;
+    internal event Action<nint, uint, uint, long>? ClipboardChanged;
+    internal event Action<nint, uint, nint, uint, PointI, long>? CrossWindowGesture;
+    internal event Action<nint, uint, long>? KeyboardObserved;
+    internal event Action? KeyboardObservationReset;
     internal event Action<PointI, long>? PointerMoved;
+    internal event Action<PointI, long>? PointerSampled;
+    internal event Action<long>? PointerSettled;
     internal event Action<nint, uint, PointI, long>? PointerPressed;
     internal event Action? PointerApproachReset;
 
-    internal void SetPointerPrediction(bool enabled)
+    internal void SetPointerPrediction(bool enabled, bool reset = false)
     {
-        if (_disposed) return;
+        if (_disposed || !reset && _predictPointer == enabled) return;
         // 同一开关可以跨自动档位保持开启；队列中的旧按键和旧轨迹不能进入新档位。
         _predictionGeneration++;
         _predictPointer = enabled;
@@ -102,10 +113,19 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private void ResetPointerApproach()
     {
         _lastPredictionPoint = null;
+        _lastPointerMotionTick = null;
         PointerApproachReset?.Invoke();
     }
 
-    private void OnPredictionTick(object? sender, EventArgs e) => RefreshPointerPrediction();
+    private void OnPredictionTick(object? sender, EventArgs e)
+    {
+        if (!RefreshPointerPrediction() || _lastPointerMotionTick is not long moved) return;
+        long now = Environment.TickCount64;
+        if (now - moved <= PointerAim.LifetimeMs) return;
+        // 停稳只结束观测。由真实按下结束的片段已在消息回调中消费。
+        _lastPointerMotionTick = null;
+        PointerSettled?.Invoke(now);
+    }
 
     internal bool RefreshPointerPrediction()
     {
@@ -122,10 +142,13 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         if (!NativeMethods.GetCursorPos(out var cursor)) return false;
         var point = new PointI(cursor.X, cursor.Y);
+        long now = Environment.TickCount64;
+        PointerSampled?.Invoke(point, now);
         if (_lastPredictionPoint != point)
         {
             _lastPredictionPoint = point;
-            PointerMoved?.Invoke(point, Environment.TickCount64);
+            _lastPointerMotionTick = now;
+            PointerMoved?.Invoke(point, now);
         }
         return true;
     }
@@ -150,7 +173,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal bool TaskInputAvailable => _trackTaskInput && _mouseHook != 0;
     internal bool IsGestureInProgress => _activeGesture != null;
     internal bool IsAvailable => _eventHook != nint.Zero;
-    internal bool PointerTrackingActive => _attentionTimer.Enabled || _dragTimer.Enabled || _mouseHook != nint.Zero;
+    internal bool PointerTrackingActive => _dragTimer.Enabled || _mouseHook != nint.Zero;
 
     internal bool Enabled
     {
@@ -194,61 +217,38 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             _ = NativeMethods.UnhookWindowsHookEx(_mouseHook);
             _mouseHook = nint.Zero;
         }
+        bool wantsClipboardAndKeyboard = _enabled || _trackTaskInput || _tracePointer;
+        if (wantsClipboardAndKeyboard && !_clipboardListening && Handle != nint.Zero)
+        {
+            _lastClipboardSequence = NativeMethods.GetClipboardSequenceNumber();
+            _clipboardListening = NativeMethods.AddClipboardFormatListener(Handle);
+        }
+        else if (!wantsClipboardAndKeyboard && _clipboardListening)
+        {
+            if (Handle != nint.Zero) _ = NativeMethods.RemoveClipboardFormatListener(Handle);
+            _clipboardListening = false;
+        }
+        if (wantsClipboardAndKeyboard)
+        {
+            if (!_keyboardTimer.Enabled)
+            {
+                _hasKeyboardBaseline = false;
+                _keyboardTimer.Start();
+            }
+        }
+        else
+        {
+            if (_keyboardTimer.Enabled) KeyboardObservationReset?.Invoke();
+            _keyboardTimer.Stop();
+            _hasKeyboardBaseline = false;
+            _clientDragStart = null;
+        }
         if (_activeGesture != null && (_enabled || _previewEnabled)) _dragTimer.Start();
         else _dragTimer.Stop();
         _predictionTimer.Enabled = _predictPointer && _mouseHook != 0;
-        if (_enabled) _attentionTimer.Start();
-        else
-        {
-            _attentionTimer.Stop();
-            _attention.Clear(); _hasAttentionPoint = false;
-        }
     }
 
     internal ManualWindowGesture? LastGesture { get; private set; }
-
-    internal SmartInteractionContext CaptureInteractionContext(IReadOnlyList<VisibleWindow> visibleWindows)
-    {
-        var now = Environment.TickCount64;
-        _ = NativeMethods.GetCursorPos(out var cursor);
-        var foreground = NativeMethods.GetForegroundWindow();
-        var signals = new List<WindowAttentionSignal>(visibleWindows.Count);
-
-        foreach (var item in visibleWindows)
-        {
-            var handle = item.Window.Handle;
-            var state = _attention.TryGetValue(handle, out var stored)
-                ? stored
-                : default;
-            var score = Decayed(state.Score, state.LastScoreTick, now, 4300);
-            var dwell = Decayed(state.Dwell, state.LastDwellTick, now, 3600);
-            var click = state.LastClickTick <= 0 ? 0 : Math.Exp(-(now - state.LastClickTick) / 2700.0);
-            var manipulation = state.LastManipulationTick <= 0 ? 0 : Math.Exp(-(now - state.LastManipulationTick) / 5200.0);
-            var proximity = CursorProximity(cursor, item.Window.VisualRect, item.Window.WorkArea);
-            var attention = Math.Clamp(
-                (0.72 * score) +
-                (0.72 * click) +
-                (0.58 * dwell) +
-                (0.92 * manipulation) +
-                (0.24 * proximity),
-                0,
-                2.4);
-
-            signals.Add(new WindowAttentionSignal(
-                handle,
-                attention,
-                click,
-                dwell,
-                manipulation,
-                proximity));
-        }
-
-        return new SmartInteractionContext(
-            foreground,
-            new PointI(cursor.X, cursor.Y),
-            signals,
-            LastGesture);
-    }
 
     internal void SuppressFor(int milliseconds)
     {
@@ -268,17 +268,21 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _disposed = true;
         _enabled = false;
         _releaseTimer.Stop();
-        _attentionTimer.Stop();
         _dragTimer.Stop();
         _predictionTimer.Stop();
         _releaseTimer.Tick -= OnReleaseTick;
-        _attentionTimer.Tick -= OnAttentionTick;
         _dragTimer.Tick -= OnDragTick;
         _predictionTimer.Tick -= OnPredictionTick;
         _releaseTimer.Dispose();
-        _attentionTimer.Dispose();
         _dragTimer.Dispose();
         _predictionTimer.Dispose();
+        _keyboardTimer.Stop();
+        _keyboardTimer.Dispose();
+        if (_clipboardListening && Handle != nint.Zero)
+        {
+            _ = NativeMethods.RemoveClipboardFormatListener(Handle);
+            _clipboardListening = false;
+        }
         _pointerMessages.Clear();
 
         if (_eventHook != nint.Zero)
@@ -291,7 +295,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             _mouseHook = nint.Zero;
         }
 
-        _attention.Clear();
         DestroyHandle();
         GC.SuppressFinalize(this);
     }
@@ -396,29 +399,60 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             case MoveSizeEndMessage:
                 EndGesture(message.WParam, unchecked((uint)(int)message.LParam));
                 return;
+            case NativeMethods.WmClipboardUpdate:
+                OnClipboardUpdated();
+                return;
             case PointerInputMessage:
                 if (_disposed || !_pointerMessages.Remove((int)message.WParam, out var queued)) return;
                 var input = queued.Input;
+                _lastPointerHardwareTick = Math.Max(_lastPointerHardwareTick, input.Tick);
                 if (_predictPointer && queued.Generation == _predictionGeneration)
                 {
                     // 先核对按下时捕获的根窗与原始事件时刻，再向其他订阅者报告普通输入。
                     if (input.Kind == "left-down")
                     {
-                        _lastPredictionPoint = null;
                         PointerPressed?.Invoke(input.Target, input.TargetPid, input.Point, input.Tick);
+                        ResetPointerApproach();
                     }
                     else if (input.Kind != "left-up") ResetPointerApproach();
                 }
                 if (_restorePointer && input.Kind is "left-down" or "left-up") RestorePointer?.Invoke(input);
                 if (_tracePointer || _trackTaskInput) PointerObserved?.Invoke(input);
+                if (input.Kind == "left-down")
+                {
+                    _clientDragStart = _activeGesture == null && input.Target != 0 && input.TargetPid != 0 &&
+                        input.TargetPid != Environment.ProcessId && !AutomationGuard.IsUtility(input.Target) &&
+                        WindowManager.ContainsClientPoint(input.Target, input.Point)
+                        ? (input.Target, input.TargetPid, input.Point, input.Tick) : null;
+                }
+                else if (input.Kind == "left-up")
+                {
+                    var dragStart = _clientDragStart;
+                    _clientDragStart = null;
+                    if (dragStart is { } start && _activeGesture == null && input.Target != 0 && input.Target != start.Root &&
+                        input.TargetPid != 0 && input.TargetPid != Environment.ProcessId && !AutomationGuard.IsUtility(input.Target))
+                    {
+                        long elapsed = input.Tick - start.Tick;
+                        long dx = (long)input.Point.X - start.Point.X;
+                        long dy = (long)input.Point.Y - start.Point.Y;
+                        if (elapsed is >= 120 and <= 15_000 && dx * dx + dy * dy >= 24L * 24L)
+                        {
+                            NativeMethods.GetWindowThreadProcessId(start.Root, out uint liveSourcePid);
+                            NativeMethods.GetWindowThreadProcessId(input.Target, out uint liveTargetPid);
+                            if (liveSourcePid == start.Pid && liveTargetPid == input.TargetPid &&
+                                WindowManager.ContainsClientPoint(input.Target, input.Point))
+                                CrossWindowGesture?.Invoke(start.Root, start.Pid, input.Target, input.TargetPid, input.Point, input.Tick);
+                        }
+                    }
+                }
                 if (input.Target == 0 || AutomationGuard.IsUtility(input.Target)) return;
-                if (_enabled && input.Kind == "left-down") TouchClick(input.Target);
                 // 松开是诊断证据，不能重复增加注意力。诊断单独开启时也不能给布局授权。
                 if (_trackTaskInput && input.Kind is not ("left-up" or "right-up" or "middle-up") && input.TargetPid != 0)
                 {
                     NativeMethods.GetWindowThreadProcessId(input.Target, out uint currentPid);
                     if (currentPid == input.TargetPid)
-                        TaskInput?.Invoke(input.Target, input.TargetPid, input.Tick, input.Kind is "left-down" or "middle-down");
+                        TaskInput?.Invoke(input.Target, input.TargetPid, input.Tick, input.Kind is "left-down" or "middle-down",
+                            input.Kind == "left-down" && _clientDragStart != null);
                 }
                 return;
         }
@@ -428,7 +462,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
     private void BeginGesture(nint hwnd)
     {
-        if (_disposed || AutomationGuard.IsUtility(hwnd) || !TryGetVisualRect(hwnd, out var rect))
+        if (_disposed || AutomationGuard.IsUtility(hwnd) || !WindowManager.TryGetVisualRect(hwnd, out var rect))
         {
             return;
         }
@@ -440,6 +474,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         Interlocked.Exchange(ref _suppressUntilTick, 0);
         _releaseTimer.Stop();
         _pendingGesture = null;
+        _clientDragStart = null;
         var now = Environment.TickCount64;
         _ = NativeMethods.GetCursorPos(out var cursor);
         var samples = new List<PointerMotionSample>(MaximumPointerSamples)
@@ -451,7 +486,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _activeGesture = active;
         if (_predictPointer) ResetPointerApproach();
         GestureStarted?.Invoke(hwnd);
-        TouchManipulation(hwnd, now, impulse: 0.45);
         if (_enabled || _previewEnabled) _dragTimer.Start();
         if (_previewEnabled) PublishPreview(active, rect, now);
     }
@@ -463,15 +497,14 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _activeGesture = null;
         _dragTimer.Stop();
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid != active.ProcessId || !TryGetVisualRect(hwnd, out var endRect)) return;
+        if (pid != active.ProcessId || !WindowManager.TryGetVisualRect(hwnd, out var endRect)) return;
         AddPointerSample(active);
         var observedAt = Environment.TickCount64;
         long releasedAt = observedAt - unchecked((uint)observedAt - eventTime);
         var gesture = BuildGesture(active, endRect, releasedAt, releasedAt);
         LastGesture = gesture;
         _awaitingPointerUp = NativeMethods.GetAsyncKeyState(0x01) < 0;
-        if (_trackTaskInput && active.StartRect != endRect) TaskInput?.Invoke(hwnd, pid, observedAt, false);
-        TouchManipulation(hwnd, observedAt, impulse: 1.0);
+        if (_trackTaskInput && active.StartRect != endRect) TaskInput?.Invoke(hwnd, pid, observedAt, false, false);
         GestureObserved?.Invoke(gesture);
         if (_enabled && gesture.StartRect != gesture.EndRect)
         {
@@ -505,7 +538,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         AddPointerSample(active);
         long now = Environment.TickCount64;
         if (!_previewEnabled || now - active.PreviewTick < GesturePreviewMilliseconds ||
-            !TryGetVisualRect(active.WindowHandle, out var rect)) return;
+            !WindowManager.TryGetVisualRect(active.WindowHandle, out var rect)) return;
         NativeMethods.GetWindowThreadProcessId(active.WindowHandle, out var pid);
         if (active.ProcessId != pid || NativeMethods.GetForegroundWindow() != active.WindowHandle) return;
         PublishPreview(active, rect, now);
@@ -542,108 +575,60 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         active.Samples.Add(sample);
     }
 
-    private void OnAttentionTick(object? sender, EventArgs eventArgs)
+    private void OnClipboardUpdated()
     {
-        if (_disposed || !_enabled || !NativeMethods.GetCursorPos(out var cursor))
+        if (_disposed) return;
+        // 零隐私剪贴板监测：仅读取系统剪贴板全局单调序号与前台窗口句柄，绝不调用 OpenClipboard 或读取任何内容。
+        uint seq = NativeMethods.GetClipboardSequenceNumber();
+        if (seq == 0 || seq == _lastClipboardSequence) return;
+        _lastClipboardSequence = seq;
+        var lastInfo = new NativeMethods.LastInput { Size = (uint)Marshal.SizeOf<NativeMethods.LastInput>() };
+        long now = Environment.TickCount64;
+        if (!NativeMethods.GetLastInputInfo(ref lastInfo) || unchecked((uint)now - lastInfo.Time) > 1_500) return;
+        nint fg = NativeMethods.GetForegroundWindow();
+        if (fg == 0 || AutomationGuard.IsUtility(fg) || NativeWindowActivity.IsShellForeground(fg)) return;
+        var root = NativeMethods.GetAncestor(fg, NativeMethods.GaRoot);
+        if (root != 0) fg = root;
+        var owner = NativeMethods.GetClipboardOwner();
+        if (owner == 0 || (owner != fg && NativeMethods.GetAncestor(owner, NativeMethods.GaRoot) != fg)) return;
+        NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == 0 || pid == Environment.ProcessId) return;
+        ClipboardChanged?.Invoke(fg, pid, seq, now);
+    }
+
+    private void OnKeyboardTick(object? sender, EventArgs e)
+    {
+        if (_disposed || _activeGesture != null || !NativeMethods.GetCursorPos(out var cursor)) return;
+        var lastInfo = new NativeMethods.LastInput { Size = (uint)Marshal.SizeOf<NativeMethods.LastInput>() };
+        if (!NativeMethods.GetLastInputInfo(ref lastInfo)) return;
+        long now = Environment.TickCount64;
+        nint fg = NativeMethods.GetForegroundWindow();
+        if (!_hasKeyboardBaseline || fg != _lastKeyboardForeground)
         {
+            KeyboardObservationReset?.Invoke();
+            _hasKeyboardBaseline = true;
+            _lastKeyboardForeground = fg;
+            _lastSampledInputTick = lastInfo.Time;
+            _lastKeyboardSampleCursor = cursor;
             return;
         }
-
-        var now = Environment.TickCount64;
-        var speed = 0.0;
-        if (_hasAttentionPoint)
-        {
-            var dt = Math.Max(1, now - _lastAttentionTick) / 1000.0;
-            var dx = cursor.X - _lastAttentionPoint.X;
-            var dy = cursor.Y - _lastAttentionPoint.Y;
-            speed = Math.Sqrt((dx * dx) + (dy * dy)) / dt;
-        }
-
-        _lastAttentionPoint = cursor;
-        _lastAttentionTick = now;
-        _hasAttentionPoint = true;
-
-        var hit = NativeMethods.WindowFromPoint(cursor);
-        var root = hit == nint.Zero ? nint.Zero : NativeMethods.GetAncestor(hit, NativeMethods.GaRoot);
-        if (root == nint.Zero)
-        {
-            return;
-        }
-
-        // A cursor that settles over a window is useful attention evidence. A fast fly-over is not.
-        var dwellImpulse = speed switch
-        {
-            < 180 => 0.070,
-            < 700 => 0.030,
-            < 1400 => 0.010,
-            _ => 0.0,
-        };
-        if (dwellImpulse > 0)
-        {
-            TouchDwell(root, now, dwellImpulse);
-        }
-    }
-
-    private void TouchClick(nint hwnd)
-    {
-        var now = Environment.TickCount64;
-        var state = GetDecayedState(hwnd, now);
-        state.Score = Math.Clamp(state.Score + 0.72, 0, 2.0);
-        state.LastScoreTick = now;
-        state.LastClickTick = now;
-        _attention[hwnd] = state;
-    }
-
-    private void TouchDwell(nint hwnd, long now, double impulse)
-    {
-        var state = GetDecayedState(hwnd, now);
-        state.Score = Math.Clamp(state.Score + impulse, 0, 2.0);
-        state.Dwell = Math.Clamp(state.Dwell + impulse * 1.3, 0, 1.6);
-        state.LastScoreTick = now;
-        state.LastDwellTick = now;
-        _attention[hwnd] = state;
-    }
-
-    private void TouchManipulation(nint hwnd, long now, double impulse)
-    {
-        if (!_enabled) return;
-        var state = GetDecayedState(hwnd, now);
-        state.Score = Math.Clamp(state.Score + impulse, 0, 2.0);
-        state.LastScoreTick = now;
-        state.LastManipulationTick = now;
-        _attention[hwnd] = state;
-    }
-
-    private AttentionState GetDecayedState(nint hwnd, long now)
-    {
-        if (_attention.Count >= 512 && !_attention.ContainsKey(hwnd))
-            foreach (var key in _attention.OrderBy(pair => pair.Value.LastScoreTick).Take(128).Select(pair => pair.Key).ToArray())
-                _attention.Remove(key);
-        var state = _attention.TryGetValue(hwnd, out var existing) ? existing : default;
-        state.Score = Decayed(state.Score, state.LastScoreTick, now, 4300);
-        state.Dwell = Decayed(state.Dwell, state.LastDwellTick, now, 3600);
-        state.LastScoreTick = now;
-        state.LastDwellTick = now;
-        return state;
-    }
-
-    private static double Decayed(double value, long lastTick, long now, double tauMilliseconds)
-    {
-        if (value <= 0 || lastTick <= 0 || now <= lastTick)
-        {
-            return Math.Max(0, value);
-        }
-        return value * Math.Exp(-(now - lastTick) / tauMilliseconds);
-    }
-
-    private static double CursorProximity(NativeMethods.Point cursor, RectI rect, RectI workArea)
-    {
-        var point = new PointI(cursor.X, cursor.Y);
-        var acquisition = HumanFactorsMetrics.PointerAcquisitionQuality(point, rect);
-        var locality = HumanFactorsMetrics.VisualLocalityQuality(point, rect, workArea);
-        // Fitts-style target acquisition is the stronger signal; visual locality is a lighter
-        // prior for wide/multi-monitor workspaces. Neither is treated as literal eye gaze.
-        return Math.Clamp((0.72 * acquisition) + (0.28 * locality), 0, 1);
+        bool cursorMoved = cursor.X != _lastKeyboardSampleCursor.X || cursor.Y != _lastKeyboardSampleCursor.Y;
+        _lastKeyboardSampleCursor = cursor;
+        if (lastInfo.Time == _lastSampledInputTick) return;
+        int advance = unchecked((int)(lastInfo.Time - _lastSampledInputTick));
+        _lastSampledInputTick = lastInfo.Time;
+        uint age = unchecked((uint)now - lastInfo.Time);
+        long inputTick = now - age;
+        // 输入时钟未标注设备类型。只把稳定前台期间未被指针解释的短时输入留给保护逻辑。
+        if (cursorMoved || advance <= 0 || age > _keyboardTimer.Interval * 2 ||
+            _pointerMessages.Count != 0 || NativeWindowActivity.PointerBusy ||
+            Math.Abs(inputTick - _lastPointerHardwareTick) <= 48) return;
+        if (fg == 0 || AutomationGuard.IsUtility(fg) || NativeWindowActivity.IsShellForeground(fg)) return;
+        var root = NativeMethods.GetAncestor(fg, NativeMethods.GaRoot);
+        if (root != 0) fg = root;
+        NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == 0 || pid == Environment.ProcessId) return;
+        KeyboardObserved?.Invoke(fg, pid, inputTick);
     }
 
     private static ManualGestureKind ClassifyGesture(RectI start, RectI end)
@@ -673,29 +658,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         var dx = end.Point.X - start.Point.X;
         var dy = end.Point.Y - start.Point.Y;
         return Math.Sqrt((dx * dx) + (dy * dy)) / dt;
-    }
-
-    private static bool TryGetVisualRect(nint hwnd, out RectI rect)
-    {
-        var status = NativeMethods.DwmGetWindowAttribute(
-            hwnd,
-            NativeMethods.DwmwaExtendedFrameBounds,
-            out NativeMethods.Rect nativeRect,
-            Marshal.SizeOf<NativeMethods.Rect>());
-        if (status == 0)
-        {
-            rect = RectI.FromEdges(nativeRect.Left, nativeRect.Top, nativeRect.Right, nativeRect.Bottom);
-            return !rect.IsEmpty;
-        }
-
-        if (NativeMethods.GetWindowRect(hwnd, out nativeRect))
-        {
-            rect = RectI.FromEdges(nativeRect.Left, nativeRect.Top, nativeRect.Right, nativeRect.Bottom);
-            return !rect.IsEmpty;
-        }
-
-        rect = default;
-        return false;
     }
 
     private static RectI GetWorkArea(nint hwnd)
@@ -728,13 +690,4 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         internal List<PointerMotionSample> Samples { get; } = samples;
     }
 
-    private struct AttentionState
-    {
-        internal double Score;
-        internal double Dwell;
-        internal long LastScoreTick;
-        internal long LastDwellTick;
-        internal long LastClickTick;
-        internal long LastManipulationTick;
-    }
 }

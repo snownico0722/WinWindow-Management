@@ -347,12 +347,68 @@ public sealed partial class WindowManager
             visualRect.Bottom + insets.Bottom);
     }
 
-    private static bool IsCloaked(nint hwnd) =>
+    [ThreadStatic]
+    private static NativeMethods.IVirtualDesktopManager? _threadVirtualDesktops;
+    [ThreadStatic]
+    private static bool _virtualDesktopUnavailable;
+
+    internal static int GetCloakedState(nint hwnd) =>
         NativeMethods.DwmGetWindowAttribute(
             hwnd,
             NativeMethods.DwmwaCloaked,
             out int cloaked,
-            sizeof(int)) == 0 && cloaked != 0;
+            sizeof(int)) == 0 ? cloaked : 0;
+
+    private static bool IsCloaked(nint hwnd) => GetCloakedState(hwnd) != 0;
+
+    internal static bool IsShellCloaked(nint hwnd) =>
+        (GetCloakedState(hwnd) & NativeMethods.DwmCloakedShell) != 0;
+
+    internal static bool IsOnInactiveVirtualDesktop(nint hwnd) =>
+        hwnd != 0 && NativeMethods.IsWindowVisible(hwnd) && !NativeMethods.IsIconic(hwnd) && IsShellCloaked(hwnd);
+
+    internal static Guid ResolveActiveVirtualDesktopId(IReadOnlyList<WindowSnapshot> snapshot)
+    {
+        if (_virtualDesktopUnavailable) return Guid.Empty;
+        try
+        {
+            if (_threadVirtualDesktops == null)
+            {
+                var clsid = Type.GetTypeFromCLSID(new Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A"));
+                if (clsid == null || Activator.CreateInstance(clsid) is not NativeMethods.IVirtualDesktopManager mgr)
+                {
+                    _virtualDesktopUnavailable = true;
+                    return Guid.Empty;
+                }
+                _threadVirtualDesktops = mgr;
+            }
+
+            // 快照已经按 Z 序排列。优先实际前台；空桌面或无法识别时明确返回未知。
+            var foreground = snapshot.FirstOrDefault(w => w.IsForeground);
+            if (foreground != null && TryDesktopOf(foreground, out var active)) return active;
+            foreach (var candidate in snapshot)
+            {
+                if (TryDesktopOf(candidate, out var id)) return id;
+            }
+        }
+        catch (COMException)
+        {
+            _threadVirtualDesktops = null;
+        }
+        catch (Exception ex) when (ex is InvalidCastException or UnauthorizedAccessException)
+        {
+            _virtualDesktopUnavailable = true;
+        }
+        return Guid.Empty;
+
+        static bool TryDesktopOf(WindowSnapshot window, out Guid id)
+        {
+            id = Guid.Empty;
+            return (window.IsManageable || window.SurfaceState != null) &&
+                _threadVirtualDesktops!.IsWindowOnCurrentVirtualDesktop(window.Handle, out bool present) == 0 && present &&
+                _threadVirtualDesktops.GetWindowDesktopId(window.Handle, out id) == 0 && id != Guid.Empty;
+        }
+    }
 
     private static bool TryGetExtendedFrameRect(nint hwnd, out RectI rect)
     {
@@ -364,6 +420,20 @@ public sealed partial class WindowManager
 
         rect = status == 0 ? ToRectI(nativeRect) : default;
         return status == 0;
+    }
+
+    internal static bool ContainsClientPoint(nint hwnd, PointI point)
+    {
+        if (!NativeMethods.GetClientRect(hwnd, out var bounds)) return false;
+        var origin = new NativeMethods.Point { X = bounds.Left, Y = bounds.Top };
+        return NativeMethods.ClientToScreen(hwnd, ref origin) &&
+            PointerAim.Contains(new(origin.X, origin.Y, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top), point);
+    }
+
+    internal static bool TryGetVisualRect(nint hwnd, out RectI rect)
+    {
+        if (!TryGetExtendedFrameRect(hwnd, out rect) && !TryGetRect(hwnd, out rect)) return false;
+        return !rect.IsEmpty;
     }
 
     internal static bool TryGetRect(nint hwnd, out RectI rect)

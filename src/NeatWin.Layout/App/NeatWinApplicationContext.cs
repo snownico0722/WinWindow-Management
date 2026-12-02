@@ -54,12 +54,16 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private readonly TaskLayoutSession _taskSession = new();
     private readonly GesturePreviewCache _gesturePreview = new();
     private readonly PointerApproach _pointerApproach = new();
+    private readonly MouseStroke _mouseStroke = new();
+    private (IReadOnlyList<WindowSnapshot> Desktop, long? Tick) _pointerDesktop = ([], null);
+    private WindowSnapshot? _mouseOrigin;
+    private (long Tick, MouseMotionFeatures Features)? _settledMotion;
     private bool _useTimingPersonalization;
     private TaskPreferences _taskPreferences;
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
     private readonly TaskSurfaces _surfaces;
-    private SurfaceRule[]? _surfaceRules;
+    private CompiledLayoutRules _surfaceRuleSource;
     private bool _tidyRunning;
     private readonly ForegroundHistory _focus;
 
@@ -108,10 +112,12 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             () => AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode),
             (stage, detail) => _journal.Note(stage, detail: detail));
         _useImportedPlacement = _settingsStore.UseImportedPlacement;
-        _surfaceRules = _referenceStore.Rules.Read().SurfaceRules;
-        _surfaces = new TaskSurfaces { CaptureOverlay = _recorder.CaptureOverlay, IgnoreVisit = _focus.IgnoreLocalVisit, Role = w => _recorder.SemanticRole(w, default), ChatPurpose = NativeWindowActivity.ChatSurface, AppKey = _recorder.TryReadAppKey,
+        _surfaceRuleSource = _referenceStore.Rules.Read();
+        _pointerApproach.Profile = _useImportedPlacement ? _surfaceRuleSource.Mouse : null;
+        _surfaces = new TaskSurfaces { CaptureOverlay = _recorder.CaptureOverlay, IgnoreVisit = _focus.IgnoreLocalVisit, Role = w => _recorder.SemanticRole(w, default), ChatPurpose = NativeWindowActivity.ChatSurface, AppKey = w => _useImportedPlacement && _surfaceRuleSource.SurfaceRules is { Length: > 0 }
+                ? _recorder.RuleAppKey(w, _surfaceRuleSource) : _recorder.TryReadAppKey(w),
             ParentProcessId = WindowManager.ResolveParentProcessId,
-            Rules = () => _useImportedPlacement ? _surfaceRules : null,
+            Rules = () => _useImportedPlacement ? _surfaceRuleSource.SurfaceRules : null,
             ReadContextPress = () => _recorder.InputHistory.ContextAt(Environment.TickCount64),
             JustClicked = w => _focus.RecentlyClicked(w, Environment.TickCount64), Changed = _recorder.SurfaceChanged,
             ResetObserved = _recorder.ResetSurfaceObservations };
@@ -119,28 +125,74 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _workspaceMonitor = new WorkspaceAutoTidyMonitor(fresh => fresh ? _windowManager.Capture() : _windowManager.CaptureCoalesced(),
             () => _tidyRunning || _autoTidyManager.IsGestureInProgress, _focus, _surfaces, _recorder.WorkspaceChanged, () => _useTimingPersonalization, _journal.Schedule,
             sample => _journal.Note("timing-sample", detail: sample, tick: sample.Ended));
+        _workspaceMonitor.DesktopSwitched += ClearPointerApproach;
+        _workspaceMonitor.ReadMousePhase = (tick, desk) =>
+            ReadMouseMotion(tick, desk)?.Evaluate(_pointerApproach.Profile);
         _workspaceMonitor.ForegroundObserved += (handle, tick) => _journal.ObserveFollowup("focus", handle, tick: tick);
         _workspaceMonitor.Timing.Restore(_referenceStore.ReadTiming());
         _savedTimingRevision = _workspaceMonitor.Timing.Revision;
         _autoTidyManager.PointerObserved += _recorder.PointerObserved;
+        _autoTidyManager.PointerSampled += (point, tick) =>
+        {
+            bool started = _mouseStroke.Started;
+            _mouseStroke.Observe(point, tick);
+            if (started || _mouseStroke.First is not { } first) return;
+            _settledMotion = null;
+            _pointerDesktop = PointerDesktop();
+            var source = PointerAim.Hit(_pointerDesktop.Desktop, first.Point);
+            _mouseOrigin = source?.IsForeground == true ? source : null;
+        };
         _autoTidyManager.PointerMoved += (point, tick) =>
-            _pointerApproach.Update(point, tick, _workspaceMonitor.ObservedDesktop);
-        _autoTidyManager.PointerApproachReset += _pointerApproach.Clear;
+        {
+            var desktop = _workspaceMonitor.ObservedDesktop;
+            if (_recorder.TracksPointerStrokes)
+            {
+                _pointerDesktop = PointerDesktop();
+                if (!AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode))
+                    desktop = _pointerDesktop.Desktop;
+            }
+            // 仅录制也需要同一份接近证据。几何提交仍由自动档位授权。
+            _pointerApproach.Update(point, tick, desktop);
+        };
+        _autoTidyManager.PointerApproachReset += ClearPointerApproach;
+        _autoTidyManager.PointerSettled += tick =>
+        {
+            var observed = ReadMouseMotion(tick, _pointerDesktop.Desktop);
+            _recorder.RecordPointerSettled(_mouseStroke, tick, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin, observed);
+            if (observed is { } features) _settledMotion = (tick, features);
+            _mouseStroke.Complete();
+            _pointerApproach.Clear();
+            _mouseOrigin = null;
+        };
         _autoTidyManager.PointerPressed += (window, pid, point, tick) =>
         {
             var aim = _pointerApproach.BeforePress(tick, out var issued);
-            _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued);
-            _pointerApproach.Clear();
-            _workspaceMonitor.InputResumed(tick);
+            _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued,
+                _mouseStroke, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin,
+                ReadMouseMotion(tick, _pointerDesktop.Desktop, beforePress: true));
+            if (AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode))
+                _workspaceMonitor.InputResumed(tick);
         };
-        _autoTidyManager.TaskInput += (target, pid, now, click) =>
+        _autoTidyManager.TaskInput += (target, pid, now, click, clientHandoffClick) =>
         {
             // 点击和滚动可以更新任务关系。桌面几何只由独立的空间变化或松手调度，持续操作同一窗口不能再次授权搬动它。
-            _focus.Interact(target, pid, now, click);
+            _focus.Interact(target, pid, now, click, clientHandoffClick);
             _workspaceMonitor.Timing.Interact(target, now);
             _recorder.RecordPointer(target, pid);
             _journal.ObserveFollowup(click ? "click" : "scroll", target, new { ProcessId = pid }, now);
         };
+        _autoTidyManager.ClipboardChanged += (source, pid, seq, now) =>
+        {
+            _focus.ClipboardChanged(source, pid, now);
+            _recorder.RecordHandoffSignal("clipboard-change", source, pid, now, $"seq={seq}");
+        };
+        _autoTidyManager.CrossWindowGesture += (source, pid, target, targetPid, point, now) =>
+        {
+            _focus.CrossWindowGesture(source, pid, target, targetPid, now);
+            _recorder.RecordHandoffSignal("cross-window-gesture", target, targetPid, now, $"from=0x{source:X};pid={pid}", point);
+        };
+        _autoTidyManager.KeyboardObserved += _recorder.KeyboardObserved;
+        _autoTidyManager.KeyboardObservationReset += _recorder.InputHistory.ResetKeyboardInput;
         _manualArrangeTimer.Tick += (_, _) => RunTidy();
         _placementShadowTimer.Tick += OnPlacementShadowTick;
         _placementShadowTimer.Start();
@@ -219,6 +271,34 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     }
 
+    private (IReadOnlyList<WindowSnapshot> Desktop, long? Tick) PointerDesktop()
+    {
+        var live = _workspaceMonitor.ObservedDesktop;
+        return live.Count != 0 ? (live, _workspaceMonitor.ObservedDesktopTick) : _recorder.ObservePointerDesktop();
+    }
+
+    private MouseMotionFeatures? ReadMouseMotion(long tick, IReadOnlyList<WindowSnapshot> desktop, bool beforePress = false)
+    {
+        if (!AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode) && !_recorder.TracksPointerStrokes) return null;
+        var dpi = _mouseOrigin?.Dpi ?? desktop.FirstOrDefault(w => w.IsForeground)?.Dpi ?? 96;
+        double near = 0;
+        var forecast = beforePress ? _pointerApproach.BeforePress(tick, out _) : _pointerApproach.Current(tick);
+        if (forecast is { } aim && PointerAim.Hit(desktop, aim.Point) is { } target &&
+            target.Handle == aim.Window && target.ProcessId == aim.ProcessId)
+            near = 1;
+        return _mouseStroke.Features(tick, dpi, near, beforePress)
+            ?? (_settledMotion is { } done && tick - done.Tick is >= 0 and <= MouseStroke.QuietMs ? done.Features : null);
+    }
+
+    private void ClearPointerApproach()
+    {
+        _pointerApproach.Clear();
+        _mouseStroke.Clear();
+        _pointerDesktop = ([], null);
+        _mouseOrigin = null;
+        _settledMotion = null;
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -254,7 +334,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _referenceStore.ImportPlacementRules(path);
         ClearPlacementShadow();
         _settingsStore.UseImportedPlacement = _useImportedPlacement = true;
-        _surfaceRules = _referenceStore.Rules.Read().SurfaceRules;
+        _surfaceRuleSource = _referenceStore.Rules.Read();
+        _pointerApproach.Profile = _surfaceRuleSource.Mouse;
         _surfaces.Reset();
         _taskSession.Invalidate();
     }
@@ -290,6 +371,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         {
             _settingsStore.UseImportedPlacement = value.UseImportedPlacement;
             _useImportedPlacement = value.UseImportedPlacement;
+            _pointerApproach.Profile = _useImportedPlacement ? _referenceStore.Rules.Read().Mouse : null;
             _surfaces.Reset();
         }
         _taskSession.Invalidate();
@@ -322,6 +404,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _journal.EndFollowup("recording-toggle");
         _journal.Note("recording-boundary", detail: new { Recording = enabled, Epoch = _recorder.RecordingEpoch + 1 });
         _recorder.TogglePause();
+        ClearPointerApproach();
         if (enabled) _journal.Note("recording-resumed", detail: new { Epoch = _recorder.RecordingEpoch });
         ConfigureTaskInput(_automaticMode);
         _behaviorMonitor.RecordingChanged();
@@ -413,21 +496,23 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         }
         _autoTidyManager.SetGesturePreview(mode != AutomaticLayoutMode.Off);
         _autoTidyManager.Enabled = AutomaticLayoutPolicy.UsesFollowHand(mode);
-        _autoTidyManager.SetPointerPrediction(mode is AutomaticLayoutMode.Standard or AutomaticLayoutMode.AutoFullAssist);
-        ConfigureTaskInput(mode);
+        ConfigureTaskInput(mode, resetPointer: true);
         return true;
     }
 
-    internal void RefreshPointerObservation()
+    internal void RefreshPointerObservation() => RefreshPointerObservation(_automaticMode);
+
+    private void RefreshPointerObservation(AutomaticLayoutMode mode, bool resetPointer = false)
     {
         _autoTidyManager.SetPointerObservation(_recorder.SnapshotWantsSurfaces?.Invoke() == true);
+        _autoTidyManager.SetPointerPrediction(AutomaticLayoutPolicy.UsesMouseTiming(mode) || _recorder.TracksPointerStrokes, resetPointer);
         _recorder.ReportInteractionCoverage(_autoTidyManager.PointerHookAvailable);
     }
-    private void ConfigureTaskInput(AutomaticLayoutMode mode)
+    private void ConfigureTaskInput(AutomaticLayoutMode mode, bool resetPointer = false)
     {
         _autoTidyManager.SetAttentionInput(AutomaticLayoutPolicy.UsesFullPlanner(mode) ||
             AutomaticLayoutPolicy.WatchesOpenings(mode) || _recorder.CanWriteDiagnostics);
-        RefreshPointerObservation();
+        RefreshPointerObservation(mode, resetPointer);
         _recorder.PointerCaptureAvailable = _autoTidyManager.TaskInputAvailable;
     }
 
@@ -581,6 +666,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             long capturedAt = Environment.TickCount64;
             // 本次整理立即使用已有证据，新页面读完后供下次真实请求使用。
             if (smart) _browser.Prepare(snapshot, explicitSmart);
+            var mouseFeatures = workspaceObservation ? ReadMouseMotion(capturedAt, snapshot) : null;
             if (workspaceObservation && _workspaceMonitor.NavigationDue(_focus.NavigationFor(snapshot, capturedAt), capturedAt) > capturedAt)
             {
                 Retry("navigation-before-solve");
@@ -626,10 +712,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             {
                 _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
                 var rules = _referenceStore.Rules.Read();
-                _surfaceRules = rules.SurfaceRules;
+                _surfaceRuleSource = rules;
+                _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
                 var activities = _recorder.LiveActivities(snapshot);
                 var focusObservedAt = DateTimeOffset.UtcNow;
-                var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention);
+                var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention, out var handoffScorePeer);
                 var liveHints = _recorder.LiveHints(snapshot);
                 liveHints = _journal.Feedback.Bind(snapshot, liveHints, Environment.TickCount64);
                 bool pairSmart = explicitSmart || workspaceObservation || trigger == "automatic-gesture";
@@ -707,6 +794,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 }
                 var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, focus, instanceUses) : [];
                 var placements = CompiledLayoutRules.ApplySlots(learned, slots);
+                var liveCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt);
+                var ruleCells = pairSmart && _useImportedPlacement ? _recorder.BindCellWeights(rules, snapshot, focus, instanceUses) : null;
                 // An interrupted opening may still expose the resident by adjusting it on
                 // its own side. Only an idle input queue authorizes moving the incoming frame.
                 bool firstPlacement = localOnly;
@@ -742,12 +831,17 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 {
                     PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
                     Focus = focus,
+                    HandoffScorePeer = focus.Main == observedFocus.Main ? handoffScorePeer : 0,
                     AllowGestureAssist = trigger == "automatic-gesture",
                     IsWorkspaceObservation = workspaceObservation,
+                    MouseFeatures = mouseFeatures,
+                    MousePoint = workspaceObservation ? _mouseStroke.CursorAt(capturedAt) : null,
+                    MouseProfile = (workspaceObservation || explicitSmart) && _useImportedPlacement ? rules.Mouse : null,
                     WorkspaceCause = cause,
                     Diagnostics = new(TraceCandidateAxes: _recorder.CanWriteDiagnostics || _recorder.SnapshotWantsGestures?.Invoke() == true),
                     ObservedChangeEvents = changeEvents, OmittedChanges = omittedChanges,
                     ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
+                    InteractionCells = CompiledLayoutRules.MergeCellWeights(ruleCells, liveCells),
                     OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
                     FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
                     StandardWorkspace = standardWorkspace,
@@ -759,13 +853,15 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     BrowserBarSample = browserBars,
                     VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
                         ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
-                    Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null }, Activities = activities, InstanceUses = instanceUses,
-                    AppKeys = _useImportedPlacement && rules.Scenes is { Length: > 0 } ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
-                        .ToDictionary(w => w.Handle, w => _recorder.TryReadAppKey(w)) : null,
+                    Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null }, Activities = activities, InstanceUses = instanceUses,
+                    AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
+                        rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
+                        .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
                     UseWorkingPairs = pairSmart,
                     RulePairs = pairs,
                     SizeFloors = floors,
                 };
+                taskContext = taskContext with { MousePhase = taskContext.MouseFeatures?.Evaluate(taskContext.MouseProfile) };
                 if (trigger == "automatic-gesture" && taskContext.GestureAnchor == 0) { outcome = "gesture-unavailable"; return; }
                 if (singleWindowRelease)
                     taskContext = taskContext with { LocalPlacementWindow = foreground };
@@ -775,7 +871,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 // Save the learned inputs separately so an offline rule edit can replace an old slot.
                 if (_referenceStore.Enabled)
                     taskContext = taskContext with { SolverRatings = _referenceStore.Placement.Ratings(), ShadowTime = focusObservedAt };
-                recordedContext = taskContext with { Placement = learned };
+                recordedContext = taskContext with { Placement = learned, InteractionCells = liveCells };
                 if (placements.Length > 0 || taskContext.SolverRatings is { Length: > 0 })
                 {
                     if (_recorder.CanWriteDiagnostics)

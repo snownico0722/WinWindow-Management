@@ -57,7 +57,7 @@ internal sealed class WindowRule
     public bool Muted { get; set; }
     public bool KeepRunning { get; set; }
     public bool Matches(WindowItem item) => item.Identity is { } id &&
-        string.Equals(ProcessPath, id.ProcessPath, StringComparison.OrdinalIgnoreCase) &&
+        NeatWin.Core.ExecutableIdentity.PathsReferToSameApp(ProcessPath, id.ProcessPath) &&
         MatchesClass(ClassName, id.ClassName) &&
         string.Equals(Title, item.Title, StringComparison.Ordinal);
 

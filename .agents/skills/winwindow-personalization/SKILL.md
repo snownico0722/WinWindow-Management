@@ -1,6 +1,6 @@
 ---
 name: winwindow-personalization
-description: Analyze WinWindow recording ZIPs, identify recurring desktop behavior, and validate candidate placement, scene, or handoff rules with the WinWindow replay model.
+description: Analyze WinWindow recording ZIPs, identify recurring desktop behavior, and validate candidate placement, scene, handoff, or mouse rules with the WinWindow replay model.
 ---
 
 # WinWindow personalization
@@ -13,6 +13,14 @@ Read the export's `layout-guide.md` and inspect the active `compiled-rules.json`
 python -c "from zipfile import ZipFile; z = ZipFile('Recorder.zip'); z.extract('analyze_recording.py', 'export')"
 python export/analyze_recording.py analyze Recorder.zip OlderRecorder.zip -o desktop-profile.json
 ```
+
+Use `propose` to generate Version 8 candidates from independent observations and a chronological holdout. Multi-reference scenes need direct interaction with each reference between actions in the primary task, including independent held-out episodes. The report can contain candidates before validation. The import file requires a passing engine run. Supply the packaged replay engine to validate candidate JSON and compare the held-out requests with the default settings. Each `--replay-command` supplies one argument to the engine.
+
+```text
+python export/analyze_recording.py propose Recorder.zip --replay-command WinWindow.exe --replay-command=--replay --rules-output compiled-rules.json -o rule-evidence.json
+```
+
+Run this locally before importing. Review the reported coverage, counterexamples and `ReplayValidation.Status`. An invocation without the engine marks its output `not-run`. Treat recorded layer returns as historical outcomes.
 
 For an older export without the script, run the current repository copy at `.agents/skills/winwindow-personalization/analyze_recording.py`. Archives can overlap because export reads a rolling store. The report skips duplicate rows, groups retained data by recording session and keeps monotonic ticks and window IDs local to that session. Use the observed first and last timestamps and the stream/version inventory to check coverage. Truncated, missing or expired streams leave questions unanswered. Diagnostic snapshots can contain titles and handles in their raw timeline. The report uses the structured layout decisions from those snapshots and excludes that raw timeline.
 
@@ -97,6 +105,21 @@ Set `SESSION` to `*` (quote it in a shell) if the whole archive is reserved for 
 The comparison pairs the two regular stdout files by session, request and resizability assumption. Use a model build that emits `Session`, `SceneEffects`, and `EvaluationEffects`. Check `CompletePairing` first. Use `ReferenceEvaluationByAssumption` for the shared reference cohort and the per-session breakdown for context. Joint measurements require the same rule, subject and starting observation in both runs. Each side uses those same denominators for requests and subjects with a loss. A request with several measured references counts once toward the request rate. Null measurements, truncated frames, and missing or changed subjects stay outside that denominator. Zero joint subjects leave the rates and sum unknown. If you omit evaluation for both runs, the comparison still shows active scene traces, which can cover different references and should not be used as a common denominator.
 
 Compare outcome, actual target differences, horizontal and vertical correction error, protected-region retention, scene rule incidence and reference visibility. `LostVisible` measures the original exposure lost even when another part of the window becomes visible. Also look at no-match scenes, quiet controls, same-position switch controls, unlinked edits and undo. Report applicability and sample counts per session and both assumptions. Treat unexplained protected-region regression, exceeded reference loss, or worsened held-out corrections as a reason to narrow or drop the candidate. A replay measures a counterfactual geometry choice. It cannot establish a decrease in real edits or guarantee native placement.
+
+### Fit mouse habits and compare saved requests
+
+Check `PointerApproach` and `DroppedPointerStrokes` for coverage. Fit Version 8 rules from `pointer-stream-*.jsonl`. Use different sessions for fitting and validation where possible. The fitter checks exposure-adjusted landing preferences and movement phases on its held-out data. Preserve the starting non-mouse rules with `--base-rules` when needed, including a placement file validated by `propose`. The packaged application supports the same comparison with `--replay --mouse-policy`.
+
+```text
+python export/analyze_recording.py fit-mouse Discovery.zip Holdout.zip -o compiled-rules.json --report mouse-fit.json
+dotnet run --project tests/LayoutModel -c Release -- --validate compiled-rules.json
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy legacy Holdout.zip > legacy.txt
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy shared Holdout.zip > shared.txt
+dotnet run --project tests/LayoutModel -c Release -- --mouse-policy personal Holdout.zip compiled-rules.json > personal.txt
+python export/analyze_recording.py compare shared.txt personal.txt -o mouse-comparison.json
+```
+
+Report held-out coverage, landing and phase losses, visibility or access regressions, and observed corrections per session. Use the same input for all three modes. Treat mouse-switch radii as continuous costs. A settled stroke records an interval without a click, and native click success and rearrangement delay require live observation.
 
 ### Evaluate assistance the solver did not provide
 

@@ -37,6 +37,7 @@ public static class AutomaticLayoutPolicy
     }
     public static bool WatchesWorkspace(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
     internal static bool AllowsAutomaticDismissal(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
+    internal static bool UsesMouseTiming(AutomaticLayoutMode mode) => WatchesWorkspace(mode) || WatchesOpenings(mode);
     internal static bool WatchesOpenings(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.Standard;
     internal static bool UsesFollowHand(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.LightAssist;
     internal static AutomaticLayoutMode VisibleChoice(AutomaticLayoutMode mode) =>
@@ -90,6 +91,9 @@ public sealed class AutomaticLayoutScheduler
     internal const int ReleaseRetryMilliseconds = 16;
     public const int MinimumIntervalMilliseconds = 1000;
     private WindowSnapshot[] _observed = [];
+    private Guid _currentVirtualDesktop;
+    private bool _virtualDesktopInterrupted;
+    private readonly Dictionary<Guid, WindowSnapshot[]> _desktopBaselines = [];
     private readonly Dictionary<nint, WindowSnapshot> _own = new();
     private readonly HashSet<nint> _manual = [];
     private long _ownUntil, _settleUntil, _notBefore, _lastChange;
@@ -151,8 +155,55 @@ public sealed class AutomaticLayoutScheduler
         _own.Clear(); _manual.Clear(); _pending = false; _foreground = _dragging = 0; _release = null;
         _cause = WorkspaceChangeCause.None; ClearChangeEvents();
         Surfaces.Reset();
+        _currentVirtualDesktop = Guid.Empty;
+        _desktopBaselines.Clear();
+        _virtualDesktopInterrupted = false;
         _observed = [];
         _observed = Normalize(snapshot); _notBefore = now; _lastChange = now; _settleUntil = now;
+    }
+
+    public bool SwitchVirtualDesktop(Guid desktopId, IReadOnlyList<WindowSnapshot> snapshot, long now, bool shellCloakTransition = false)
+    {
+        bool idChanged = desktopId != Guid.Empty && _currentVirtualDesktop != desktopId;
+        if (!idChanged && !shellCloakTransition) return false;
+        if (_currentVirtualDesktop != Guid.Empty)
+        {
+            if (_desktopBaselines.Count >= 16 && !_desktopBaselines.ContainsKey(_currentVirtualDesktop))
+                _desktopBaselines.Remove(_desktopBaselines.Keys.First());
+            _desktopBaselines[_currentVirtualDesktop] = _observed;
+        }
+        if (desktopId != Guid.Empty && _currentVirtualDesktop == Guid.Empty && !_virtualDesktopInterrupted)
+        {
+            // 首次绑定当前虚拟桌面 ID 时只登记基线，不算跨桌面切换。
+            _currentVirtualDesktop = desktopId;
+            if (!shellCloakTransition)
+            {
+                _desktopBaselines[desktopId] = _observed;
+                return false;
+            }
+        }
+        Cancel("virtual-desktop-switch", now);
+        _release = null; _dragging = 0; _manual.Clear(); _own.Clear();
+        _cause = WorkspaceChangeCause.None; ClearChangeEvents();
+        Surfaces.Reset();
+        _currentVirtualDesktop = desktopId;
+        _virtualDesktopInterrupted = desktopId == Guid.Empty;
+        if (desktopId != Guid.Empty && _desktopBaselines.TryGetValue(desktopId, out var saved))
+        {
+            _foreground = 0;
+            var current = Normalize(snapshot);
+            // Windows 可以在切桌面时改变激活窗和层序。先同步这两项，再比较成员和外框。
+            var ranks = current.ToDictionary(w => w.Handle, w => w.ZOrder);
+            _observed = saved.Select(w => w with { IsForeground = w.Handle == _foreground,
+                ZOrder = ranks.GetValueOrDefault(w.Handle, w.ZOrder) }).OrderBy(w => w.ZOrder).ToArray();
+        }
+        else
+        {
+            _observed = Normalize(snapshot);
+            if (desktopId != Guid.Empty) _desktopBaselines[desktopId] = _observed;
+            _notBefore = now; _lastChange = now; _settleUntil = now;
+        }
+        return true;
     }
 
     public void RequestCurrent(long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested) =>
@@ -234,7 +285,7 @@ public sealed class AutomaticLayoutScheduler
 
     public AutomaticLayoutRequest? Observe(IReadOnlyList<WindowSnapshot> snapshot, long now, bool busy,
         IReadOnlySet<nint>? markedByNeatWin = null, bool desktopFocused = false, long navigationSettleUntil = 0, bool openingReady = false,
-        bool newTaskOpeningReady = false, int navigationDepth = 0)
+        bool newTaskOpeningReady = false, int navigationDepth = 0, MousePhase? mouse = null)
     {
         // 桌面、任务栏和托盘取得焦点时取消待执行动作。采样暂停不等于工作窗口全部关闭。
         if (desktopFocused)
@@ -289,6 +340,7 @@ public sealed class AutomaticLayoutScheduler
             else if (_pending) _lastChange = now;
         }
         if (!_pending) return null;
+        bool release = _release != null;
         if (_release is { } gesture)
         {
             // Normalize intentionally remembers an excluded foreground for workspace diffs.
@@ -312,7 +364,7 @@ public sealed class AutomaticLayoutScheduler
             if (menuOpen || _localForeground && !_captureForeground)
             { Report(menuOpen ? "menu-open" : "local-surface", now); return null; }
             // 已确认的开窗碰撞可以抢在常规静稳期之前处理。导航静默期仍优先，让用户有时间点开下一层内容。
-            var decision = Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn);
+            var decision = Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn, mouse);
             long settleAt = _lastChange + (decision?.WaitMs ?? SettleMilliseconds);
             // 只等预测点击的重试可以直接重判。
             long due = Math.Max(_retryDue, Math.Max(navigationSettleUntil, openingReady || _pointerRetry ? now : Math.Max(settleAt, _notBefore)));
@@ -322,7 +374,7 @@ public sealed class AutomaticLayoutScheduler
                 return null;
             }
         }
-        Report("dispatch", now, decision: Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn));
+        Report("dispatch", now, decision: release ? null : Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn, mouse));
         var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause) { PointerRetries = _pointerRetries };
         _pending = false; _manual.Clear();
         _notBefore = Timing == null ? now + MinimumIntervalMilliseconds : now;
@@ -436,7 +488,7 @@ public sealed class AutomaticLayoutScheduler
 internal static class LayoutDispatch
 {
     internal static string ModelVersion(TidyAlgorithmMode mode) =>
-        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.10";
+        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.12";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)

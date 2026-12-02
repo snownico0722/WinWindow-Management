@@ -18,7 +18,7 @@ internal static partial class IntentLayoutPlanner
     {
         if (options.AlgorithmMode == TidyAlgorithmMode.Classic)
             return new(new TidyEngine().CreatePlan(visible, options), [], []);
-        taskContext ??= new TaskLayoutContext();
+        taskContext = (taskContext ?? new TaskLayoutContext()).WithScoringHandoff();
         // 已匹配的个人场景可以明确要求重新比较已就绪的布局；其余单纯切换沿用实际验证过的摆法。
         if (!taskContext.ExplicitArrange && (taskContext.VerifiedRepeat ||
             (taskContext.VerifiedTaskRepeat && taskContext.Scene?.Settings?.ReconsiderSettled != true)))
@@ -124,14 +124,97 @@ internal static partial class IntentLayoutPlanner
                             .Select(w => w.VisualRect),
                         sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
-                var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles);
+                var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
                 var stackSignal = StackSignal(group, original);
                 TaskCostBreakdown StandardCost(Candidate c) => EffectiveBreakdown(
                     TaskCost(group, original, c, task, demands, area, groupContext, hint, obstacles, goals, beforeExposure), options.SmartStrength, task);
                 bool priceExternal = demands.Any(o => o.WorkingSurface != null);
-                (double Cost, string? Rejection) MeasureReferences(Candidate candidate)
+                IEnumerable<Candidate> BuildBoundaryRepairs(Candidate candidate, ReferenceExposure violated, double lost)
                 {
-                    if (indices == null) return (0, null);
+                    var eb = violated.ExposedBounds;
+                    if (indices == null || eb.IsEmpty) yield break;
+                    int refRank = indices.TryGetValue(violated.Window.Handle, out int refIdx)
+                        ? group[Array.IndexOf(candidate.Order, refIdx)].Window.ZOrder
+                        : settledRanks.GetValueOrDefault(violated.Window.Handle, violated.Window.ZOrder);
+                    int Rank(WindowSnapshot w) => indices.TryGetValue(w.Handle, out int idx) ?
+                        group[Array.IndexOf(candidate.Order, idx)].Window.ZOrder : settledRanks.GetValueOrDefault(w.Handle, w.ZOrder);
+                    long excessArea = Math.Max(1L, (long)Math.Ceiling(Math.Max(0, lost - violated.Limit) * violated.Window.VisualRect.Area));
+                    int gap = Math.Max(0, hint.GapPixels);
+                    var jointRects = (RectI[])candidate.Rects.Clone();
+                    bool jointChanged = false;
+
+                    RectI? BestSingleEdgeRetraction(int i, RectI r, bool exactQuota)
+                    {
+                        if (!group[i].Window.IsResizable || goals?[i].Movable == false || goals?[i].Resizable == false ||
+                            group[i].Window.Handle == groupContext.GestureAnchor) return null;
+                        var overlap = r.Intersect(eb);
+                        if (overlap.IsEmpty) return null;
+                        var floor = sizeFloors[i];
+                        var optionsList = new List<RectI>(4);
+                        if (exactQuota && violated.Limit > 0)
+                        {
+                            int dx = (int)Math.Ceiling(excessArea / (double)overlap.Height);
+                            int dy = (int)Math.Ceiling(excessArea / (double)overlap.Width);
+                            if (r.Left < eb.Left && r.Right - dx - r.Left >= floor.Width)
+                                optionsList.Add(RectI.FromEdges(r.Left, r.Top, r.Right - dx, r.Bottom));
+                            if (r.Right > eb.Right && r.Right - (r.Left + dx) >= floor.Width)
+                                optionsList.Add(RectI.FromEdges(r.Left + dx, r.Top, r.Right, r.Bottom));
+                            if (r.Top < eb.Top && r.Bottom - dy - r.Top >= floor.Height)
+                                optionsList.Add(RectI.FromEdges(r.Left, r.Top, r.Right, r.Bottom - dy));
+                            if (r.Bottom > eb.Bottom && r.Bottom - (r.Top + dy) >= floor.Height)
+                                optionsList.Add(RectI.FromEdges(r.Left, r.Top + dy, r.Right, r.Bottom));
+                        }
+                        else
+                        {
+                            if (eb.Left - gap - r.Left >= floor.Width && eb.Left < r.Right)
+                                optionsList.Add(RectI.FromEdges(r.Left, r.Top, eb.Left - gap, r.Bottom));
+                            if (r.Right - (eb.Right + gap) >= floor.Width && eb.Right > r.Left)
+                                optionsList.Add(RectI.FromEdges(eb.Right + gap, r.Top, r.Right, r.Bottom));
+                            if (eb.Top - gap - r.Top >= floor.Height && eb.Top < r.Bottom)
+                                optionsList.Add(RectI.FromEdges(r.Left, r.Top, r.Right, eb.Top - gap));
+                            if (r.Bottom - (eb.Bottom + gap) >= floor.Height && eb.Bottom > r.Top)
+                                optionsList.Add(RectI.FromEdges(r.Left, eb.Bottom + gap, r.Right, r.Bottom));
+                        }
+                        return optionsList
+                            .Where(opt => opt != r && opt.Intersect(area) == opt)
+                            .OrderByDescending(opt => opt.Area)
+                            .FirstOrDefault() is { IsEmpty: false } bestOpt ? bestOpt : null;
+                    }
+
+                    int emitted = 0;
+                    for (int i = 0; i < group.Length; i++)
+                    {
+                        var window = group[i].Window;
+                        if (window.Handle == violated.Window.Handle || window.IsLocalTo(violated.Window) ||
+                            Rank(window) >= refRank || candidate.Rects[i].Intersect(eb).IsEmpty) continue;
+                        if (BestSingleEdgeRetraction(i, candidate.Rects[i], exactQuota: false) is { } fullClear)
+                        {
+                            jointRects[i] = fullClear;
+                            jointChanged = true;
+                            if (emitted < 2)
+                            {
+                                var single = (RectI[])candidate.Rects.Clone();
+                                single[i] = fullClear;
+                                emitted++;
+                                yield return new Candidate("active-boundary-repair", single, candidate.Order);
+                            }
+                        }
+                        if (emitted < 3 && BestSingleEdgeRetraction(i, candidate.Rects[i], exactQuota: true) is { } quotaClear &&
+                            quotaClear != jointRects[i])
+                        {
+                            var quota = (RectI[])candidate.Rects.Clone();
+                            quota[i] = quotaClear;
+                            emitted++;
+                            yield return new Candidate("active-boundary-repair", quota, candidate.Order);
+                        }
+                    }
+                    if (jointChanged)
+                        yield return new Candidate("active-boundary-repair", jointRects, candidate.Order);
+                }
+
+                (double Cost, ReferenceExposure? Violated, double Lost) MeasureReferences(Candidate candidate)
+                {
+                    if (indices == null) return (0, null, 0);
                     // 已落位窗口和交错层级也参与遮挡并集，以完整桌面的实际露出给后台参照计价。
                     RectI Box(WindowSnapshot w) => indices.TryGetValue(w.Handle, out int i) ? candidate.Rects[i] :
                         settled.GetValueOrDefault(w.Handle, w.VisualRect);
@@ -141,10 +224,10 @@ internal static partial class IntentLayoutPlanner
                     foreach (var reference in scene!.References)
                     {
                         var view = reference.Measure(desktop!, Box, Rank);
-                        if (view.Lost > reference.Limit + 1e-9) return (cost, "visible-reference:" + reference.Rule);
+                        if (view.Lost > reference.Limit + 1e-9) return (cost, reference, view.Lost);
                         if (priceExternal && !indices.ContainsKey(reference.Window.Handle)) cost += reference.ExposurePrice(view.After);
                     }
-                    return (cost, null);
+                    return (cost, null, 0);
                 }
                 TaskCostBreakdown Breakdown(Candidate c, double? referenceCost = null)
                 {
@@ -421,14 +504,20 @@ internal static partial class IntentLayoutPlanner
                         blockers.Any(w => candidate.Rects.Select((r, i) => !w.IsLocalTo(group[i].Window) && r.Intersect(w.VisualRect).Area > original[i].Intersect(w.VisualRect).Area).Any(b => b)) ? "fixed-occluder" :
                         null;
                     double referenceCost = 0;
+                    ReferenceExposure? violated = null;
+                    double lost = 0;
                     if (rejection == null)
-                        (referenceCost, rejection) = MeasureReferences(candidate);
+                    {
+                        (referenceCost, violated, lost) = MeasureReferences(candidate);
+                        if (violated != null) rejection = "visible-reference:" + violated.Rule;
+                    }
                     if (rejection is not null)
                     {
                         audits.Add(new(candidate.Kind, null, rejection, Generation: generation, Held: axes != null ? hold : null));
-                        // 只有一轴挤到参考内容时仍可改善另一轴。拆开试算后继续走相同的可读性、比例、输入与遮挡检查。
-                        if (rejection.StartsWith("visible-reference:", StringComparison.Ordinal) &&
-                            !candidate.Kind.StartsWith("reference-fit-", StringComparison.Ordinal) && candidate.Order.SequenceEqual(order))
+                        // 只有一轴挤到参考内容时仍可改善另一轴；同时生成一维主动边界回退候选，只把侵入参照露出区的边退回到安全余量内。
+                        if (violated != null &&
+                            !candidate.Kind.StartsWith("reference-fit-", StringComparison.Ordinal) &&
+                            candidate.Kind != "active-boundary-repair" && candidate.Order.SequenceEqual(order))
                         {
                             foreach (bool horizontal in new[] { true, false })
                             {
@@ -437,6 +526,8 @@ internal static partial class IntentLayoutPlanner
                                 var split = new Candidate(horizontal ? "reference-fit-x" : "reference-fit-y", slots, order);
                                 if (portfolio.Offer(split)) Evaluate(split, generation);
                             }
+                            foreach (var repaired in BuildBoundaryRepairs(candidate, violated, lost))
+                                if (portfolio.Offer(repaired)) Evaluate(repaired, generation);
                         }
                         return;
                     }

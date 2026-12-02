@@ -39,12 +39,16 @@ internal static class NativeMethods
     internal const uint MonitorDefaultToNearest = 2;
     internal const int DwmwaExtendedFrameBounds = 9;
     internal const int DwmwaCloaked = 14;
+    internal const int DwmCloakedApp = 0x00000001;
+    internal const int DwmCloakedShell = 0x00000002;
+    internal const int DwmCloakedInherited = 0x00000004;
     internal const uint SwpNoZOrder = 0x0004;
     internal const uint SwpNoActivate = 0x0010;
     internal const uint SwpNoOwnerZOrder = 0x0200;
     internal const uint SwpAsyncWindowPos = 0x4000;
     internal const uint WmNull = 0x0000;
     internal const int WmHotkey = 0x0312;
+    internal const int WmClipboardUpdate = 0x031D;
     internal const int WmLButtonDown = 0x0201;
     internal const int WmLButtonUp = 0x0202;
     internal const int WmRButtonDown = 0x0204;
@@ -186,6 +190,33 @@ internal static class NativeMethods
 
     [DllImport("dwmapi.dll")]
     internal static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out int value, int size);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AddClipboardFormatListener(nint hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool RemoveClipboardFormatListener(nint hwnd);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetClipboardSequenceNumber();
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetClipboardOwner();
+
+    [ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IVirtualDesktopManager
+    {
+        [PreserveSig]
+        int IsWindowOnCurrentVirtualDesktop(nint topLevelWindow, [MarshalAs(UnmanagedType.Bool)] out bool onCurrentDesktop);
+
+        [PreserveSig]
+        int GetWindowDesktopId(nint topLevelWindow, out Guid desktopId);
+
+        [PreserveSig]
+        int MoveWindowToDesktop(nint topLevelWindow, in Guid desktopId);
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern nint BeginDeferWindowPos(int windowCount);

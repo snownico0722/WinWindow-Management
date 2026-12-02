@@ -58,6 +58,22 @@ internal static class BrowserVideoEvidenceChecks
         check(bars is { Orientation: VideoBlackBarOrientation.Horizontal } && Motion(horizontalVideo, bars),
             "a wide moving picture is verified against stable horizontal bars");
 
+        var hdr = Frames(i => Frame(picturePhase: 1 + i, viewport: letterbox, picture: widePicture, barLuma: 46));
+        var hdrBars = Measure(hdr, client);
+        check(hdrBars is { Orientation: VideoBlackBarOrientation.Horizontal } && Motion(hdr, hdrBars),
+            "uniform elevated HDR bars still require distributed motion inside a contrasting picture");
+        var blackout = new byte[Width * Height * 4];
+        for (var y = 555; y < 559; y++)
+        for (var x = 300; x < 790; x += 3)
+        {
+            var offset = (y * Width + x) * 4;
+            blackout[offset] = blackout[offset + 1] = blackout[offset + 2] = 235;
+        }
+        var obscuredFrame = new FramePixels(Width, Height, Width * 4, blackout);
+        check(IsDrmBlackoutInterior(obscuredFrame, widePicture) && Analyze(obscuredFrame) == null &&
+            hdrBars != null && !HasPictureMotion(hdr[0], obscuredFrame, hdrBars),
+            "blackout frames with bright subtitle fragments cannot confirm or resize a video");
+
         var reflow = Frames(i => Frame(picturePhase: 1 + i, picture: new(100 + i * 28, 88, 900 - i * 56, 692)));
         check(Measure(reflow, client) == null, "motion during responsive reflow cannot compensate for moving picture boundaries");
     }
@@ -75,7 +91,7 @@ internal static class BrowserVideoEvidenceChecks
     }
 
     private static FramePixels Frame(int picturePhase = 0, int outsidePhase = 0, int localPhase = 0,
-        RectI? viewport = null, RectI? picture = null, int scroll = 0, int typingPhase = 0)
+        RectI? viewport = null, RectI? picture = null, int scroll = 0, int typingPhase = 0, int barLuma = 15)
     {
         var view = viewport ?? SideBarViewport;
         var content = picture ?? SideBarPicture;
@@ -87,7 +103,7 @@ internal static class BrowserVideoEvidenceChecks
             var phase = local && localPhase != 0 ? localPhase : y is > 385 and < 410 && typingPhase != 0 ? typingPhase : picturePhase;
             var luma = Inside(content, x, y)
                 ? Texture(x, y + scroll, phase)
-                : Inside(view, x, y) ? 15
+                : Inside(view, x, y) ? barLuma
                 : Texture(x, y, outsidePhase);
             var offset = (y * Width + x) * 4;
             bytes[offset] = bytes[offset + 1] = bytes[offset + 2] = (byte)luma;

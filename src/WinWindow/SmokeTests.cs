@@ -239,6 +239,8 @@ internal static class SmokeTests
                 CheckNativeResource("x86", Machine.I386);
                 CheckNativeResource("x64", Machine.Amd64);
             }
+            await CheckCrossVersionLaunchGuardAsync(output);
+            await CheckHeadlessReplayAsync(output);
             CheckSmartArrangeScenarios();
             Assert(StateStore.RequestAdministratorOnLaunch(data), "new installations request administrator startup by default");
             Directory.CreateDirectory(data);
@@ -305,6 +307,7 @@ internal static class SmokeTests
             Assert(store.Preferences.Rules.Single().ClickThrough && store.Preferences.Rules.Single().Opacity == 0,
                 "remembered styles include zero opacity and click-through");
             Assert(store.ReadRecovery().Count == 1, "restorable snapshot is durable before mutations");
+            CheckLockedState(data, store.ReadRecovery().Single());
             await manager.ReleaseAsync(item);
             Assert(Native.IsTopmost(item.Hwnd) == originalPin && (Native.Style(item.Hwnd) & (Native.Layered | Native.Transparent)) == (originalStyle & (Native.Layered | Native.Transparent)), "release restores original style bits and pin state");
             Native.ShowWindowAsync(item.Hwnd, Native.Maximized); await Task.Delay(250);
@@ -795,6 +798,67 @@ internal static class SmokeTests
         }
         return exit;
     }
+    private static async Task CheckCrossVersionLaunchGuardAsync(string output)
+    {
+        string root = Path.Combine(output, $"upgrade-{Guid.NewGuid():N}");
+        string executable = $"upgrade-{Guid.NewGuid():N}.exe";
+        string VersionPath(string version) => Path.GetFullPath(Path.Combine(root, "app-" + version, executable));
+        string oldPath = VersionPath("1.0.0"), newPath = VersionPath("1.1.0");
+        string source = Environment.ProcessPath!;
+        foreach (var path in new[] { oldPath, newPath })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.Copy(source, path);
+        }
+        var running = await FixtureAsync(output, false, executable: newPath);
+        try
+        {
+            Assert(!Native.CanLaunchApplication(oldPath), "an already running updated app blocks launching its older executable");
+        }
+        finally
+        {
+            using (running.Process)
+            {
+                Stop(running.Process);
+                await running.Process.WaitForExitAsync();
+            }
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void CheckLockedState(string data, WindowSnapshot snapshot)
+    {
+        var store = new StateStore(Path.Combine(data, "locked-state"));
+        store.Preferences.Language = "zh-CN";
+        store.SavePreferences();
+        var settingsPath = Path.Combine(store.DirectoryPath, "settings.json");
+        StateStore blocked;
+        using (File.Open(settingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            blocked = new(store.DirectoryPath);
+        blocked.Preferences.Language = "en";
+        blocked.SavePreferences();
+        Assert(new StateStore(store.DirectoryPath).Preferences.Language == "zh-CN",
+            "a failed startup read cannot replace settings after a file lock releases");
+
+        store.WriteRecovery([snapshot]);
+        var recoveryPath = Path.Combine(store.DirectoryPath, "recovery.json");
+        using (File.Open(recoveryPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert(store.TryReadRecovery() == null, "a locked recovery journal is distinguished from an empty journal");
+        bool writeBlocked = false;
+        try { store.WriteRecovery([]); }
+        catch (IOException) { writeBlocked = true; }
+        Assert(writeBlocked && store.TryReadRecovery()?.Single().Identity == snapshot.Identity,
+            "recovery only resumes after the preserved journal is read successfully");
+
+        const string corrupt = "[{";
+        File.WriteAllText(recoveryPath, corrupt);
+        Assert(store.TryReadRecovery() is { Count: 0 } &&
+            Directory.EnumerateFiles(store.DirectoryPath, "recovery.json.invalid-*").Any(file => File.ReadAllText(file) == corrupt),
+            "corrupt recovery content is preserved separately before starting a fresh journal");
+        store.WriteRecovery([snapshot]);
+        Assert(store.TryReadRecovery()?.Single().Identity == snapshot.Identity, "management resumes after a corrupt journal is isolated");
+    }
+
     private static StateStore ChildStore(string output, bool tray)
     {
         var store = new StateStore(Path.Combine(output, "desktop-" + Guid.NewGuid().ToString("N")));
@@ -1825,6 +1889,34 @@ internal static class SmokeTests
         }
     }
 
+    private static async Task CheckHeadlessReplayAsync(string output)
+    {
+        var rules = Path.Combine(output, $"replay-rules-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(rules, JsonSerializer.Serialize(CompiledLayoutRules.Default));
+        try
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (var arg in new[] { "--replay", "--validate", rules }) start.ArgumentList.Add(arg);
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Unable to start replay.");
+            try
+            {
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                await process.WaitForExitAsync(timeout.Token);
+                Assert(process.ExitCode == 0, "the application replay entry point exits successfully: " + await stderr);
+                using var result = JsonDocument.Parse(await stdout);
+                Assert(result.RootElement.GetProperty("Version").GetInt32() == CompiledLayoutRules.Default.Version,
+                    "the application replay entry point writes the expected JSON to a redirected stream");
+            }
+            finally { Stop(process); }
+        }
+        finally { File.Delete(rules); }
+    }
+
     private static async Task CheckMixedSessionRestoreAsync(nint hwnd, string output)
     {
         // Hosted Windows runners may have no render endpoint. Drive the same
@@ -1842,9 +1934,11 @@ internal static class SmokeTests
         var item = manager.SelectTarget(hwnd);
         await manager.SetMuteAsync(item, true, updateRule: false);
         Assert(sessions.Values.All(muted => muted), "modeled sessions both muted through the manager");
+        await manager.OnAudioEndpointChangedAsync();
+        // 到这里设备切换的补扫已经全部结束。之后创建的会话只靠原生会话通知的入口。
         sessions["late"] = false;
-        await manager.RefreshAsync();
-        Assert(sessions["late"], "a new audio session joins the existing mute");
+        await manager.OnAudioSessionCreatedAsync();
+        Assert(sessions["late"], "a session created after endpoint retries is muted without a window refresh");
         await manager.SetMuteAsync(item, false, updateRule: false);
         Assert(sessions["music"] && !sessions["voice"] && !sessions["late"],
             "mute off restores the independent baseline of each modeled session");

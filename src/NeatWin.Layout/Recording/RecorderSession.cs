@@ -207,9 +207,11 @@ internal sealed partial class RecorderSession : IDisposable
             EndUnobservedGesture("paused", Environment.TickCount64);
             RecordFocusBoundary("pause");
             FlushInteractions();
+            FlushPointerStrokes();
             FlushGestureEvents();
         }
         _paused = !_paused;
+        _pointerWindows = null;
         _timer.Enabled = !_paused || LiveSensing;
         RecordingEpoch++;
         _active = null;
@@ -238,8 +240,9 @@ internal sealed partial class RecorderSession : IDisposable
         {
             RecordFocusBoundary("export");
             FlushInteractions();
+            FlushPointerStrokes();
             FlushGestureEvents();
-            if (_interactionBatch.Count > 0 || _gestureEvents.Count > 0) throw new IOException(_error);
+            if (_interactionBatch.Count > 0 || _pointerBatch.Count > 0 || _gestureEvents.Count > 0) throw new IOException(_error);
             _store.ExportRecords(temporary, diagnosticsCoverage);
             File.Move(temporary, destination, overwrite: true);
             _error = null;
@@ -258,6 +261,7 @@ internal sealed partial class RecorderSession : IDisposable
         _gestureEvents.Clear();
         _droppedGestureEvents = 0;
         _interactionBatch.Clear(); _droppedInteractions = 0; InputHistory.Clear();
+        _pointerBatch.Clear(); _droppedPointerStrokes = 0; _pointerWindows = null;
         _store.Clear();
         SizeMemory.Clear();
         _instanceHabits = [];
@@ -285,7 +289,7 @@ internal sealed partial class RecorderSession : IDisposable
         }
         if (CanWriteDiagnostics)
         {
-            if (_interactionBatch.Count >= 128 || Environment.TickCount64 - _lastInteractionFlush >= 1000) FlushInteractions();
+            if (_interactionBatch.Count >= 128 || Environment.TickCount64 - _lastInteractionFlush >= 1000) { FlushInteractions(); FlushPointerStrokes(); }
             FlushGestureEvents();
         }
         SampleActivity();
@@ -712,15 +716,32 @@ internal sealed partial class RecorderSession : IDisposable
         return targets.Count > 0 ? targets : null;
     }
 
+    internal string? RuleAppKey(WindowSnapshot window, CompiledLayoutRules rules)
+    {
+        var canonical = _activity.AppKey(window, false);
+        if (canonical == null || rules.MentionsAppKey(canonical)) return canonical;
+        if (_activity.RawIdentity(window.Handle, window.ProcessId, false) is { ExecutablePath.Length: > 0, ClassName.Length: > 0 } raw &&
+            _store.Placement.Key(ExecutableIdentity.LegacyIdentity(raw.ExecutablePath, raw.ClassName), create: false) is { } exact &&
+            rules.MentionsAppKey(exact))
+            return exact;
+        // 多个旧版本同时命中规则时，只保留已核实的规范身份。
+        var aliases = _store.Placement.LegacyKeys(canonical).Where(rules.MentionsAppKey).Take(2).ToArray();
+        return aliases is [var alias] ? alias : canonical;
+    }
+
+    internal Dictionary<nint, double[]>? BindCellWeights(CompiledLayoutRules rules,
+        IReadOnlyList<WindowSnapshot> windows, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
+        rules.BindCellWeights(windows.Select(w => (w, RuleAppKey(w, rules))), focus, uses);
+
     internal WorkingPairRule[] BindRules(CompiledLayoutRules rules, IReadOnlyList<WindowSnapshot> windows,
         IReadOnlyList<TaskWindowHint> hints, IReadOnlyDictionary<nint, string> activities, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
         (rules.Pairs is { Length: > 0 } || rules.RolePairs is { Length: > 0 })
-            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w, _activity.AppKey(w, false))),
+            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w, RuleAppKey(w, rules))),
                 hints, activities, focus, uses)
             : [];
 
     internal PlacementPreference[] BindSlots(CompiledLayoutRules rules, IReadOnlyList<WindowSnapshot> windows, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
-        rules.BindSlots(windows.Select(w => (w, _activity.AppKey(w, false))), focus, uses);
+        rules.BindSlots(windows.Select(w => (w, RuleAppKey(w, rules))), focus, uses);
 
     internal WindowSizeFloor[] BindSizeFloors(IReadOnlyList<WindowSnapshot> windows) =>
         SizeMemory.Bind(windows.Where(w => w.IsManageable).Select(w => (w, _activity.AppKey(w, false))));
@@ -785,6 +806,7 @@ internal sealed partial class RecorderSession : IDisposable
         EndUnobservedGesture("exit", Environment.TickCount64);
         RecordFocusBoundary("exit");
         FlushInteractions();
+        FlushPointerStrokes();
         FlushGestureEvents();
         _disposed = true;
         _timer.Stop();

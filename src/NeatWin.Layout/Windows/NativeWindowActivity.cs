@@ -13,13 +13,18 @@ internal static class NativeWindowActivity
         return NativeMethods.GetWindowText(w.Handle, text, text.Capacity) > 0 ? TaskSurfaces.ChatCaption(text.ToString()) : SurfacePurpose.Unknown;
     }
 
-    internal static RectI? CaretClientRect(nint root)
+    internal static (RectI? ClientRect, PointI? ScreenCenter) CaretGeometry(nint root)
     {
         var info = new NativeMethods.GuiThreadInfo { Size = Marshal.SizeOf<NativeMethods.GuiThreadInfo>() };
         if (!NativeMethods.GetGUIThreadInfo(0, ref info) || info.Caret == 0 ||
-            NativeMethods.GetAncestor(info.Caret, NativeMethods.GaRoot) != root) return null;
+            NativeMethods.GetAncestor(info.Caret, NativeMethods.GaRoot) != root) return default;
         var r = info.CaretRect;
-        return r.Bottom > r.Top ? RectI.FromEdges(r.Left, r.Top, r.Right, r.Bottom) : null;
+        if (r.Bottom <= r.Top) return default;
+        var clientRect = RectI.FromEdges(r.Left, r.Top, r.Right, r.Bottom);
+        var center = new NativeMethods.Point { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 };
+        PointI? screenCenter = NativeMethods.ClientToScreen(info.Caret, ref center)
+            ? new PointI(center.X, center.Y) : null;
+        return (clientRect, screenCenter);
     }
 
     internal static bool IsShellForeground(nint foreground)

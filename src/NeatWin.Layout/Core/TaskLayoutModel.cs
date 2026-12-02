@@ -121,14 +121,14 @@ internal static partial class IntentLayoutPlanner
 
     // Off-screen pixels must never earn visible-information utility.
     internal static OcclusionMetrics.Exposure ScreenExposure(RectI rect, IEnumerable<RectI> occluders,
-        RectI area, uint dpi)
+        RectI area, uint dpi, double[]? cellWeights = null, MouseHabitProfile? mouse = null, PointI? pointer = null)
     {
         var blockers = occluders.ToList();
         if (rect.Left < area.Left) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, area.Left, rect.Bottom));
         if (rect.Right > area.Right) blockers.Add(RectI.FromEdges(area.Right, rect.Top, rect.Right, rect.Bottom));
         if (rect.Top < area.Top) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, rect.Right, area.Top));
         if (rect.Bottom > area.Bottom) blockers.Add(RectI.FromEdges(rect.Left, area.Bottom, rect.Right, rect.Bottom));
-        return OcclusionMetrics.Measure(rect, blockers, dpi);
+        return OcclusionMetrics.Measure(rect, blockers, dpi, cellWeights, mouse, pointer);
     }
 
     private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context)
@@ -154,13 +154,15 @@ internal static partial class IntentLayoutPlanner
     }
 
     private static OcclusionMetrics.Exposure[] MeasureBeforeExposure(VisibleWindow[] windows,
-        RectI[] original, RectI area, WindowSnapshot[]? obstacles)
+        RectI[] original, RectI area, WindowSnapshot[]? obstacles,
+        IReadOnlyDictionary<nint, double[]>? interactionCells = null)
     {
         var front = new List<RectI>();
         return original.Select((r, i) =>
         {
             var result = ScreenExposure(r, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[i].Window.ZOrder && !w.IsLocalTo(windows[i].Window))
-                .Select(w => w.VisualRect)), area, windows[i].Window.Dpi);
+                .Select(w => w.VisualRect)), area, windows[i].Window.Dpi,
+                interactionCells?.GetValueOrDefault(windows[i].Window.Handle));
             front.Add(r); return result;
         }).ToArray();
     }
@@ -186,7 +188,7 @@ internal static partial class IntentLayoutPlanner
                     dy * (CenterY(candidate.Rects[main]) - CenterY(candidate.Rects[j])) < 0) return false;
             }
         }
-        var previous = beforeExposure ?? MeasureBeforeExposure(windows, original, area, obstacles);
+        var previous = beforeExposure ?? MeasureBeforeExposure(windows, original, area, obstacles, context.InteractionCells);
         var front = new List<RectI>();
         foreach (var i in candidate.Order)
         {
@@ -252,7 +254,8 @@ internal static partial class IntentLayoutPlanner
                 widthFloor = Math.Max(widthFloor, Math.Min(a.Width, budget.MinimumFrameWidth));
             if (a.Width <= area.Width && (b.Width < widthFloor || !gestureEndpoint && b.Width > Math.Max(a.Width * 1.50, Math.Max(goals?[i].FrameWidth ?? 0, goals?[i].Width ?? 0)))) return false;
             if (a.Height <= area.Height && (b.Height < heightFloor || !gestureEndpoint && b.Height > Math.Max(a.Height * 1.50, goals?[i].Height ?? 0))) return false;
-            var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi);
+            var cellWeights = context.InteractionCells?.GetValueOrDefault(window.Handle);
+            var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi, cellWeights);
             if (goals?[i].Role is not (AttentionRole.Return or AttentionRole.Waiting) && context.Attention != null && (context.Focus?.Main == window.Handle ||
                 context.Focus?.Companion == window.Handle || context.HasRecentInput(window.Handle)))
             {
@@ -281,7 +284,9 @@ internal static partial class IntentLayoutPlanner
                 }
                 // 松手目标已经核对用户刚调整的轴。保住实际露出的内容，让已学到的宽高能在落点生效。
                 bool shrinksReadableArea = !gestureEndpoint && (b.Width + 3 < usefulWidth || b.Height + 3 < usefulHeight);
-                bool revealsSubstantialContent = before.CenterVisible < .85 && after.CenterVisible >= before.CenterVisible + .15 &&
+                double beforeFocusVisible = cellWeights != null ? before.WeightedVisible : before.CenterVisible;
+                double afterFocusVisible = cellWeights != null ? after.WeightedVisible : after.CenterVisible;
+                bool revealsSubstantialContent = beforeFocusVisible < .85 && afterFocusVisible >= beforeFocusVisible + .15 &&
                     after.Visible * b.Area > before.Visible * a.Area;
                 double centerFloor = goals?[i].Role == AttentionRole.Reference ? .6 : .95;
                 // 未标注内容的交替参考窗可以露任意一侧。正文锁定、显式并读与已标注的监看区域仍有各自的检查。
@@ -289,7 +294,7 @@ internal static partial class IntentLayoutPlanner
                     !textView && !context.Preferences.ProtectWindowEdges && hint?.ProtectPeriphery != true)
                     centerFloor *= surface.Simultaneous;
                 if ((shrinksReadableArea && !revealsSubstantialContent) ||
-                    after.CenterVisible + .05 < Math.Min(centerFloor, before.CenterVisible)) return false;
+                    afterFocusVisible + .05 < Math.Min(centerFloor, beforeFocusVisible)) return false;
             }
             if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
             var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
@@ -318,6 +323,11 @@ internal static partial class IntentLayoutPlanner
         var handoffSource = context.Focus is { Evidence: "handoff" } handoff
             ? Array.FindIndex(windows, v => v.Window.Handle == handoff.Companion) : -1;
         double pairCostForWidth = 0;
+        var mouse = context.MouseProfile;
+        int mouseSource = mouse == null ? -1 : Array.FindIndex(windows, v => v.Window.IsForeground);
+        PointI? mouseOrigin = mouseSource < 0 ? null : MouseLandingAccess.ProjectOrigin(context.MousePoint,
+            original[mouseSource], candidate.Rects[mouseSource]);
+        var mouseReach = mouse?.ComfortSwitchRadiusDip == null || mouseOrigin == null ? null : new double?[windows.Length];
         var front = new List<RectI>();
         for (var rank = 0; rank < candidate.Order.Length; rank++)
         {
@@ -326,15 +336,23 @@ internal static partial class IntentLayoutPlanner
             var scale = w.Dpi / 96.0;
             var intent = objectives[i];
             double simultaneous = intent.WorkingSurface?.Simultaneous ?? 1;
+            var cellWeights = context.InteractionCells?.GetValueOrDefault(w.Handle);
             var blockers = obstacles.Where(o => o.ZOrder < windows[rank].Window.ZOrder && !o.IsLocalTo(w)).Select(o => o.VisualRect);
-            var exposure = ScreenExposure(b, front.Concat(blockers), area, w.Dpi);
+            var landingProfile = !w.IsForeground && (mouse?.LandingWeights != null || mouseReach != null) ? mouse : null;
+            var exposure = ScreenExposure(b, front.Concat(blockers), area, w.Dpi, cellWeights, landingProfile, mouseOrigin);
+            if (mouseReach != null) mouseReach[i] = exposure.MouseLanding?.Reach;
+            double? mouseExposure = mouse?.LandingWeights != null ? exposure.MouseLanding?.Exposure : null;
             bool automaticBackground = context.IsAutomaticBackground(w);
             // 已经露出的正文可以作返回入口。原先完全被埋住的窗口仍优先露出标题，方便安全地激活。
             bool bodyReachable = automaticBackground && goals?[i].Role == AttentionRole.Return &&
                 OcclusionMetrics.UsefulHeightFraction * Math.Min(a.Height, b.Height) >= 32 * scale;
             int retainedWidth = bodyReachable ? Math.Min(beforeExposure[i].UsefulWidth, exposure.UsefulWidth) : 0;
-            double AccessFraction(double wanted) => Math.Min(1, Math.Max(exposure.AccessWidth / Math.Max(1, wanted),
-                retainedWidth / Math.Max(1, Math.Min(wanted, 96 * scale))));
+            double AccessFraction(double wanted)
+            {
+                double existing = Math.Min(1, Math.Max(exposure.AccessWidth / Math.Max(1, wanted),
+                    retainedWidth / Math.Max(1, Math.Min(wanted, 96 * scale))));
+                return mouseExposure is double learned ? .45 * existing + .55 * learned : existing;
+            }
             var windowHint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             interruption += intent.Motion.Cost(a, b);
             var geometricSmall = a.Area < area.Area * .15;
@@ -419,8 +437,9 @@ internal static partial class IntentLayoutPlanner
             }
             var capacity = Math.Pow(Math.Min(1, proposedContent.Width / Math.Max(1, needWidth)), .65) *
                 Math.Pow(Math.Min(1, proposedContent.Height / Math.Max(1, needHeight)), .35);
-            var contentVisibility = (context.Preferences.ProtectWindowEdges || windowHint?.ProtectPeriphery == true) ? contentExposure.Visible :
-                .65 * contentExposure.CenterVisible + .35 * contentExposure.Visible;
+            // 有真实用户窗内交互热区时按 16 宫格交互密度加权；无交互先验时退回几何中心先验。
+            var contentVisibility = (context.Preferences.ProtectWindowEdges || windowHint?.ProtectPeriphery == true)
+                ? contentExposure.Visible : contentExposure.WeightedVisible;
             // 后台缩窗会改变可见比例的分母。以原工作面的面积为下限，实际多露出的内容才有收益。
             double extent = automaticBackground ? Math.Min(1, proposedContent.Area /
                 (double)Math.Max(1, (content?.Content(a) ?? a).Area)) : 1;
@@ -452,8 +471,8 @@ internal static partial class IntentLayoutPlanner
                 }
                 if (remainingFront is not null)
                 {
-                    var remaining = ScreenExposure(proposedContent, remainingFront.Concat(blockers), area, w.Dpi);
-                    thirdPartyLoss = 1 - extent * (.65 * remaining.CenterVisible + .35 * remaining.Visible);
+                    var remaining = ScreenExposure(proposedContent, remainingFront.Concat(blockers), area, w.Dpi, content == null ? cellWeights : null);
+                    thirdPartyLoss = 1 - extent * remaining.WeightedVisible;
                     occlusionLoss = Math.Min(occlusionLoss, thirdPartyLoss + .12 * allowedFraction);
                 }
             }
@@ -515,6 +534,12 @@ internal static partial class IntentLayoutPlanner
             var oa = original[r.First]; var ob = original[r.Second];
             var choice = PairPreferenceFor(windows[r.First].Window.Handle, windows[r.Second].Window.Handle, context);
             if (choice != null) pairCost += PairPlacementCost(a, b, oa.Width + ob.Width > area.Width, choice);
+            // 弱交接只给已入组的两窗一个小的可见性代价，保留已有的关系和候选范围。
+            if (r.Purpose == null && r.Source is "unknown-task" or "recent-associated-input" &&
+                context.Focus is { Main: not 0 } focus && context.HandoffScorePeer != 0 &&
+                (windows[r.First].Window.Handle == focus.Main && windows[r.Second].Window.Handle == context.HandoffScorePeer ||
+                 windows[r.Second].Window.Handle == focus.Main && windows[r.First].Window.Handle == context.HandoffScorePeer))
+                information += .10 * r.Affinity * a.Intersect(b).Area / Math.Max(1, Math.Min(a.Area, b.Area)) / n;
             // 启用并读时，深叠会盖住后窗实际正在看的部分。交替使用和监看已经由各自的内容、切回尺寸与入口计价。
             if (r.Purpose is not ("alternate" or "keep-in-view") && r.Joint > r.Parked &&
                 oa.Intersect(ob).Area >= .50 * Math.Max(oa.Area, ob.Area))
@@ -552,7 +577,14 @@ internal static partial class IntentLayoutPlanner
             var separation = newDistance / Math.Max(1, Math.Min(area.Width, area.Height));
             if (context.Calibration is { } calibration && calibration.Matches(area, windows[r.First].Window.Dpi))
                 separation = calibration.AngularSeparation(CenterX(a), CenterY(a), CenterX(b), CenterY(b)) / 45.0;
-            switching += (.04 * r.Joint + .28 * r.Integrated) * separation;
+            double pointerWeight = .04 * r.Joint + .28 * r.Integrated;
+            double? reach = mouseReach == null ? null :
+                r.First == mouseSource ? mouseReach[r.Second] :
+                r.Second == mouseSource ? mouseReach[r.First] : null;
+            // 轮换和待返回的窗口也需要点回来。有已观测的落点路径时才给这段距离计价。
+            switching += reach is double personalReach
+                ? pointerWeight * (.4 * separation + .6 * personalReach) + .12 * r.Parked * personalReach
+                : pointerWeight * separation;
             continuity += r.Parked * .85 * Math.Max(0, (newDistance - oldDistance) / Math.Max(1, Math.Min(oa.Width, ob.Width)));
             uncertainty += r.Uncertainty * .04 * Math.Abs(newDistance - oldDistance) / Math.Max(1, Math.Min(area.Width, area.Height));
         }
@@ -644,7 +676,7 @@ internal static partial class IntentLayoutPlanner
                     if (!obstacle.IsLocalTo(group[i].Window) && after[i].Intersect(obstacle.VisualRect).Area >
                         before[i].Intersect(previousObstacleRects.GetValueOrDefault(obstacle.Handle)).Area) return false;
             var hint = new IntentHint((int)Math.Round(8 * group[0].Window.Dpi / 96.0), 0, 0);
-            var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray());
+            var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray(), context.InteractionCells);
             var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles, goals, observedExposure), options.SmartStrength, task);
             var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext, hint, beforeObstacles, goals, observedExposure), options.SmartStrength, task);
             if (demands.Any(o => o.WorkingSurface != null) && groupContext.Scene is { } scene)

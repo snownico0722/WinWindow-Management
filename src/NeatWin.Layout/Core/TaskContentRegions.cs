@@ -61,10 +61,11 @@ internal static partial class IntentLayoutPlanner
     internal static bool TextViewAcceptsPlan(IReadOnlyList<WindowSnapshot> desktop, IntentLayoutPlan plan,
         TaskLayoutContext context, nint foregroundCaret = default)
     {
-        if (context.ExplicitArrange || foregroundCaret == 0 && context.WindowHints?.Any(h => h.TextFocus) != true) return true;
-        var window = desktop.FirstOrDefault(w => context.HoldsTextView(w) || w.Handle == foregroundCaret && w.IsForeground &&
-            w.IsManageable && !w.IsTopmost && w.SurfaceState != "fullscreen");
-        if (window == null) return true;
+        if (context.ExplicitArrange) return true;
+        // 无原生插入点的前台仍可能有连续输入，提交时沿用求解阶段的保护。
+        var window = desktop.FirstOrDefault(w => w.IsForeground);
+        if (window == null || !context.HoldsTextView(window) &&
+            (window.Handle != foregroundCaret || !window.IsManageable || window.IsTopmost || window.SurfaceState == "fullscreen")) return true;
         if (window.Handle == foregroundCaret && !context.HoldsTextView(window) &&
             plan.Moves.Any(m => m.Window.Handle == window.Handle && m.TargetVisualRect != window.VisualRect)) return false;
         var after = TaskLayoutSession.Project(desktop, plan);

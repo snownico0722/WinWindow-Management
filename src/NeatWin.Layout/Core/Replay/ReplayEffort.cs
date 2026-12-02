@@ -1,13 +1,16 @@
 using System.IO.Compression;
 using System.Text.Json;
-using NeatWin.Core;
+
+namespace NeatWin.Core;
 
 // Follow-ups describe observed effort. They never become inputs to the replayed solve.
+// 切回仅作为可归因的后续动作统计。
 internal sealed class ReplayEffort
 {
     internal Dictionary<(string Session, string Request), List<WindowAdjustmentObservation>> Linked { get; } = [];
     internal HashSet<(string Session, string Request)> Undone { get; } = [];
     internal Dictionary<(string Session, string Request), List<GestureEvent>> Releases { get; } = [];
+    internal Dictionary<(string Session, string Request), List<LayerReturnEvidence>> LayerReturns { get; } = [];
     internal int? Starts { get; private set; }
     internal int CompletedReleases { get; private set; }
     internal int MarkedReleases { get; private set; }
@@ -15,12 +18,16 @@ internal sealed class ReplayEffort
     internal int Unlinked { get; private set; }
     internal int? Total { get; private set; }
     internal int UndoCount { get; private set; }
+    internal int LayerReturnCount { get; private set; }
+
+    private sealed record InteractionEnvelope(string? Session, DesktopInteraction[]? Events);
 
     internal static ReplayEffort Read(ZipArchive archive, string? session)
     {
         var counts = new ReplayEffort();
         var seen = new HashSet<(string, int, DateTimeOffset, RectI, RectI)>();
-        foreach (var file in archive.Entries.Where(e => e.Name.StartsWith("adjustments-") && e.Name.EndsWith(".jsonl")))
+        foreach (var file in archive.Entries.Where(e => e.Name.StartsWith("adjustments-", StringComparison.Ordinal) &&
+                     e.Name.EndsWith(".jsonl", StringComparison.Ordinal)))
         {
             using var reader = new StreamReader(file.Open());
             while (reader.ReadLine() is { } line)
@@ -38,7 +45,8 @@ internal sealed class ReplayEffort
             }
         }
         var observed = new HashSet<(string Session, int Gesture, string Stage)>();
-        foreach (var file in archive.Entries.Where(e => e.Name.StartsWith("gestures-") && e.Name.EndsWith(".jsonl")))
+        foreach (var file in archive.Entries.Where(e => (e.Name == "gestures.jsonl" ||
+                     e.Name.StartsWith("gestures-", StringComparison.Ordinal) && e.Name.EndsWith(".jsonl", StringComparison.Ordinal))))
         {
             using var reader = new StreamReader(file.Open());
             while (reader.ReadLine() is { } line)
@@ -61,7 +69,41 @@ internal sealed class ReplayEffort
                 }
             }
         }
+        var seenInteractions = new HashSet<(string Session, long Sequence)>();
+        foreach (var file in archive.Entries.Where(e => e.Name == "interactions-snapshot.jsonl" ||
+                     e.Name.StartsWith("interactions-", StringComparison.Ordinal) && e.Name.EndsWith(".jsonl", StringComparison.Ordinal)))
+        {
+            using var reader = new StreamReader(file.Open());
+            while (reader.ReadLine() is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.TryGetProperty("Events", out _))
+                {
+                    var batch = JsonSerializer.Deserialize<InteractionEnvelope>(line);
+                    if (batch?.Events == null) continue;
+                    foreach (var item in batch.Events) counts.ObserveInteraction(item, session, seenInteractions);
+                }
+                else if (JsonSerializer.Deserialize<DesktopInteraction>(line) is { } single)
+                {
+                    counts.ObserveInteraction(single, session, seenInteractions);
+                }
+            }
+        }
         return counts;
+    }
+
+    private void ObserveInteraction(DesktopInteraction item, string? sessionFilter, HashSet<(string, long)> seen)
+    {
+        if (string.IsNullOrEmpty(item.Session) || sessionFilter != null && item.Session != sessionFilter ||
+            !seen.Add((item.Session, item.Sequence))) return;
+        if (item.Kind == "layer-return" && item.LayerReturn is { RequestId.Length: > 0 } lr)
+        {
+            LayerReturnCount++;
+            var key = (item.Session, lr.RequestId);
+            if (!LayerReturns.TryGetValue(key, out var list)) LayerReturns[key] = list = [];
+            list.Add(lr);
+        }
     }
 
     private sealed record UndoEvent(string Session, string RequestId, string Trigger, string? UndoOfRequest);

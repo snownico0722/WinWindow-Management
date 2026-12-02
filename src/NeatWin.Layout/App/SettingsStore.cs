@@ -65,20 +65,6 @@ internal sealed class SettingsStore
         };
     }
 
-    internal SmartPersonalizationState LoadSmartPersonalization()
-    {
-        var stored = LoadStoredSettings();
-        var defaults = SmartPersonalizationState.Default;
-        return new SmartPersonalizationState(
-            stored.AutoFeatureWeights ?? defaults.AutoFeatureWeights,
-            stored.AutoArchetypeBias ?? defaults.AutoArchetypeBias,
-            stored.FollowTargetBias ?? defaults.FollowTargetBias,
-            stored.PreferredGapPixels ?? defaults.PreferredGapPixels,
-            stored.PreferredMainRatio ?? defaults.PreferredMainRatio,
-            stored.AutoCorrectionSamples ?? defaults.AutoCorrectionSamples,
-            stored.FollowGestureSamples ?? defaults.FollowGestureSamples).Normalize();
-    }
-
     internal BehaviorConfiguration LoadBehaviorConfiguration() => LoadStoredSettings().Behavior ?? new();
 
     internal void SaveBehaviorConfiguration(BehaviorConfiguration behavior)
@@ -137,20 +123,6 @@ internal sealed class SettingsStore
         settings.SmartOverlapAvoidance = (int)SmartOverlapAvoidance.Balanced;
         settings.RemoveVideoBlackBars = behavior.RemoveVideoBlackBars;
         settings.VideoBlackBarTendency = (int)behavior.VideoBlackBarTendency;
-        WriteStoredSettings(settings);
-    }
-
-    internal void SaveSmartPersonalization(SmartPersonalizationState state)
-    {
-        state = state.Normalize();
-        if (ReadStoredSettings() is not { } settings) return;
-        settings.AutoFeatureWeights = state.AutoFeatureWeights;
-        settings.AutoArchetypeBias = state.AutoArchetypeBias;
-        settings.FollowTargetBias = state.FollowTargetBias;
-        settings.PreferredGapPixels = state.PreferredGapPixels;
-        settings.PreferredMainRatio = state.PreferredMainRatio;
-        settings.AutoCorrectionSamples = state.AutoCorrectionSamples;
-        settings.FollowGestureSamples = state.FollowGestureSamples;
         WriteStoredSettings(settings);
     }
 
@@ -221,16 +193,6 @@ internal sealed class SettingsStore
         public double? MaximumSizeChangeRatio { get; set; }
         public bool? RescueOffscreenWindows { get; set; }
         public int? Passes { get; set; }
-
-        // Personalized model state. These are geometry-only residual parameters; no window titles,
-        // process names, raw pointer history or screenshots are persisted.
-        public double[]? AutoFeatureWeights { get; set; }
-        public double[]? AutoArchetypeBias { get; set; }
-        public double[]? FollowTargetBias { get; set; }
-        public double? PreferredGapPixels { get; set; }
-        public double? PreferredMainRatio { get; set; }
-        public int? AutoCorrectionSamples { get; set; }
-        public int? FollowGestureSamples { get; set; }
 
         internal static StoredSettings CreateDefault() => new() { AutoTidyEnabled = false };
     }

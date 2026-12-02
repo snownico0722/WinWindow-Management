@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
-using NeatWin.Core;
+
+namespace NeatWin.Core;
 
 // Older troubleshooting snapshots kept native window metadata in their timeline. Restore a
 // weak semantic hint only when a contemporary preceding sample matches unambiguously.

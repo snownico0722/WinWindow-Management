@@ -96,7 +96,35 @@ internal sealed class PlacementHistoryStore(string directory)
         return Convert.ToHexString(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(identity)))[..24];
     }
 
+    private readonly Dictionary<string, HashSet<string>> _legacyKeys = new(StringComparer.OrdinalIgnoreCase);
+
     internal LayoutHabit[] Read() => ReadHistory() ?? [];
+
+    internal IEnumerable<string> LegacyKeys(string canonical)
+    {
+        _ = ReadHistory();
+        return _legacyKeys.TryGetValue(canonical, out var keys) ? keys : [];
+    }
+
+    private string? CanonicalKey(RawWindowIdentity? raw, string? former)
+    {
+        if (raw is not { ExecutablePath.Length: > 0, ClassName.Length: > 0 }) return former;
+        string? canonical = Key(ExecutableIdentity.CanonicalIdentity(raw.ExecutablePath, raw.ClassName), create: false);
+        if (canonical == null) return former;
+        string? legacy = Key(ExecutableIdentity.LegacyIdentity(raw.ExecutablePath, raw.ClassName), create: false);
+        if (legacy != null && !canonical.Equals(legacy, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_legacyKeys.TryGetValue(canonical, out var keys)) _legacyKeys[canonical] = keys = new(StringComparer.OrdinalIgnoreCase);
+            keys.Add(legacy);
+        }
+        return canonical;
+    }
+
+    private LayoutHabit MigrateSampleIdentity(LayoutHabit sample) => sample with
+    {
+        App = CanonicalKey(sample.Identity, sample.App) ?? sample.App,
+        Partner = sample.Partner == null ? null : CanonicalKey(sample.PartnerIdentity, sample.Partner),
+    };
 
     private LayoutHabit[]? ReadHistory()
     {
@@ -108,7 +136,7 @@ internal sealed class PlacementHistoryStore(string directory)
             return _samples = JsonSerializer.Deserialize<LayoutHabit[]>(input)?
                 .Where(s => s != null && double.IsFinite(s.Center) && double.IsFinite(s.Width) &&
                     s.Center is >= 0 and <= 1 && s.Width is > 0 and <= 1 && s.RevealedCell is >= -1 and < 16)
-                .TakeLast(1024).ToArray();
+                .TakeLast(1024).Select(MigrateSampleIdentity).ToArray();
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return _samples = []; }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
@@ -122,7 +150,7 @@ internal sealed class PlacementHistoryStore(string directory)
     internal void Learn(LayoutHabit edit)
     {
         if (ReadHistory() is not { } previous) return;
-        var next = LayoutHabits.Add(previous, edit);
+        var next = LayoutHabits.Add(previous, MigrateSampleIdentity(edit));
         Directory.CreateDirectory(directory);
         File.WriteAllText(HistoryPath + ".tmp", JsonSerializer.Serialize(next));
         File.Move(HistoryPath + ".tmp", HistoryPath, true);
@@ -131,6 +159,7 @@ internal sealed class PlacementHistoryStore(string directory)
 
     internal void Clear()
     {
+        _legacyKeys.Clear();
         _key = null; _samples = null; _durableFeedback = null; _ratings = null; _feedbackDirty = false; _sessionFeedback.Clear();
         if (!Directory.Exists(directory)) return;
         foreach (var p in new[] { HistoryPath, KeyPath, FeedbackPath }) { File.Delete(p); File.Delete(p + ".tmp"); }
