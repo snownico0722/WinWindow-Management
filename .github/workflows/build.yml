@@ -29,7 +29,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     env:
       CREATE_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release]') }}
       # Skip tests only when the formal release commit explicitly requests it.
@@ -76,6 +76,22 @@ jobs:
         run: |
           ./scripts/package.ps1 -TestNative:($env:SKIP_RELEASE_TESTS -ne 'true') -IncludeRuntime:($env:INCLUDE_RUNTIME -eq 'true')
           "include_runtime=$($env:INCLUDE_RUNTIME.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Fetch the official v3.1.0 Windows executables
+        shell: pwsh
+        run: |
+          $assets = @(
+            @{ Name = 'WinWindow-win-x64-self-contained.exe'; Sha256 = '47489f4973182a8864bfad6abc607e096ce15ea0fa27c97d67714efbec260c5d' }
+            @{ Name = 'WinWindow-win-x64.exe'; Sha256 = 'ff386661e31398a1dc5b9977e690197b5c6ae0980f2ac776e943faca0b79a9ed' }
+          )
+          foreach ($asset in $assets) {
+            $path = Join-Path 'artifacts' $asset.Name
+            $url = 'https://github.com/snownico0722/WinWindow-Management/releases/download/v3.1.0/' + $asset.Name
+            curl.exe --fail --location --retry 3 --silent --show-error --output $path $url
+            if ($LASTEXITCODE -ne 0) { throw "Release download failed for $($asset.Name)" }
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+            if ($digest -ne $asset.Sha256) { throw "Release SHA-256 mismatch for $($asset.Name)" }
+            Write-Host ("Verified {0} from v3.1.0 with SHA-256 {1}" -f $asset.Name, $digest)
+          }
       - name: Native window and UI smoke tests from the published executables
         if: env.SKIP_RELEASE_TESTS != 'true'
         shell: pwsh
