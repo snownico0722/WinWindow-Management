@@ -126,9 +126,7 @@ internal static class AttentionWorkspaceChecks
             dockedWindow.VisualRect, area, ManualGestureKind.Move, [], 450, 50);
         var split = context with { GestureAnchor = 1, RecentGesture = drag };
         var splitPlan = Balanced([dockedWindow, opposite], split);
-        check(splitPlan.Moves.Any(m => m.Window.Handle == 2) && splitPlan.Moves.Any(m => m.Window.Handle == 1 &&
-            m.TargetVisualRect.Right == area.Right && m.TargetVisualRect.Width > dockedWindow.VisualRect.Width),
-            "a deliberate side release completes both halves with one unvisited visible reading window");
+        check(splitPlan.Moves.Count == 0, "dragging to a side preserves the drop and an unvisited opposite window");
         var palette = Window(2, 100, 170, 140, 100);
         check(!Balanced([dockedWindow, palette], split).Moves.Any(m => m.Window.Handle == 2),
             "an entirely visible utility palette is too small to become the opposite reading window");

@@ -24,6 +24,8 @@ SolverPortfolioChecks.Run(Check);
 ContinuingLayoutChecks.Run(Check);
 GeneralLayoutChecks.Run(Check);
 GesturePreviewChecks.Run(Check);
+GestureIntentChecks.Run(Check);
+AttentionBehaviorChecks.Run(Check);
 StandardWorkspaceChecks.Run(Check);
 WorkspaceTimingChecks.Run(Check);
 SurfaceAndSolverV4Checks.Run(Check);
@@ -285,7 +287,7 @@ Check(LayoutHabits.Observe(gesture with { Outcome = "automation" }) == null &&
     Check(widthOnly is { PreferWidth: true, PreferCenter: false, Width: > .299 and < .301 } &&
         recorded.ApplyToReplay(new()).Placement!.Single() is { PreferWidth: true, PreferCenter: false } &&
         Learned(resizes.Select((s, i) => s with { Width = i % 2 == 0 ? .30 : .80 })) == null &&
-        Learned(positionVotes.Select((s, i) => s with { Center = i % 2 == 0 ? .35 : .65 })) == null,
+        Learned(positionVotes.Select((s, i) => s with { Center = i % 2 == 0 ? .35 : .65 })) is { PreferCenter: false, PreferWidth: false, InnerOverlap: not null },
         "only a repeated selected axis becomes a preference; incompatible uses do not create a fictitious intermediate position or width");
     Check(Learned(positionVotes.Select(s => s with { Edited = null })) is { PreferCenter: true, PreferWidth: false } &&
         Learned(positionVotes.Select(s => s with { Corrected = false })) == Learned(positionVotes),
@@ -462,10 +464,10 @@ var threeWins = new[] { Window(1, home), Window(2, home with { X = 600 }), Windo
 Check(markov.Resolve(threeWins, 14_500) is { Main: 1, Companion: 2 },
     "transient Alt+Tab pass-throughs are collapsed and recent active pair wins");
 
-// 2. Bidirectional habit learning + >0.40 overlap clamping (no cliff drop to null).
+// 2. Bidirectional habit learning preserves the chosen overlap.
 var stationaryLeft = Window(1, new(0, 100, 1120, 780));
 var draggedRightBefore = Window(2, new(450, 100, 1120, 780));
-var draggedRightAfter = Window(2, new(800, 100, 1120, 780)); // ~28.6% overlap, later test 42% clamped to 40%
+var draggedRightAfter = Window(2, new(800, 100, 1120, 780));
 var biStart = Frame([stationaryLeft, draggedRightBefore]);
 var biEnd = Frame([stationaryLeft, draggedRightAfter]);
 var biGesture = new WindowAdjustmentObservation(now, "bi", 2, draggedRightBefore.VisualRect, draggedRightAfter.VisualRect,
@@ -477,9 +479,9 @@ var biSamples = Array.Empty<LayoutHabit>();
 for (int d = 1; d <= 4; d++)
     biSamples = LayoutHabits.Add(biSamples, biHabit with { Time = now.AddDays(d), InnerOverlap = .43 });
 var mirrorPref = LayoutHabits.Resolve(biSamples, stationaryLeft, "app-1", "app-2", 2, now.AddDays(5));
-var directClamped = LayoutHabits.Resolve(biSamples, draggedRightAfter, "app-2", "app-1", 1, now.AddDays(5));
-Check(mirrorPref is { Order: < -.9, InnerOverlap: .40 } && directClamped is { Order: > .9, InnerOverlap: .40 },
-    "mirror habit resolves stationary main side/width and clamps 43% overlap to 40% instead of dropping");
+var directDepth = LayoutHabits.Resolve(biSamples, draggedRightAfter, "app-2", "app-1", 1, now.AddDays(5));
+Check(mirrorPref is { Order: < -.9, InnerOverlap: .43 } && directDepth is { Order: > .9, InnerOverlap: .43 },
+    "both partners recover the same chosen overlap depth and opposite sides");
 
 // 3. Authorized high overlap (0.35..0.40) beats zero-overlap columns without slope inversion.
 var wideArea = new RectI(0, 0, 2560, 1380);
@@ -679,10 +681,10 @@ foreach (int active in new[] { 1, 2 })
     };
     var gesturePlan = LayoutDispatch.Create(LayoutRoute.Smart, new VisibilityAnalyzer().SelectForManualArrange(current, true),
         new(SmartStrength: SmartTidyStrength.Assertive), null, current, gestureContext);
-    Check(gestureContext.GestureAnchor == active && Placed(gesturePlan, original) == original.VisualRect &&
+    Check(gestureContext.GestureAnchor == active && Placed(gesturePlan, original).Width == (int)Math.Round(.45 * focusArea.Width) &&
         session.Capture(current, new(), [], null, now.AddSeconds(5)).GestureAnchor == 0 &&
         session.Capture(current, new(), [], null, now.AddSeconds(1), explicitArrange: true).GestureAnchor == 0,
-        $"automatic arrangement preserves the completed gesture for window {active} and releases it afterward");
+        $"automatic arrangement uses the learned width on release for window {active} and expires the gesture afterward");
 }
 
 var coveredTask = new[]
@@ -1129,7 +1131,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                         (continuation.HasValue ? !continuation.Value : run.Version < LayoutRunObservation.ContinuationVersion),
                     // 活动快照探针只复用工作区求解，缺少运行时授权、注意力和触发置信度。
                     IsWorkspaceObservation = run.Trigger is "automatic-workspace" or "automatic-opening" or "offline-activity-probe",
-                    LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : 0,
+                    LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : ctx.LocalPlacementWindow,
                 };
                 var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
                 var keyed = desktop.Zip(frame.Windows.OrderBy(w => w.ZOrder), (window, observed) => (window, observed.AppKey)).ToArray();
@@ -1140,7 +1142,8 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                 ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                 var fullDesktop = run.FullDesktop ?? explicitRun;
                 var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
-                var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening : LayoutRoute.Smart;
+                var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening :
+                    run.Signals?.SingleWindowRelease == true ? LayoutRoute.LightAssist : LayoutRoute.Smart;
                 var replayOptions = run.Input?.Options ?? new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced);
                 if (exact != null)
                 {

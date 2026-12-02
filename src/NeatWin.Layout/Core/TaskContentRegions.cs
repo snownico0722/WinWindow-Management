@@ -65,6 +65,8 @@ internal static partial class IntentLayoutPlanner
         var window = desktop.FirstOrDefault(w => context.HoldsTextView(w) || w.Handle == foregroundCaret && w.IsForeground &&
             w.IsManageable && !w.IsTopmost && w.SurfaceState != "fullscreen");
         if (window == null) return true;
+        if (window.Handle == foregroundCaret && !context.HoldsTextView(window) &&
+            plan.Moves.Any(m => m.Window.Handle == window.Handle && m.TargetVisualRect != window.VisualRect)) return false;
         var after = TaskLayoutSession.Project(desktop, plan);
         var target = after.First(w => w.Handle == window.Handle);
         return TextViewAcceptsFrame(window, target.VisualRect, context,
@@ -75,7 +77,7 @@ internal static partial class IntentLayoutPlanner
     private static bool TextViewAcceptsFrame(WindowSnapshot window, RectI target, TaskLayoutContext context,
         IEnumerable<RectI> oldCovers, IEnumerable<RectI> newCovers)
     {
-        if (target != window.VisualRect && !(context.AllowGestureAssist && context.GestureAnchor == window.Handle && context.GestureTarget == target))
+        if (target != window.VisualRect && !context.AllowsReleaseFrame(window, target))
             return false;
         // For an authorized release, compare the target with neighbors held in their old
         // positions. The gesture authorizes moving this frame, not newly covering it.

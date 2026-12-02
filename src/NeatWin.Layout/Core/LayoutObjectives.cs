@@ -15,7 +15,7 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool PriceLargeChanges { get; init; }
 
-    internal double Cost(RectI frame, RectI target, bool directSnap = false)
+    internal double Cost(RectI frame, RectI target)
     {
         if (Resistance == 0 || frame == target || frame.IsEmpty || target.IsEmpty) return 0;
         double dx = Math.Abs(target.Left - (double)frame.Left) / frame.Width;
@@ -32,7 +32,7 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
         }
         static double Mid(RectI r) => r.X + .5 * r.Width;
         bool returning = RestoredFrame is { } old && Math.Abs(Mid(target) - Mid(old)) < Math.Abs(Mid(frame) - Mid(old));
-        double timing = directSnap || AssistedTarget == target ? .18 : returning ? .30 : Timing;
+        double timing = AssistedTarget == target ? .18 : returning ? .30 : Timing;
         return timing * (Resistance * change + .08 * RecentMove * Math.Min(1, 12 * change));
     }
 }
@@ -55,19 +55,13 @@ internal static partial class IntentLayoutPlanner
                 (h.First == windows[i].Window.Handle && h.Second == windows[j].Window.Handle) ||
                 (h.Second == windows[i].Window.Handle && h.First == windows[j].Window.Handle));
             var dx = Math.Abs(CenterX(a) - CenterX(b)) / Math.Max(1, Math.Min(a.Width, b.Width));
-            var dy = Math.Abs(CenterY(a) - CenterY(b)) / Math.Max(1, Math.Min(a.Height, b.Height));
             var topDifference = Math.Abs(a.Top - b.Top) / (windows[i].Window.Dpi / 96.0);
+            // 现有列只提供一个可选摆法，不排除并读候选，也不给对齐额外奖励。
             var column = dx < .3 && topDifference >= 20 && a.HorizontalOverlapRatio(b) >= .65;
-            var title = b with { Height = Math.Min(b.Height, (int)Math.Round(32 * windows[j].Window.Dpi / 96.0)) };
-            var titleExposed = a.Intersect(title).Area < title.Area * .75;
-            var deep = CoversHalfOfRear(a, b);
-            var offsetDeck = deep && dx < .28 && dy < .28 && titleExposed;
-            var parked = offsetDeck ? .85 : deep && dx < .28 ? .48 : .12;
-            var joint = offsetDeck ? .20 : deep ? .76 :
-                Math.Clamp(.35 + .50 * Math.Min(1, dx) + .12 * a.VerticalOverlapRatio(b), .35, .92);
-            if (column && dy > .55) { joint = .80; parked = .15; }
-            var source = "geometry-hypotheses";
-            var uncertainty = deep ? .55 : .40;
+            // 窗口的错位和遮挡描述当前摆法。没有任务证据时，并读和轮用都只保留相同的弱权重。
+            double joint = .35, parked = .35;
+            var source = "unknown-task";
+            var uncertainty = .60;
             var focus = context.Focus;
             bool activePair = focus is { Companion: not 0 } &&
                 (windows[i].Window.Handle == focus.Main && windows[j].Window.Handle == focus.Companion ||
@@ -86,12 +80,34 @@ internal static partial class IntentLayoutPlanner
                 // 往返说明两窗都重要。已有边缘叠放也支持“轮流使用”；不能用切换次数独自证明同时阅读。
                 if (purpose == null && focus.Switches >= 2)
                     parked = Math.Max(parked, Math.Min(.85, .25 + a.Intersect(b).Area / (double)Math.Max(1, Math.Min(a.Area, b.Area))));
+                if (focus.Evidence == "learned-working-pair" && purpose == null)
+                {
+                    // 历史位置只确定搭档。要增加同时阅读的权重，还要看到对方在本轮被共同使用。
+                    nint peerHandle = focus.Companion;
+                    joint = Math.Max(.35, context.Attention?.GetValueOrDefault(peerHandle)?.SharedUse ?? 0);
+                    parked = .35;
+                }
                 source = focus.Evidence;
                 uncertainty = configured ? .10 : focus.Switches > 0 ? coVisible ? .24 : .38 : .40;
             }
+            else if (focus is { Main: not 0 } && context.Attention != null &&
+                (windows[i].Window.Handle == focus.Main || windows[j].Window.Handle == focus.Main))
+            {
+                // 已有一位主要搭档时，另一扇近期与主窗共同操作的窗口仍可承担参考作用。
+                var other = windows[i].Window.Handle == focus.Main ? windows[j] : windows[i];
+                if (context.Attention.GetValueOrDefault(other.Window.Handle) is { } recent)
+                {
+                    double shared = recent.Association * recent.Input;
+                    if (shared > joint)
+                    {
+                        joint = shared;
+                        source = "recent-associated-input";
+                    }
+                }
+            }
             var passive = context.WindowHints?.Any(h => h.PassiveVisual &&
                 (h.Handle == windows[i].Window.Handle || h.Handle == windows[j].Window.Handle)) == true;
-            if (passive && dx > .3) { joint = Math.Max(joint, .88); source += "+passive-visual"; uncertainty = .25; }
+            if (passive) { joint = Math.Max(joint, .88); source += "+passive-visual"; uncertainty = .25; }
             bool sceneReference = context.Scene is { IntentReference: not 0 } scene &&
                 (windows[i].Window.IsForeground && windows[j].Window.Handle == scene.IntentReference ||
                  windows[j].Window.IsForeground && windows[i].Window.Handle == scene.IntentReference);
@@ -156,11 +172,13 @@ internal static partial class IntentLayoutPlanner
                 (context.IsAutomaticLayout || context.Focus.Companion != 0);
             bool incidental = knownTask && !main && !peer && !w.IsForeground && !context.HasRecentInput(w.Handle) &&
                 visible.VisibleRatio < .08 && context.PairHints?.Any(h => h.First == w.Handle || h.Second == w.Handle) != true;
+            var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
+            if (hint?.UsefulWidthDip is > 0 and <= 4000 || hint?.UsefulHeightDip is > 0 and <= 3000)
+                read = Math.Max(read, profile.JointVisibilityWeight);
             double peerExposure = peer && context.PairPlanningEnabled && context.Focus?.Evidence != "handoff" &&
                 !alternate && context.Scene?.PrefersGlance(w.Handle, context) != true &&
                 context.Placement?.Any(p => p.Partner == w.Handle && p.RevealedCell >= 0) != true
                 ? windows.Length * 1.5 : 0;
-            var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             if (hint?.PassiveVisual == true || hint?.MediaCompanion == true)
             {
                 read = Math.Max(read, .55 * profile.JointVisibilityWeight);
@@ -175,9 +193,8 @@ internal static partial class IntentLayoutPlanner
 
     // 手势、后处理和全局候选共用内容位移的价格；只有整理权限的入口可以发起一次新操作。
     internal static double AttentionInterruption(VisibleWindow visible, RectI target, TaskLayoutContext context,
-        TaskWindowHint? hint, double stability = 0, bool directSnap = false) =>
-        MotionFor(visible, context, hint, stability).Cost(visible.Window.VisualRect, target,
-            directSnap && context.AllowGestureAssist && context.GestureAnchor == visible.Window.Handle);
+        TaskWindowHint? hint, double stability = 0) =>
+        MotionFor(visible, context, hint, stability).Cost(visible.Window.VisualRect, target);
 
     private static WindowMotionObjective MotionFor(VisibleWindow visible, TaskLayoutContext context, TaskWindowHint? hint, double stability)
     {
@@ -198,8 +215,10 @@ internal static partial class IntentLayoutPlanner
         // 自动整理时，后台正文的换行、列宽与控件会随着宽度一起变。切回用户已经摆好的窗口，这项代价仍然存在。
         bool background = !initial && context.IsAutomaticBackground(w);
         double reflowSensitivity = (reading ? 1.25 : .55) + (background ? 2 : 0);
+        // 松手和首次落位时用户正在重新定位视线；邻窗仍按自身正在承载的任务计价。
+        bool placing = initial || context.ReleaseIntent != null && context.AllowGestureAssist && context.GestureAnchor == w.Handle;
         return new(attention + 12 * stability + 1.8 * repeat, reflowSensitivity, repeat,
-            initial ? .30 : context.ExplicitArrange ? .45 : 1,
+            placing ? .30 : context.ExplicitArrange ? .45 : 1,
             context.AllowGestureAssist && context.GestureAnchor == w.Handle ? context.GestureTarget : null,
             context.Scene?.Lane is { } lane && lane.Front.Handle == w.Handle ? lane.Restore : null)
             { PriceLargeChanges = !initial && context.IsAutomaticLayout };

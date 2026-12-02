@@ -177,9 +177,9 @@ internal static class OpeningPlacementChecks
         {
             var work = new RectI(-1920, 0, 1920, 1040);
             var old = new RectI(side > 0 ? -900 : -1860, 80, 820, 760);
-            var a = new WindowSnapshot(71, old, old, work, 1, default, true, true, true, 0, 96, 111);
+            var a = new WindowSnapshot(71, old, old, work, 1, default, true, true, true, 0, 96, (uint)Environment.ProcessId + 1);
             var otherRect = old with { X = side < 0 ? -900 : -1860 };
-            var b = a with { Handle = 72, ProcessId = 112, VisualRect = otherRect, OuterRect = otherRect };
+            var b = a with { Handle = 72, ProcessId = a.ProcessId + 1, VisualRect = otherRect, OuterRect = otherRect };
             var h = new ForegroundHistory();
             h.Visit(a.Handle, a.ProcessId, 1000);
             h.ObserveWorkingSide([a], 1600);

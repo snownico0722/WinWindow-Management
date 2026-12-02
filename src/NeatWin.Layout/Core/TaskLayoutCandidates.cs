@@ -146,7 +146,7 @@ internal static partial class IntentLayoutPlanner
     }
 
     private static void AddDisplayLayouts(List<Candidate> candidates, VisibleWindow[] windows, RectI[] original,
-        RectI area, TaskEvidence[] relations, TidyOptions options, TaskLayoutContext context, int gap, int[] order)
+        RectI area, TaskEvidence[] relations, (int Width, int Height)[] sizeFloors, TaskLayoutContext context, int gap, int[] order)
     {
         var indices = order.OrderBy(i => CenterY(original[i])).ThenBy(i => CenterX(original[i])).ToArray();
         var minWidths = new int[windows.Length];
@@ -155,11 +155,11 @@ internal static partial class IntentLayoutPlanner
         for (var i = 0; i < windows.Length; i++)
         {
             var w = windows[i].Window;
-            var floor = context.MinimumSize(w.Handle);
+            var floor = sizeFloors[i];
             var scale = w.Dpi / 96.0;
             var canResize = w.IsResizable && profile.AllowUsefulResize;
-            minWidths[i] = canResize ? Minimum(original[i].Width, floor.Width, options.MinimumWidth * scale, profile.ComfortableWidthDip * scale) : original[i].Width;
-            minHeights[i] = canResize ? Minimum(original[i].Height, floor.Height, options.MinimumHeight * scale, profile.ComfortableHeightDip * scale) : original[i].Height;
+            minWidths[i] = canResize ? Minimum(original[i].Width, floor.Width, profile.ComfortableWidthDip * scale) : original[i].Width;
+            minHeights[i] = canResize ? Minimum(original[i].Height, floor.Height, profile.ComfortableHeightDip * scale) : original[i].Height;
         }
         foreach (var columns in RowShapes(windows.Length, area))
         {
@@ -198,8 +198,8 @@ internal static partial class IntentLayoutPlanner
             candidates.Add(new("display-reflow", targets, order));
         }
 
-        static int Minimum(int original, int observed, double floor, double comfortable) =>
-            Math.Min(original, Math.Max(observed, (int)Math.Ceiling(Math.Max(floor, .60 * Math.Min(original, comfortable)))));
+        static int Minimum(int original, int floor, double comfortable) =>
+            Math.Max(floor, (int)Math.Ceiling(.60 * Math.Min(original, comfortable)));
     }
 
     // Distribute compression across the space each window can actually give up.
@@ -271,11 +271,11 @@ internal static partial class IntentLayoutPlanner
         if (main < 0) main = 0;
         var peer = Array.FindIndex(windows, w => w.Window.Handle == context.Focus?.Companion);
         var pref = context.Placement?.FirstOrDefault(p => p.Window == windows[main].Window.Handle);
-        if (peer < 0 && pref is { PreferCenter: true, Partner: not 0 })
+        if (peer < 0 && pref is { Partner: not 0 } && (pref.PreferCenter || pref.InnerOverlap.HasValue))
             peer = Array.FindIndex(windows, w => w.Window.Handle == pref.Partner);
         if (peer < 0)
         {
-            var mirror = context.Placement?.Where(p => p.Partner == windows[main].Window.Handle && p.PositionConfidence >= .4)
+            var mirror = context.Placement?.Where(p => p.Partner == windows[main].Window.Handle && Math.Max(p.PositionConfidence, p.OverlapConfidence) >= .4)
                 .OrderByDescending(p => p.Confidence).FirstOrDefault();
             if (mirror != null) peer = Array.FindIndex(windows, w => w.Window.Handle == mirror.Window);
         }
@@ -322,7 +322,8 @@ internal static partial class IntentLayoutPlanner
         if (windows.Length is < 2 or > 8) return;
         var profile = context.Preferences;
         // Pair/block proposals complete a rough relationship; no mandatory template.
-        if (windows.Length == 2 && relations[0].Joint >= .5 && !relations[0].SameColumn)
+        if (windows.Length == 2 && (relations[0].Joint >= .5 ||
+            windows.Any(v => context.WindowHints?.Any(h => h.Handle == v.Window.Handle && h.UsefulWidthDip is > 0 and <= 4000) == true)))
         {
             var left = CenterX(original[0]) <= CenterX(original[1]) ? 0 : 1;
             var right = 1 - left;

@@ -2,21 +2,23 @@ namespace NeatWin.Core;
 
 internal static partial class IntentLayoutPlanner
 {
-    private sealed record PairPreference(double? Overlap, int Order);
+    private sealed record PairPreference(double? Overlap, int Order, bool HasPlacementTarget);
 
     // Order is -1 when the first window belongs on the left. Personal, pair-specific evidence
     // takes precedence over an installed pair rule, then over the media default.
     private static PairPreference? PairPreferenceFor(nint first, nint second, TaskLayoutContext context)
     {
-        if (!context.PairPlanningEnabled || context.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
-            (h.First == first && h.Second == second || h.First == second && h.Second == first)) == true) return null;
+        if (!context.PairPlanningEnabled) return null;
         if (context.RulePairs is not { Length: > 0 } && context.Placement is not { Length: > 0 } &&
             context.WindowHints is not { Length: > 0 }) return null;
-        const double minConfidence = .45;
         var rule = context.RulePairs?.FirstOrDefault(p => p.Matches(first, second));
-        var personal = context.Placement?.Where(p => p.Confidence >= minConfidence &&
+        var personal = context.Placement?.Where(p => Math.Max(p.PositionConfidence, p.OverlapConfidence) >= .40 &&
             (p.Window == first && p.Partner == second || p.Window == second && p.Partner == first))
-            .OrderByDescending(p => p.Confidence).FirstOrDefault();
+            .OrderByDescending(p => p.OverlapConfidence).ThenByDescending(p => p.PositionConfidence).FirstOrDefault();
+        // 轮流用也可以有稳定的叠放深度；缺乏个人选择时，不给轮用搭档套用媒体默认值。
+        bool alternating = context.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
+            (h.First == first && h.Second == second || h.First == second && h.Second == first)) == true;
+        if (alternating && personal?.InnerOverlap == null && rule?.Overlap == null) return null;
         bool mediaPair = context.Focus is { } f && (f.Main == first && f.Companion == second || f.Main == second && f.Companion == first) &&
             context.WindowHints?.Any(h => !h.Anchor && h.MediaCompanion && (h.Handle == first || h.Handle == second)) == true;
         double? overlap = personal?.InnerOverlap ?? rule?.Overlap ??
@@ -25,14 +27,13 @@ internal static partial class IntentLayoutPlanner
         if (rule?.Second == first) order = -order;
         if (personal != null && Math.Abs(personal.Order) >= .5)
             order = Math.Sign(personal.Order) * (personal.Window == first ? 1 : -1);
-        return overlap != null || rule != null ? new(overlap, order) : null;
+        return overlap != null || rule != null ? new(overlap, order, personal?.InnerOverlap != null || rule?.Overlap != null) : null;
     }
 
     private static void AddPartialOverlap(List<Candidate> candidates, VisibleWindow[] windows, RectI[] seed,
         int main, int peer, RectI area, TaskLayoutContext context, int[] order)
     {
         var a = seed[main]; var b = seed[peer];
-        if (a.Width + b.Width <= area.Width) return;
         var preference = PairPreferenceFor(windows[main].Window.Handle, windows[peer].Window.Handle, context);
         if (preference?.Overlap is not double target || target <= 0) return;
         var floorA = context.MinimumSize(windows[main].Window.Handle);
@@ -48,7 +49,7 @@ internal static partial class IntentLayoutPlanner
                 int bleedRight = useBleed ? BleedBudget(rightWin, context).Right : 0;
                 if (useBleed && bleedLeft == 0 && bleedRight == 0) continue;
                 int effectiveAreaWidth = area.Width + bleedLeft + bleedRight;
-                if (a.Width + b.Width <= effectiveAreaWidth) continue;
+                if (!preference.HasPlacementTarget && a.Width + b.Width <= effectiveAreaWidth) continue;
 
                 foreach (double ratio in new[] { Math.Min(target, (a.Width + b.Width - effectiveAreaWidth) / (double)narrow), target }.Distinct())
                 {
@@ -128,14 +129,12 @@ internal static partial class IntentLayoutPlanner
         foreach (var ord in orders) candidates.Add(new(kind, tucked, ord));
     }
 
-    private static double PairPlacementCost(RectI a, RectI b, RectI originalA, RectI originalB, RectI area,
-        PairPreference preference)
+    private static double PairPlacementCost(RectI a, RectI b, bool crowded, PairPreference preference)
     {
         double cost = preference.Order != 0 && Math.Sign(CenterX(a) - CenterX(b)) != preference.Order ? 1.8 : 0;
-        if (preference.Overlap is not double desired || originalA.Width + originalB.Width <= area.Width) return cost;
-        // Zero overlap is always available. Under horizontal pressure, compare the benefit of
-        // preserving reading width against the cost of hiding part of the adjacent edge.
-        double overlap = InnerEdgeOverlap(a, b).Width / (double)Math.Max(1, Math.Min(a.Width, b.Width));
+        if (preference.Overlap is not double desired || !preference.HasPlacementTarget && !crowded) return cost;
+        // 与观察端使用同一横向重叠定义；完整包住窄窗也有可测深度。标题入口和实际遮挡仍由原几何验证。
+        double overlap = a.VerticalOverlapRatio(b) >= .5 ? a.HorizontalOverlapRatio(b) : 0;
         cost += 5 * Math.Abs(overlap - desired);
         return cost;
     }

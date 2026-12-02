@@ -13,7 +13,10 @@ public sealed record LayoutHabit(DateTimeOffset Time, string Display, string App
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Height = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HorizontalEdit? Edited = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlacementUsage? Usage = null,
-    RawWindowIdentity? Identity = null, RawWindowIdentity? PartnerIdentity = null);
+    RawWindowIdentity? Identity = null, RawWindowIdentity? PartnerIdentity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlacementTrial? Trial = null);
+
+public sealed record PlacementTrial(string Session, int FirstGesture);
 
 [JsonConverter(typeof(JsonStringEnumConverter<PlacementUsage>))]
 public enum PlacementUsage { Joint, BackgroundPlayback, ForegroundPlayback, TextFocus, ScrollReading, BackgroundReading }
@@ -54,7 +57,8 @@ public sealed record PlacementUseObservation(int Foreground, int JointPeer, bool
 }
 
 public sealed record PlacementConfidence(double Position, double Width, double Height,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Region = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Region = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Overlap = null);
 
 // 比例基于同一显示器工作区。单点和显式槽位沿用原来的精确目标。
 public sealed record PlacementBand(double Low, double High)
@@ -88,6 +92,7 @@ public sealed record PlacementPreference(nint Window, nint Partner, double Cente
     internal double PositionConfidence => PreferCenter ? AxisConfidence?.Position ?? Confidence : 0;
     internal double WidthConfidence => PreferWidth ? AxisConfidence?.Width ?? Confidence : 0;
     internal double HeightConfidence => Height.HasValue ? AxisConfidence?.Height ?? Confidence : 0;
+    internal double OverlapConfidence => InnerOverlap.HasValue ? AxisConfidence?.Overlap ?? PositionConfidence : 0;
     internal double RegionConfidence => RevealedCell >= 0 ? AxisConfidence?.Region ?? PositionConfidence : 0;
 }
 
@@ -110,6 +115,8 @@ public sealed record LayoutAttention(double Recency, double Dwell, double Input,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RectI? RestoreFrame = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double RecentSystemPlacement = 0)
 {
+    // Association 来自与本轮主窗的直接切换。只在对方近期确实收到输入或持续使用时采用这条关系。
+    internal double SharedUse => Association * Math.Max(Input, Dwell * Recency);
     public double Weight => Foreground ? 1 : Math.Clamp(Recency * (.70 + .15 * Dwell) + .35 * Input, 0, 1);
 }
 
@@ -913,12 +920,13 @@ public static class LayoutHabits
         if (Key(moved) is not { } movedKey) return null;
         var movedBefore = start.Windows.FirstOrDefault(w => w.Id == o.WindowId && w.Manageable && !w.LocalSurface);
         var peers = from w in frame.Windows
-                    where w.Id != moved.Id && w.Manageable && !w.LocalSurface && Key(w) != null && w.WorkArea == o.WorkArea && w.VisibleRatio >= .04
+                    where w.Id != moved.Id && w.Manageable && !w.LocalSurface && Key(w) != null && w.WorkArea == o.WorkArea
+                    let scopedPeer = movedBefore != null && o.StartUsage?.SupportsPair(moved.Id, w.Id) == true
+                    where scopedPeer || w.VisibleRatio >= .04
                     let before = start.Windows.FirstOrDefault(v => !v.LocalSurface && v.Id == w.Id && v.Rect == w.Rect && v.AppKey == w.AppKey)
                     where before != null
                     let gain = w.VisibleRatio - before.VisibleRatio
-                    // 优先考虑动手前已经确认的搭档或正在播放的后台窗，防止移完才因偶然露出而选错搭档。
-                    let scopedPeer = movedBefore != null && o.StartUsage?.SupportsPair(moved.Id, w.Id) == true
+                    // 动手前已确认的搭档可以被完全盖住；其他窗口仍需可见证据。
                     orderby scopedPeer descending, gain descending, w.VisibleRatio descending
                     select (Window: w, Before: before, Gain: gain, Scoped: scopedPeer);
         var peersFound = peers.Take(2).ToArray();
@@ -943,10 +951,11 @@ public static class LayoutHabits
         var edited = (HorizontalEdit)(axes & (HabitAxes.Position | HabitAxes.Width));
         return new(o.Time, IntentEvidence.ContextFor(o.WorkArea), movedKey, partner == null ? null : Key(partner),
             Math.Clamp(center, 0, 1), Math.Clamp(moved.Rect.Width / (double)o.WorkArea.Width, .05, 1), order, cell,
-            o.AfterRequest != null, partner != null && order != 0 && moved.Rect.VerticalOverlapRatio(partner.Rect) >= .5
+            o.AfterRequest != null, partner != null && moved.Rect.VerticalOverlapRatio(partner.Rect) >= .5
                 ? moved.Rect.HorizontalOverlapRatio(partner.Rect) : null,
             partnerCenter, partnerWidth, axes.HasFlag(HabitAxes.Height)
-                ? Math.Clamp(moved.Rect.Height / (double)o.WorkArea.Height, .05, 1) : null, edited, usage, moved.Identity, partner?.Identity);
+                ? Math.Clamp(moved.Rect.Height / (double)o.WorkArea.Height, .05, 1) : null, edited, usage, moved.Identity, partner?.Identity,
+            (o.TrialFirstGestureId ?? o.GestureId) is int first && !string.IsNullOrEmpty(o.Session) ? new(o.Session, first) : null);
     }
 
     internal static bool HasLinkedReversal(WindowAdjustmentObservation o) => LinkedReversal(o) != null;
@@ -1010,32 +1019,38 @@ public static class LayoutHabits
 
     public static LayoutHabit[] Add(IEnumerable<LayoutHabit> history, LayoutHabit sample, bool sessionOnly = false)
     {
-        int seconds = sessionOnly ? 120 : 1800;
-        long bucket = sample.Time.ToUnixTimeSeconds() / seconds;
         var earliest = sessionOnly ? sample.Time.AddHours(-4) : sample.Time.AddDays(-120);
         var recent = history.Where(s => s.Time >= earliest).ToArray();
         bool SameVote(LayoutHabit s) => s.Display == sample.Display && s.App == sample.App &&
-            s.Partner == sample.Partner && s.Usage == sample.Usage && s.Time.ToUnixTimeSeconds() / seconds == bucket;
-        if (recent.LastOrDefault(SameVote) is { } previous)
-        {
-            var oldEdits = previous.Edited ?? HorizontalEdit.Position;
-            var newEdits = sample.Edited ?? HorizontalEdit.Position;
-            bool keepPosition = !newEdits.HasFlag(HorizontalEdit.Position) && oldEdits.HasFlag(HorizontalEdit.Position);
-            sample = sample with
-            {
-                Edited = oldEdits | newEdits,
-                Center = keepPosition ? previous.Center : sample.Center,
-                Order = keepPosition ? previous.Order : sample.Order,
-                PartnerCenter = keepPosition ? previous.PartnerCenter : sample.PartnerCenter,
-                PartnerWidth = keepPosition ? previous.PartnerWidth : sample.PartnerWidth,
-                InnerOverlap = keepPosition ? previous.InnerOverlap : sample.InnerOverlap,
-                RevealedCell = sample.RevealedCell >= 0 ? sample.RevealedCell : previous.RevealedCell,
-                Width = !newEdits.HasFlag(HorizontalEdit.Width) && oldEdits.HasFlag(HorizontalEdit.Width) ? previous.Width : sample.Width,
-                Height = sample.Height ?? previous.Height,
-            };
-        }
-        return recent.Where(s => !SameVote(s)).Append(sample).TakeLast(sessionOnly ? 256 : 1024).ToArray();
+            s.Partner == sample.Partner && s.Usage == sample.Usage && SameTrial(s, sample, sessionOnly);
+        // 乱序或重放仍取实际最后编辑的轴；同一次试摆中，随后调高不会抹掉此前选择的宽度。
+        var merged = recent.Where(SameVote).Append(sample).OrderBy(s => s.Time).Aggregate(MergeEdits);
+        return recent.Where(s => !SameVote(s)).Append(merged).OrderBy(s => s.Time).TakeLast(sessionOnly ? 256 : 1024).ToArray();
     }
+
+    private static LayoutHabit MergeEdits(LayoutHabit previous, LayoutHabit latest)
+    {
+        var oldEdits = previous.Edited ?? HorizontalEdit.Position;
+        var newEdits = latest.Edited ?? HorizontalEdit.Position;
+        bool keepPosition = !newEdits.HasFlag(HorizontalEdit.Position) && oldEdits.HasFlag(HorizontalEdit.Position);
+        return latest with
+        {
+            Edited = oldEdits | newEdits,
+            Center = keepPosition ? previous.Center : latest.Center,
+            Order = keepPosition ? previous.Order : latest.Order,
+            PartnerCenter = keepPosition ? previous.PartnerCenter : latest.PartnerCenter,
+            PartnerWidth = keepPosition ? previous.PartnerWidth : latest.PartnerWidth,
+            InnerOverlap = keepPosition ? previous.InnerOverlap : latest.InnerOverlap,
+            RevealedCell = latest.RevealedCell >= 0 ? latest.RevealedCell : previous.RevealedCell,
+            Width = !newEdits.HasFlag(HorizontalEdit.Width) && oldEdits.HasFlag(HorizontalEdit.Width) ? previous.Width : latest.Width,
+            Height = latest.Height ?? previous.Height,
+        };
+    }
+
+    // 新记录由录制器关联同一次连续试摆；旧档缺少关联时才按相对间隔去重。
+    private static bool SameTrial(LayoutHabit a, LayoutHabit b, bool sessionOnly) =>
+        a.Trial != null || b.Trial != null ? a.Trial != null && a.Trial == b.Trial :
+        (a.Time - b.Time).Duration() < TimeSpan.FromMinutes(sessionOnly ? 2 : 30);
 
     public static PlacementPreference? Resolve(IEnumerable<LayoutHabit> history, WindowSnapshot window,
         string app, string? partner, nint partnerHandle, DateTimeOffset now, bool sessionOnly = false,
@@ -1056,14 +1071,16 @@ public static class LayoutHabits
         var width = current.PreferWidth ? current : prior;
         var height = current.Height != null ? current : prior;
         var region = current.RegionConfidence >= .40 ? current : prior;
+        var depth = current.InnerOverlap.HasValue ? current : prior;
         var confidence = new PlacementConfidence(position.PositionConfidence, width.WidthConfidence, height.HeightConfidence,
-            region.RegionConfidence);
+            region.RegionConfidence, depth.InnerOverlap.HasValue ? depth.OverlapConfidence : null);
         return position with
         {
             Width = width.Width, PreferWidth = width.PreferWidth, Height = height.Height,
-            Partner = position.Partner != 0 ? position.Partner : region.Partner,
+            Partner = position.Partner != 0 ? position.Partner : depth.InnerOverlap.HasValue ? depth.Partner : region.Partner,
+            InnerOverlap = depth.InnerOverlap,
             RevealedCell = region.RevealedCell,
-            Confidence = Math.Max(region.RegionConfidence, Math.Max(confidence.Position, Math.Max(confidence.Width, confidence.Height))),
+            Confidence = Math.Max(depth.OverlapConfidence, Math.Max(region.RegionConfidence, Math.Max(confidence.Position, Math.Max(confidence.Width, confidence.Height)))),
             AxisConfidence = confidence, Usage = current.Usage ?? prior.Usage,
             Bands = PlacementBands.From(position.Bands?.Center, width.Bands?.Width, height.Bands?.Height),
         };
@@ -1083,28 +1100,41 @@ public static class LayoutHabits
             .Where(s => s.App == partner && s.Partner == app && s.PartnerCenter is double && s.PartnerWidth is double &&
                 (s.Edited ?? HorizontalEdit.Position).HasFlag(HorizontalEdit.Position))
             .Select(s => new LayoutHabit(s.Time, s.Display, app, partner, s.PartnerCenter!.Value, s.PartnerWidth!.Value,
-                -s.Order, -1, s.Corrected, s.InnerOverlap, Edited: HorizontalEdit.Position)).ToArray();
-        // Keep both original gestures for diagnostics and old files. A pair contributes at
-        // most one vote per half hour, even if both windows were moved in that period.
-        LayoutHabit[] Independent(IEnumerable<LayoutHabit> observations) =>
-            observations.GroupBy(s => s.Time.ToUnixTimeSeconds() / (sessionOnly ? 120 : 1800))
-                .Select(g => g.MaxBy(s => s.Time)!).ToArray();
+                -s.Order, -1, s.Corrected, s.InnerOverlap, Edited: HorizontalEdit.Position, Trial: s.Trial)).ToArray();
+        LayoutHabit[] Independent(IEnumerable<LayoutHabit> observations)
+        {
+            var trials = new HashSet<PlacementTrial>();
+            LayoutHabit? lastLegacy = null;
+            var result = new List<LayoutHabit>();
+            foreach (var sample in observations.OrderByDescending(s => s.Time))
+            {
+                if (sample.Trial is { } trial)
+                {
+                    if (!trials.Add(trial)) continue;
+                }
+                else
+                {
+                    if (lastLegacy != null && SameTrial(sample, lastLegacy, sessionOnly)) continue;
+                    lastLegacy = sample;
+                }
+                result.Add(sample);
+            }
+            return result.ToArray();
+        }
         var pair = Independent(directPair.Concat(mirroredPair));
         bool specific = pair.Length >= minimumVotes;
         var solo = direct.Where(s => s.Partner == null).ToArray();
         var used = specific ? pair : Independent(solo);
-        if (used.Length < minimumVotes || sessionOnly && (used.Max(s => s.Time) - used.Min(s => s.Time)).TotalMinutes < 2)
+        if (used.Length < minimumVotes)
             return null;
         HashSet<LayoutHabit> mirrorSet = [.. mirroredPair];
         double Weight(LayoutHabit s) => Math.Pow(.5, sessionOnly ? (now - s.Time).TotalMinutes / 45 : (now - s.Time).TotalDays / 30) *
             (mirrorSet.Contains(s) ? .85 : 1);
         double sum = used.Sum(Weight);
         if (sum < 1) return null;
-        bool HasSupport(LayoutHabit[] votes) => votes.Length >= minimumVotes &&
-            (!sessionOnly || (votes.Max(s => s.Time) - votes.Min(s => s.Time)).TotalMinutes >= 2);
         (double Value, double Confidence, PlacementBand? Band) Estimate(LayoutHabit[] votes, Func<LayoutHabit, double> value)
         {
-            if (!HasSupport(votes)) return default;
+            if (votes.Length < minimumVotes) return default;
             double weight = votes.Sum(Weight);
             double cumulative = 0, median = 0;
             foreach (var vote in votes.OrderBy(value))
@@ -1117,7 +1147,7 @@ public static class LayoutHabits
             // A coherent majority within one-twelfth of the work area may inform this axis.
             var consistent = votes.Where(s => Math.Abs(value(s) - median) <= AxisTolerance).OrderBy(value).ToArray();
             double coherentWeight = consistent.Sum(Weight);
-            if (!HasSupport(consistent) || coherentWeight <= .60 * weight) return default;
+            if (consistent.Length < minimumVotes || coherentWeight <= .60 * weight) return default;
             // 只从同一簇的独立手势提取中间六成。一次偏远的松手不应扩大可接受区，也不应拉动中心值。
             double Quantile(double fraction)
             {
@@ -1137,14 +1167,13 @@ public static class LayoutHabits
         var center = Estimate(positions, s => s.Center);
         bool preferCenter = center.Confidence >= .40;
         int cell = -1;
-        double positionWeight = positions.Sum(Weight);
         double regionConfidence = 0;
         if (specific)
         {
             // 拉宽、缩短或移动都能露出一块内容。只统计直接露出过区域的编辑，不让其他轴的票稀释证据。
             var regionVotes = Independent(directPair.Where(s => s.RevealedCell is >= 0 and < 16));
             var region = regionVotes.GroupBy(s => s.RevealedCell).OrderByDescending(g => g.Sum(Weight)).FirstOrDefault();
-            if (region != null && region.Count() >= 3 && HasSupport(region.ToArray()))
+            if (region != null && region.Count() >= 3)
             {
                 var regionWeight = region.Sum(Weight);
                 var total = regionVotes.Sum(Weight);
@@ -1153,20 +1182,10 @@ public static class LayoutHabits
                 else regionConfidence = 0;
             }
         }
-        // Clamp moderate overlap outliers up to .55 instead of dropping samples > .40 and losing the habit.
-        var overlaps = positions.Where(s => s.InnerOverlap is >= 0 and <= .55)
-            .Select(s => (Habit: s, Value: Math.Min(.40, s.InnerOverlap!.Value))).ToArray();
-        double? overlap = null;
-        double overlapWeight = overlaps.Sum(o => Weight(o.Habit));
-        if (specific && overlaps.Length >= 3 && overlapWeight >= .6 * positionWeight)
-        {
-            double accumulated = 0;
-            foreach (var sample in overlaps.OrderBy(o => o.Value))
-            {
-                accumulated += Weight(sample.Habit);
-                if (accumulated >= overlapWeight / 2) { overlap = sample.Value; break; }
-            }
-        }
+        // 同一搭档、同一用途反复留下的遮叠比例独立计票。两窗可以一起换边而仍保留相同深度。
+        var overlapVotes = positions.Where(s => s.InnerOverlap is >= 0 and <= 1).ToArray();
+        var depth = Estimate(overlapVotes, s => s.InnerOverlap!.Value);
+        bool preferOverlap = specific && depth.Confidence >= .40 && overlapVotes.Sum(Weight) > .5 * positions.Sum(Weight);
         // A window's observed size can come from Smart, its application, or a user's prior task.
         // Only direct edits of that axis teach a size. Older samples still inform position.
         var inContext = direct.Where(s => s.Partner == (specific ? partner : null)).ToArray();
@@ -1175,7 +1194,7 @@ public static class LayoutHabits
         var width = Estimate(widths, s => s.Width);
         var height = Estimate(heights, s => s.Height!.Value);
         bool preferWidth = width.Confidence >= .40;
-        double confidence = Math.Max(regionConfidence, Math.Max(center.Confidence, Math.Max(width.Confidence, height.Confidence)));
+        double confidence = Math.Max(preferOverlap ? depth.Confidence : 0, Math.Max(regionConfidence, Math.Max(center.Confidence, Math.Max(width.Confidence, height.Confidence))));
         if (confidence < .40) return null;
         var descriptiveCenter = used.Sum(s => s.Center * Weight(s)) / sum;
         var descriptiveWidth = used.Sum(s => s.Width * Weight(s)) / sum;
@@ -1186,11 +1205,11 @@ public static class LayoutHabits
         bool preferHeight = height.Confidence >= .40;
         var bands = PlacementBands.From(preferCenter ? center.Band : null, preferWidth ? width.Band : null,
             preferHeight ? height.Band : null);
-        return new(window.Handle, specific && (preferCenter || cell >= 0) ? partnerHandle : 0,
+        return new(window.Handle, specific && (preferCenter || preferOverlap || cell >= 0) ? partnerHandle : 0,
             preferCenter ? Nearest(center, (rect.X - area.X + rect.Width / 2d) / Math.Max(1, area.Width)) : descriptiveCenter,
             preferWidth ? Nearest(width, rect.Width / (double)Math.Max(1, area.Width)) : descriptiveWidth,
             specific && preferCenter ? positions.Sum(s => Weight(s) * s.Order) / positions.Sum(Weight) : 0,
-            cell, confidence, preferCenter ? overlap : null, preferHeight ? Nearest(height, rect.Height / (double)Math.Max(1, area.Height)) : null,
-            PreferWidth: preferWidth, PreferCenter: preferCenter, AxisConfidence: new(center.Confidence, width.Confidence, height.Confidence, regionConfidence), Bands: bands);
+            cell, confidence, preferOverlap ? depth.Value : null, preferHeight ? Nearest(height, rect.Height / (double)Math.Max(1, area.Height)) : null,
+            PreferWidth: preferWidth, PreferCenter: preferCenter, AxisConfidence: new(center.Confidence, width.Confidence, height.Confidence, regionConfidence, preferOverlap ? depth.Confidence : null), Bands: bands);
     }
 }

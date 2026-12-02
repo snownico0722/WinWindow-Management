@@ -80,6 +80,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal ActiveLayoutScene? Scene { get; init; }
     internal ShadowAxis[]? ShadowAxes { get; init; }
     internal DateTimeOffset? ShadowTime { get; init; }
+    internal GesturePlacement? ReleaseIntent { get; init; }
+    internal bool AllowsReleaseFrame(WindowSnapshot w, RectI rect) => AllowGestureAssist && GestureAnchor == w.Handle &&
+        (ReleaseIntent?.Allows(w, rect, this) == true || GestureTarget == rect);
     internal LayoutDiagnostics Diagnostics { get; init; }
     internal bool DisableContinuation { get; init; }
     internal bool SearchReplayPositions { get; init; }
@@ -169,12 +172,13 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
             double vertical = preference.HeightConfidence * (1 - (correction.Height?.Cost(rect.Height, height) ?? 0));
             // 老记录的区域置信度继承位置证据。独立验证过的露出区域保留，回拖约束仍决定是否可以移动。
             double region = preference.RevealedCell < 0 ? 0 : preference.AxisConfidence?.Region ?? position;
-            double confidence = Math.Max(region, Math.Max(position, Math.Max(horizontal, vertical)));
+            double depth = preference.OverlapConfidence * (1 - (correction.X?.Cost(rect.X, x) ?? 0));
+            double confidence = Math.Max(depth, Math.Max(region, Math.Max(position, Math.Max(horizontal, vertical))));
             if (confidence >= .40)
-                revised.Add(preference with { Confidence = confidence, AxisConfidence = new(position, horizontal, vertical, region),
+                revised.Add(preference with { Confidence = confidence, AxisConfidence = new(position, horizontal, vertical, region, depth),
                     PreferCenter = position >= .40, PreferWidth = horizontal >= .40, Height = vertical >= .40 ? preference.Height : null,
-                    Partner = position >= .40 || region >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
-                    RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = position >= .40 ? preference.InnerOverlap : null });
+                    Partner = position >= .40 || region >= .40 || depth >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
+                    RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = depth >= .40 ? preference.InnerOverlap : null });
         }
         return this with { Placement = revised.ToArray() };
     }
@@ -182,6 +186,34 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal bool HasRecentInput(nint handle) => Attention?.GetValueOrDefault(handle)?.Input >= .65;
     public (int Width, int Height) MinimumSize(nint handle) =>
         SizeFloors?.FirstOrDefault(f => f.Handle == handle) is { } floor ? (floor.MinWidth, floor.MinHeight) : (0, 0);
+
+    internal (int Width, int Height) MinimumLayoutSize(WindowSnapshot window, TidyOptions options)
+    {
+        var observed = MinimumSize(window.Handle);
+        var prior = Placement?.FirstOrDefault(p => p.Window == window.Handle && p.Confidence >= .40);
+        var hint = WindowHints?.FirstOrDefault(h => h.Handle == window.Handle);
+        var scale = window.Dpi == 0 ? 1 : window.Dpi / 96d;
+        // 逐轴采用窗口实测下限。未知时，明确的用途尺寸或反复手调过的尺寸可以低于通用默认值。
+        int Axis(int current, int extent, int measured, int fallback, double? requestedDip, double? learned, PlacementBand? band)
+        {
+            if (measured > 0) return Math.Min(current, measured);
+            int minimum = (int)Math.Ceiling(fallback * scale);
+            if (requestedDip is > 0)
+                minimum = Math.Min(minimum, (int)Math.Round(requestedDip.Value * scale));
+            else if (learned is > 0 and <= 1)
+            {
+                int target = (int)Math.Round(learned.Value * extent);
+                minimum = Math.Min(minimum, band?.SizeTarget(1, extent, target) ?? target);
+            }
+            return Math.Clamp(minimum, 1, Math.Max(1, Math.Min(current, extent)));
+        }
+        return (Axis(window.VisualRect.Width, window.WorkArea.Width, observed.Width, options.MinimumWidth,
+                    hint?.UsefulWidthDip is > 0 and <= 4000 ? hint.UsefulWidthDip : null,
+                    prior?.WidthConfidence >= .40 ? prior.Width : null, prior?.Bands?.Width),
+                Axis(window.VisualRect.Height, window.WorkArea.Height, observed.Height, options.MinimumHeight,
+                    hint?.UsefulHeightDip is > 0 and <= 3000 ? hint.UsefulHeightDip : null,
+                    prior?.HeightConfidence >= .40 ? prior.Height : null, prior?.Bands?.Height));
+    }
 }
 
 /// <summary>Empirical, session-local lower bounds from observed partial resizes.</summary>

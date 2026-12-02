@@ -22,6 +22,7 @@ public sealed record PlannedGroup(int[] Ids, string Selected, double StackEviden
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SolverPortfolio? Portfolio = null);
 public sealed record ProjectedPlan(PlannedWindow[] Targets, int[][] Layers, string[] Selected);
 public sealed record RejectedWindowMove(int Id, RectI Target, int Win32Error);
+public sealed record RecordedWindowGesture(RectI Start, RectI End, RectI WorkArea, ManualGestureKind Kind, double EndSpeed);
 public sealed record RecordedDividerRelease(RectI Start, RectI End, RectI WorkArea);
 public sealed record RecordedGestureTiming(int WindowId, bool ReusedPreview, long? ReleaseToFirstGeometrySubmitMs,
     long? ReleaseToGestureWindowSubmitMs);
@@ -49,7 +50,7 @@ public sealed record LayoutRunObservation(int Version, string Session, string Re
     double? LayersMs = null, double? GeometryMs = null)
 {
     internal const int ContinuationVersion = 18;
-    internal const int CurrentVersion = ContinuationVersion;
+    internal const int CurrentVersion = 19;
 }
 
 /// <summary>Maps native identities only in memory; destroying a window retires its ID.</summary>
@@ -112,7 +113,11 @@ public sealed record RecordedWindowHint(int Id, bool Passive, bool Media, bool A
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool TextFocus = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool InitialTextPlacement = false);
+    bool InitialTextPlacement = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    double? UsefulWidthDip = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    double? UsefulHeightDip = null);
 public sealed record RecordedPlacement(int Id, int Partner, double Center, double Width, double Order,
     int Cell, double Confidence, double? Overlap,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -161,7 +166,11 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     Dictionary<int, string>? InstanceUses = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SolverRating[]? SolverRatings = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool StandardWorkspace = false)
+    bool StandardWorkspace = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    RecordedWindowGesture? Release = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool SingleWindowRelease = false)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -203,7 +212,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         var fits = context.VideoFits?.Where(pair => Id(pair.Key) != 0).ToDictionary(pair => Id(pair.Key), pair => pair.Value);
         return new(Id(focus?.Main ?? 0), Id(focus?.Companion ?? 0), focus?.Switches ?? 0, focus?.Evidence,
             (context.WindowHints ?? []).Where(h => Id(h.Handle) != 0)
-                .Select(h => new RecordedWindowHint(Id(h.Handle), h.PassiveVisual, h.MediaCompanion, h.Anchor, h.ProtectedRegions, h.Role, h.FloatingAffinity, h.TextFocus, h.InitialTextPlacement)).ToArray(),
+                .Select(h => new RecordedWindowHint(Id(h.Handle), h.PassiveVisual, h.MediaCompanion, h.Anchor, h.ProtectedRegions, h.Role, h.FloatingAffinity, h.TextFocus, h.InitialTextPlacement, h.UsefulWidthDip, h.UsefulHeightDip)).ToArray(),
             (context.Placement ?? []).Where(p => Id(p.Window) != 0)
                 .Select(p => new RecordedPlacement(Id(p.Window), Id(p.Partner), p.Center, p.Width, p.Order,
                     p.RevealedCell, p.Confidence, p.InnerOverlap, p.Height, p.PreferWidth, p.PreferCenter, p.AxisConfidence, p.Usage, p.Bands)).ToArray(),
@@ -218,7 +227,11 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.RecentGesture is { Kind: ManualGestureKind.Resize or ManualGestureKind.MoveAndResize } release && release.WindowHandle == context.GestureAnchor
                 ? new(release.StartRect, release.EndRect, release.WorkArea) : null,
             context.InstanceUses?.Where(e => Id(e.Key) != 0).ToDictionary(e => Id(e.Key), e => e.Value),
-            context.SolverRatings is { Length: > 0 } ratings ? ratings : null, context.StandardWorkspace);
+            context.SolverRatings is { Length: > 0 } ratings ? ratings : null, context.StandardWorkspace,
+            context.AllowGestureAssist && Id(context.GestureAnchor) != 0 && context.RecentGesture is { } g &&
+                g.WindowHandle == context.GestureAnchor && double.IsFinite(g.EndSpeedPixelsPerSecond)
+                ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond) : null,
+            context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor);
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>
@@ -237,14 +250,17 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         StandardWorkspace = StandardWorkspace,
         WorkspaceCause = Enum.TryParse<WorkspaceChangeCause>(WorkspaceCause, out var cause) ? cause : WorkspaceChangeCause.None,
         WindowHints = Hints.Select(h => new TaskWindowHint(h.Id, h.Passive, ProtectedRegions: h.Regions,
-            Anchor: h.Anchor, MediaCompanion: h.Media, Role: h.Role, FloatingAffinity: h.FloatingAffinity, TextFocus: h.TextFocus, InitialTextPlacement: h.InitialTextPlacement)).ToArray(),
+            Anchor: h.Anchor, MediaCompanion: h.Media, Role: h.Role, FloatingAffinity: h.FloatingAffinity, TextFocus: h.TextFocus, InitialTextPlacement: h.InitialTextPlacement, UsefulWidthDip: h.UsefulWidthDip, UsefulHeightDip: h.UsefulHeightDip)).ToArray(),
         Placement = Placements.Select(p => new PlacementPreference(p.Id, p.Partner, p.Center, p.Width,
             p.Order, p.Cell, p.Confidence, p.Overlap, p.Height, p.PreferWidth, p.PreferCenter, p.AxisConfidence, p.Usage, p.Bands)).ToArray(),
         InstanceUses = InstanceUses?.Where(e => e.Key > 0 && CompiledLayoutRules.IsInstanceUse(e.Value)).ToDictionary(e => (nint)e.Key, e => e.Value),
         Activities = Activities?.ToDictionary(a => (nint)a.Key, a => a.Value),
         Attention = Attention?.ToDictionary(a => (nint)a.Key, a => a.Value),
-        SolverRatings = SolverRatings, GestureAnchor = GestureAnchor, GestureTarget = GestureTarget,
+        SolverRatings = SolverRatings, GestureAnchor = GestureAnchor, GestureTarget = null,
         ReplayDivider = DividerRelease,
+        LocalPlacementWindow = SingleWindowRelease ? GestureAnchor : context.LocalPlacementWindow,
+        RecentGesture = GestureAnchor > 0 && Release is { } gesture ? new(GestureAnchor, gesture.Start, gesture.End,
+            gesture.WorkArea, gesture.Kind, [], 0, gesture.EndSpeed) : context.RecentGesture,
         ShadowAxes = (ShadowRules ?? []).Select(ReadShadowRule).OfType<ShadowAxis>().ToArray(),
         VerifiedTaskRepeat = VerifiedTaskRepeat,
         DisableContinuation = context.DisableContinuation || recordVersion < LayoutRunObservation.ContinuationVersion,

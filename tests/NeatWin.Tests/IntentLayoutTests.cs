@@ -7,16 +7,13 @@ public sealed class IntentLayoutTests
     private static readonly RectI Area = new(0, 0, 1920, 1080);
 
     [Fact]
-    public void Balanced_ClosesModerateGapsAndAlignsWithoutFullScreenTiling()
+    public void Balanced_KeepsAUsableGapAndIndependentReadingPositions()
     {
         var a = W(1, new(200, 160, 660, 640), true);
         var b = W(2, new(960, 240, 650, 600));
         var targets = Arrange([a, b]);
-        Assert.InRange(targets[1].Left - targets[0].Right, 0, 16);
-        Assert.True(Math.Min(Math.Abs(targets[0].Top - targets[1].Top), Math.Abs(targets[0].Bottom - targets[1].Bottom)) <= 3);
-        Assert.InRange(targets[0].Width, 600, 700);
-        Assert.InRange(targets[1].Width, 600, 700);
-        Assert.True(targets[0].Height < Area.Height);
+        Assert.Equal(a.VisualRect, targets[0]);
+        Assert.Equal(b.VisualRect, targets[1]);
     }
 
     [Fact]

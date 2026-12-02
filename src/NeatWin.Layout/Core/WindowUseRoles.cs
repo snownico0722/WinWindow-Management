@@ -82,29 +82,27 @@ internal static class WindowUseRoles
         return best * compact * commitment;
     }
 
-    // A caret belongs to one native input target. While reading, a foreground document,
-    // cell grid, slide canvas or conversation may have no caret. Require a settled visit
-    // or recent input for this weaker signal, and never carry it to a newly opened chat surface.
-    private static bool KeepsTextFocus(WindowSnapshot window, WindowUseRole role, LayoutFocus? focus,
-        LayoutAttention? visit, IReadOnlyList<WindowSnapshot> desktop, bool caret, string? activity, TaskWindowHint? hint)
+    // 插入光标、近期编辑和连续滚动均能证明当前外框里有正在进行的操作。
+    // 单次点击、停留和程序名称都不能区分正在编辑还是刚拖完标题栏。
+    private static bool KeepsTextFocus(WindowSnapshot window, LayoutFocus? focus, LayoutAttention? visit,
+        IReadOnlyList<WindowSnapshot> desktop, bool caret, string? use, string? activity, TaskWindowHint? hint, bool initialVisit)
     {
         if (!window.IsForeground || !window.IsManageable || window.IsTopmost || window.SurfaceState == "fullscreen" ||
             window.WorkArea.Intersect(window.VisualRect).IsEmpty) return false;
         if (caret) return true;
         if (window.Owner != 0 || !window.IsResizable || focus?.Main != window.Handle || visit is not { Foreground: true } ||
-            role is not (WindowUseRole.Editor or WindowUseRole.Note or WindowUseRole.Chat or WindowUseRole.Document or
-                WindowUseRole.Spreadsheet or WindowUseRole.Presentation) ||
             activity is "game-like-interaction" or "media-with-motion" or "audible-with-motion" or "audible-media-session" ||
             hint is { MediaCompanion: true } or { PassiveVisual: true }) return false;
-        if (role == WindowUseRole.Chat && focus.Navigation?.Any(hop => hop.Target == window.Handle &&
+        if (focus.Navigation?.Any(hop => hop.Target == window.Handle &&
             desktop.Any(source => source.Handle == hop.Source && source.ProcessId == window.ProcessId)) == true) return false;
-        return visit.Input >= .35 || visit.Dwell >= AutomaticLayoutScheduler.SettleMilliseconds / 4000d;
+        return use is "reading" or "editing" || initialVisit;
     }
 
     internal static TaskWindowHint[] Bind(IReadOnlyList<WindowSnapshot> desktop, TaskWindowHint[] hints,
         LayoutFocus? focus, IReadOnlyDictionary<nint, LayoutAttention>? attention, IReadOnlyList<PlacementPreference>? placements,
         Func<WindowSnapshot, WindowUseRole> identify, nint foregroundCaret = 0,
-        IReadOnlyDictionary<nint, string>? activities = null, nint? keyboardRoot = null, nint initialPlacement = 0, TaskLayoutProfile? profile = null)
+        IReadOnlyDictionary<nint, string>? activities = null, nint? keyboardRoot = null, nint initialPlacement = 0, TaskLayoutProfile? profile = null,
+        IReadOnlyDictionary<nint, string>? instanceUses = null)
     {
         var byWindow = hints.ToDictionary(h => h.Handle);
         foreach (var window in desktop.Where(w => w.IsManageable))
@@ -115,8 +113,9 @@ internal static class WindowUseRoles
             double affinity = FloatingAffinity(role, window, desktop, focus, attention, placements);
             var hint = byWindow.GetValueOrDefault(window.Handle);
             bool text = (!keyboardRoot.HasValue || keyboardRoot == window.Handle) &&
-                KeepsTextFocus(window, role, focus, attention?.GetValueOrDefault(window.Handle), desktop,
-                window.Handle == foregroundCaret, activities?.GetValueOrDefault(window.Handle), hint);
+                KeepsTextFocus(window, focus, attention?.GetValueOrDefault(window.Handle), desktop,
+                window.Handle == foregroundCaret, instanceUses?.GetValueOrDefault(window.Handle), activities?.GetValueOrDefault(window.Handle), hint,
+                window.Handle == initialPlacement && profile != null);
             bool firstPlacement = false;
             if (text && window.IsResizable && !IsFloating(role) && hint?.Anchor != true && window.Handle == initialPlacement &&
                 profile != null && attention?.GetValueOrDefault(window.Handle)?.Input == 0)
