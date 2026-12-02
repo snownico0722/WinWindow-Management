@@ -524,8 +524,9 @@ class RecordingAnalysisTests(unittest.TestCase):
             for resizable in (True, False):
                 row = {"Session": "s", "RequestId": "later", "Truncated": False,
                        "assumeResizable": resizable, "InputFingerprint": "fixture",
-                       "RuleBindings": [{"Field": "AppSlots", "Index": 0, "Windows": [7]}]
-                                       if current.get("AppSlots") else [],
+                       "RuleBindings": [{"Field": "AppSlots", "Index": i, "Windows": [7],
+                                         "Axes": ["Position"] if slot["App"] == app else []}
+                                        for i, slot in enumerate(current.get("AppSlots", []))],
                        "ObservedCorrections": [{"Id": 7, "Time": "2026-06-01T18:01:00Z", "Position": .01}]}
                 stdout.write((json.dumps(row) + "\n").encode())
             return CompletedProcess(args, 0)

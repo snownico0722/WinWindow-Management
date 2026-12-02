@@ -1908,7 +1908,7 @@ def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interact
         empirical_b = b.get("EmpiricalVisibility") or {}
         for binding in b.get("RuleBindings") or []:
             field, index, ids = binding["Field"], binding["Index"], binding["Windows"]
-            rule = rules[field][index]
+            axes = set(binding.get("Axes") or ())
             hit = field, index
             for edit in edits_a.keys() & edits_b.keys():
                 if edit[0] not in ids:
@@ -1918,13 +1918,15 @@ def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interact
                     if before is None or after is None:
                         continue
                     if field == "AppSlots":
-                        note(hit, axis, request, after - before)
+                        if axis in axes:
+                            note(hit, axis, request, after - before)
                     else:
-                        if axis in ("Position", "Width"):
+                        if "Relation" in axes and axis in ("Position", "Width"):
                             note(hit, "Relation", request, after - before)
-                        if axis == "Width":
-                            note(hit, "FirstWidth" if edit[0] == ids[0] else "SecondWidth", request, after - before)
-            if field == "AppSlots" and rule.get("CellWeights") and b.get("BeforeTime"):
+                        width_axis = "FirstWidth" if edit[0] == ids[0] else "SecondWidth"
+                        if axis == "Width" and width_axis in axes:
+                            note(hit, width_axis, request, after - before)
+            if "Cells" in axes and b.get("BeforeTime"):
                 interactions = holdout_interactions.get(request[0], {})
                 for wid in map(str, ids):
                     if (wid in empirical_a and wid in empirical_b and wid in interactions and

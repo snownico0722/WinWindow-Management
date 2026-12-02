@@ -160,12 +160,14 @@ internal static class LayoutReplayEngine
                     List<ReplayRuleBinding>? bindings = evaluation != null && overrideRules != null ? [] : null;
                     var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses,
                         bindings == null ? null : (slot, window) => bindings.Add(new("AppSlots", Array.IndexOf(activeRules.AppSlots!, slot), [window])));
-                    var mergedPrefs = CompiledLayoutRules.ApplySlots(ctx.Placement ?? [], slotPrefs);
+                    var learned = ctx.Placement ?? [];
+                    var mergedPrefs = CompiledLayoutRules.ApplySlots(learned, slotPrefs);
+                    var ruleCells = activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses);
                     var pairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses,
                         bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])));
                     ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules,
                         RulePairs = pairs, Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
-                        activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells) };
+                        ruleCells, ctx.InteractionCells) };
                     ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                     var fullDesktop = run.FullDesktop ?? explicitRun;
                     var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
@@ -242,6 +244,42 @@ internal static class LayoutReplayEngine
                             if (assumeResizable) { correctedRuns++; totalReleaseDistance += horizontal; distanceSamples += matched; }
                         }
                     }
+                    IEnumerable<string> AppliedRuleAxes(ReplayRuleBinding binding)
+                    {
+                        // 唯一的窗口匹配还不足以说明规则生效。已学到的更强偏好可以盖过导入轴。
+                        PlacementPreference? Slot(nint handle) => slotPrefs.FirstOrDefault(p => p.Window == handle);
+                        PlacementPreference? Prior(nint handle) => learned.FirstOrDefault(p => p.Window == handle);
+                        var handle = binding.Handles[0];
+                        if (binding.Field == "Pairs")
+                        {
+                            yield return "Relation";
+                            var pair = activeRules.Pairs![binding.Index];
+                            var second = binding.Handles[1];
+                            if (pair.FirstWidthBand is { } first && Slot(handle) is { } wide &&
+                                wide.Bands?.Width == first && wide.WidthConfidence > (Prior(handle)?.WidthConfidence ?? 0))
+                                yield return "FirstWidth";
+                            if (pair.SecondWidthBand is { } other && Slot(second) is { } narrow &&
+                                narrow.Bands?.Width == other && narrow.WidthConfidence > (Prior(second)?.WidthConfidence ?? 0))
+                                yield return "SecondWidth";
+                            yield break;
+                        }
+                        var slot = activeRules.AppSlots![binding.Index];
+                        if (slot.CellWeights != null && ruleCells?.ContainsKey(handle) == true)
+                            yield return "Cells";
+                        if (Slot(handle) is not { } bound) yield break;
+                        var prior = Prior(handle);
+                        if ((slot.Side != "either" || slot.CenterBand != null) &&
+                            bound.PositionConfidence > (prior?.PositionConfidence ?? 0) && bound.Bands?.Center == slot.CenterBand)
+                            yield return "Position";
+                        if ((slot.Width.HasValue || slot.WidthBand != null) &&
+                            bound.WidthConfidence > (prior?.WidthConfidence ?? 0) && bound.Bands?.Width == slot.WidthBand &&
+                            (slot.WidthBand != null || bound.Width == slot.Width))
+                            yield return "Width";
+                        if ((slot.Height.HasValue || slot.HeightBand != null) &&
+                            bound.HeightConfidence > (prior?.HeightConfidence ?? 0) && bound.Bands?.Height == slot.HeightBand &&
+                            (slot.HeightBand != null || bound.Height == slot.Height))
+                            yield return "Height";
+                    }
                     // 用相同的历史热区评估两侧。诊断读取旧输入，导入的热区不能给自己当证据。
                     var empiricalVisibility = bindings == null || frame.Truncated ? null : run.Signals?.InteractionCells?
                         .Where(e => UserCellWeights.IsValid(e.Value))
@@ -264,7 +302,7 @@ internal static class LayoutReplayEngine
                         RecordedLayerReturns = edits.LayerReturns.GetValueOrDefault((run.Session, run.RequestId))?.Count, RecordedUndoOfThisRequest =
                             edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
                         RuleBindings = bindings?.Where(b => plan.Groups.Any(g => b.Handles.All(h => g.Handles.Contains(h))))
-                            .Select(b => new { b.Field, b.Index, Windows = b.Handles.Select(DisplayId) }),
+                            .Select(b => new { b.Field, b.Index, Windows = b.Handles.Select(DisplayId), Axes = AppliedRuleAxes(b) }),
                         ObservedCorrections = observedCorrections, EmpiricalVisibility = empiricalVisibility,
                         HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
                         Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
