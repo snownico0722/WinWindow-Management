@@ -97,7 +97,13 @@ internal sealed class SettingsStore
     // 只有文件确实不存在才从默认值开始写。读失败时界面可以用默认值，但不能用它覆盖原文件。
     private StoredSettings? ReadStoredSettings()
     {
-        try { return JsonSerializer.Deserialize<StoredSettings>(File.ReadAllText(_settingsPath)); }
+        try
+        {
+            // 读取保留已打开的版本，同时允许设置线程原子替换同一路径。
+            using var stream = new FileStream(_settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return JsonSerializer.Deserialize<StoredSettings>(reader.ReadToEnd());
+        }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         { return StoredSettings.CreateDefault(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
