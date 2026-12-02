@@ -11,6 +11,9 @@ internal static class MouseHabitChecks
         check(hold.Hold > hold.InFlight && flight.InFlight > flight.Intervene && ready.Intervene > ready.Hold &&
             hold.Wait(16) > 16 && flight.Wait(16) > 16 && ready.Wait(16) < 16,
             "mouse phases change timing in opposite directions using observable motion and settling");
+        var unsettled = new MouseMotionFeatures(.25, .55, 14, .8, .5, .2, .1, .9);
+        check(unsettled.Evaluate(null) == unsettled.Evaluate(new(MicroStepDip: 3, BrakeRatio: .45)),
+            "a personal braking rule alone cannot change the shared phase model used for scheduling");
 
         var work = new RectI(0, 0, 1600, 900);
         var frame = new RectI(260, 95, 660, 595);

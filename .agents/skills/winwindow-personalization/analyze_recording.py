@@ -1471,7 +1471,7 @@ def mouse_examples(events):
     for event in events:
         motion = event.get("PointerMotion") or {}
         samples = motion.get("Samples") or []
-        if len(samples) < 3:
+        if len(samples) < 2:
             continue
         kind = event.get("Kind")
         if kind not in ("pointer-click", "pointer-settled"):
@@ -1480,9 +1480,8 @@ def mouse_examples(events):
         origin = motion.get("Source")
         target = int(event.get("Handle") or "0", 16)
         switch = kind == "pointer-click" and origin and target and origin != target
-        f = motion_features(samples, event["Tick"], dpi, (motion.get("Features") or {}).get("NearTarget", 0))
-        if f is None:
-            continue
+        # Position and displacement are still observed when a short stroke has too few
+        # samples to estimate its speed change.
         if switch:
             point = event["Point"]
             first = samples[0]["Point"]
@@ -1490,17 +1489,16 @@ def mouse_examples(events):
             landing = mouse_region_shares(motion.get("Geometry") or {}, point)
             if landing is not None and sum(v > 0 for v in landing[1]) > 1:
                 landings.append(landing)
-            phases.append((0, f))
-            brakes.append((True, f[1]))
-        elif kind == "pointer-settled":
-            phases.append((2, f))
-            brakes.append((False, f[1]))
-        else:
+        elif kind == "pointer-click" and origin == target:
             points = [s["Point"] for s in samples]
             travel = math.hypot(points[-1]["X"] - points[0]["X"], points[-1]["Y"] - points[0]["Y"])
-            if origin == target and travel <= 48 * max(96, dpi) / 96:
+            if travel <= 48 * max(96, dpi) / 96:
                 micros.extend(math.hypot(b["X"] - a["X"], b["Y"] - a["Y"]) * 96 / max(96, dpi)
                               for a, b in zip(points, points[1:]))
+        f = motion_features(samples, event["Tick"], dpi, (motion.get("Features") or {}).get("NearTarget", 0))
+        if f is not None and (switch or kind == "pointer-settled"):
+            phases.append((0 if switch else 2, f))
+            brakes.append((bool(switch), f[1]))
         # Prefix labels require actual subsequent movement, observed in the same stroke.
         middle = len(samples) * 2 // 3
         if samples[-1]["Tick"] - samples[middle - 1]["Tick"] >= 32:
@@ -1568,8 +1566,7 @@ def fit_mouse(paths, base_rules=None):
     if len(radii) >= 8:
         profile["ComfortSwitchRadiusDip"] = round(min(10000, max(1, quantile(radii, .65))), 3)
         profile["MaxSwitchRadiusDip"] = round(min(10000, max(1, quantile(radii, .95))), 3)
-    if len(micros) >= 12:
-        profile["MicroStepDip"] = round(min(100, max(1, quantile(micros, .75))), 3)
+    micro = round(min(100, max(1, quantile(micros, .75))), 3) if len(micros) >= 12 else None
     def brake_loss(rows, threshold):
         groups = [[(speed <= threshold) != label for label, speed in rows if label == value] for value in (False, True)]
         return sum(sum(group) / len(group) for group in groups) / 2 if all(groups) else None
@@ -1601,13 +1598,13 @@ def fit_mouse(paths, base_rules=None):
             profile["LandingWeights"] = [round(p, 7) for p in softmax(logits)]
 
     classification_validation = None
-    micro, brake = profile.get("MicroStepDip", 12), profile.get("BrakeRatio", .8)
+    brake = profile.get("BrakeRatio", .8)
     if len(phases) >= 18 and len({label for label, _ in phases}) == 3 and len({label for label, _ in val_phases}) == 3:
         weights = [[-.55, 0, 1.4, 0, 0, 1.0, 2.1, -1.4, 0],
                    [-.65, 2.1, -.9, 1.3, 0, 0, 0, -2.9, 1.0],
                    [-.5, 0, 0, 0, 0, 0, -.7, 4.7, -1.8]]
         starting = [row.copy() for row in weights]
-        train_vectors = [(label, phase_vector(f, micro, brake)) for label, f in phases]
+        train_vectors = [(label, phase_vector(f, micro or 12, brake)) for label, f in phases]
         for _ in range(100):
             gradient = [[0.] * 9 for _ in range(3)]
             for label, x in train_vectors:
@@ -1619,13 +1616,16 @@ def fit_mouse(paths, base_rules=None):
                 for i in range(9):
                     weights[k][i] -= .35 * (gradient[k][i] / len(train_vectors) +
                                              .12 * (weights[k][i] - starting[k][i]))
-        def loss(predict):
-            return sum(-math.log(max(1e-9, predict(phase_vector(f, micro, brake))[label]))
+        def loss(predict, step, stop):
+            return sum(-math.log(max(1e-9, predict(phase_vector(f, step, stop))[label]))
                        for label, f in val_phases) / len(val_phases)
-        baseline, fitted = loss(shared_phase), loss(lambda x: fitted_phase(weights, x))
+        baseline = loss(shared_phase, 12, .8)
+        fitted = loss(lambda x: fitted_phase(weights, x), micro or 12, brake)
         classification_validation = {"SharedLogLoss": baseline, "PersonalLogLoss": fitted}
         if fitted <= baseline:
             profile["PhaseWeights"] = [[round(w, 7) for w in row] for row in weights]
+            if micro is not None:
+                profile["MicroStepDip"] = micro
     if not profile:
         raise ValueError("Pointer recordings did not support a personal parameter on this split")
     if base_rules:

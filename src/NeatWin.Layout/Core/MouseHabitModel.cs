@@ -19,15 +19,18 @@ public readonly record struct MouseMotionFeatures(double SpeedDipPerMs, double S
 {
     internal MousePhase Evaluate(MouseHabitProfile? profile)
     {
-        double micro = profile?.MicroStepDip ?? 12;
-        double brake = profile?.BrakeRatio ?? .8;
+        var weights = profile?.PhaseWeights;
+        // The shared phase model keeps its own normalization. A profile may contain a
+        // braking threshold that was validated for the landing forecast alone.
+        double micro = weights == null ? 12 : profile?.MicroStepDip ?? 12;
+        double brake = weights == null ? .8 : profile?.BrakeRatio ?? .8;
         // Feature order is also the Version 8 fitting contract. Measurements use the same prefix in live and replay.
         Span<double> x = stackalloc double[] { 1, Math.Clamp(SpeedDipPerMs / 3, 0, 1), Math.Clamp((1 - SpeedRatio) / brake, -1, 1),
             Math.Clamp(TravelDip / (micro * 4), 0, 1), Straightness, MicroDensity, NearTarget, IdleFraction, MovingFraction };
         double hold = -.55 + 2.1 * x[6] + 1.4 * x[2] + 1.5 * x[5] * x[8] - 1.4 * x[7];
         double flight = -.65 + 2.1 * x[1] + 1.3 * x[3] + x[8] - 2.9 * x[7] - .9 * x[2];
         double ready = -.5 + 4.7 * x[7] - 1.8 * x[8] - .7 * x[6];
-        if (profile?.PhaseWeights is { } weights)
+        if (weights != null)
         {
             double Score(double[] row, ReadOnlySpan<double> input)
             {

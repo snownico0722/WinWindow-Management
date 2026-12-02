@@ -143,9 +143,15 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         };
         _autoTidyManager.PointerMoved += (point, tick) =>
         {
-            if (_recorder.TracksPointerStrokes) _pointerDesktop = PointerDesktop();
-            if (AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode))
-                _pointerApproach.Update(point, tick, _workspaceMonitor.ObservedDesktop);
+            var desktop = _workspaceMonitor.ObservedDesktop;
+            if (_recorder.TracksPointerStrokes)
+            {
+                _pointerDesktop = PointerDesktop();
+                if (!AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode))
+                    desktop = _pointerDesktop.Desktop;
+            }
+            // 仅录制也需要同一份接近证据。几何提交仍由自动档位授权。
+            _pointerApproach.Update(point, tick, desktop);
         };
         _autoTidyManager.PointerApproachReset += ClearPointerApproach;
         _autoTidyManager.PointerSettled += tick =>
@@ -163,7 +169,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued,
                 _mouseStroke, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin,
                 ReadMouseMotion(tick, _pointerDesktop.Desktop, beforePress: true));
-            _workspaceMonitor.InputResumed(tick);
+            if (AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode))
+                _workspaceMonitor.InputResumed(tick);
         };
         _autoTidyManager.TaskInput += (target, pid, now, click) =>
         {

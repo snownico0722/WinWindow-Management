@@ -1161,16 +1161,15 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     workingSet = exact.Visible();
                     replayRoute = exact.Route;
                 }
-                if (ctx.IsWorkspaceObservation && mousePolicy != null)
+                if ((ctx.IsWorkspaceObservation || ctx.ExplicitArrange) && (mousePolicy != null || overrideRules != null))
                 {
+                    var selectedMouse = mousePolicy != null ? mouseProfile : activeRules.Mouse;
                     ctx = ctx with
                     {
-                        MouseProfile = mouseProfile,
-                        MousePhase = mousePolicy == "legacy" ? null : ctx.MouseFeatures?.Evaluate(mouseProfile),
+                        MouseProfile = selectedMouse,
+                        MousePhase = ctx.IsWorkspaceObservation && mousePolicy != "legacy" ? ctx.MouseFeatures?.Evaluate(selectedMouse) : null,
                     };
                 }
-                else if (ctx.IsWorkspaceObservation && overrideRules != null)
-                    ctx = ctx with { MouseProfile = activeRules.Mouse, MousePhase = ctx.MouseFeatures?.Evaluate(activeRules.Mouse) };
                 var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
                     LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                 if (searchPositions && !shellForeground && !frame.Truncated && !localOpening && (explicitRun || run.Trigger == "automatic-workspace"))
@@ -1235,7 +1234,7 @@ static void Replay(string path, string? rulesPath, string? sessionFilter, string
                     RecordedManualFollowups = followups?.Count, RecordedUndoOfThisRequest =
                         edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
                     HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
-                    MousePolicy = mousePolicy ?? "recorded", MousePhase = ctx.MousePhase,
+                    MousePolicy = mousePolicy ?? "recorded", MousePhase = ctx.MousePhase, MouseProfileApplied = ctx.MouseProfile != null,
                     Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
                     SceneEffects = plan.Scene?.Effects(projected, DisplayId),
                     EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, DisplayId) ?? [],

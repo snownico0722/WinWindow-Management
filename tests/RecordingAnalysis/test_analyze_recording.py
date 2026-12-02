@@ -2,9 +2,11 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".agents/skills/winwindow-personalization/analyze_recording.py"
@@ -69,6 +71,38 @@ class RecordingAnalysisTests(unittest.TestCase):
         self.assertEqual(report["CoveredLabeledPercent"], 50)
         self.assertEqual(report["MotionSampleGapMs"], {"Count": 4, "P50": 16, "P95": 26})
         self.assertEqual(report["Deferrals"], 1)
+
+    def test_short_switch_still_provides_a_distance_and_landing(self):
+        target = {"X": 400, "Y": 175}
+        geometry = {"Frame": {"X": 390, "Y": 80, "Width": 480, "Height": 420},
+                    "WorkArea": {"X": 0, "Y": 0, "Width": 1600, "Height": 900}, "Dpi": 96}
+        motion = {"Source": 1, "SourceDpi": 96, "Geometry": geometry, "Samples": [
+            {"Tick": 100, "Point": {"X": 230, "Y": 175}},
+            {"Tick": 116, "Point": {"X": 386, "Y": 175}},
+        ]}
+        result = analysis.mouse_examples([{"Kind": "pointer-click", "Handle": "0x2", "Tick": 120,
+                                           "Point": target, "PointerMotion": motion}])
+        self.assertEqual(result, ([(1, [1, 1, 1, 1])], [170], [], [], []))
+
+    def test_phase_baseline_uses_shared_normalization(self):
+        phase_rows = [(0, (.2, .85, 30, .9, .2, 1, .05, .95)),
+                      (1, (1.3, 1.1, 23, .9, .3, 0, .05, .95)),
+                      (2, (.1, .98, 12, .9, .4, 0, 1, 0))] * 8
+        measured = ([], [150] * 8, phase_rows, [4] * 12, [(True, .85), (False, .96)] * 8)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("pointer-stream-1.jsonl", "\n".join(
+                    json.dumps({"Session": session, "Sequence": 1, "Tick": 250, "Kind": "pointer-click",
+                                "PointerMotion": {"Samples": []}}) for session in ("training", "validation")))
+            with patch.object(analysis, "mouse_examples", return_value=measured):
+                rules, report = analysis.fit_mouse([path])
+        self.assertNotEqual(rules["Mouse"]["BrakeRatio"], .8)
+        expected = sum(-math.log(analysis.shared_phase(analysis.phase_vector(features, 12, .8))[label])
+                       for label, features in phase_rows) / len(phase_rows)
+        self.assertAlmostEqual(report["PhaseValidation"]["SharedLogLoss"], expected)
+        if "PhaseWeights" not in rules["Mouse"]:
+            self.assertNotIn("MicroStepDip", rules["Mouse"])
 
     def test_lifecycle_does_not_treat_missing_verification_as_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
