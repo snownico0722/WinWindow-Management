@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using NeatWin.Core;
 
 namespace NeatWin.Windows;
 
@@ -16,6 +17,25 @@ internal static class NativeMethods
     internal static extern int AccessibleChildren(Accessibility.IAccessible container, int start, int count,
         [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2, ArraySubType = UnmanagedType.Struct)] object[] children,
         out int obtained);
+
+    // oleacc.h roles and state flags reported by the providers used for browser and WPS detection.
+    internal enum MsaaRole
+    {
+        Document = 0x0F,
+        Table = 0x18,
+        Cell = 0x1D,
+        StaticText = 0x29,
+        Text = 0x2A,
+        Diagram = 0x35
+    }
+
+    [Flags]
+    internal enum MsaaState
+    {
+        Focused = 0x4,
+        ReadOnly = 0x40,
+        Protected = 0x20000000
+    }
 
     internal const int GwlStyle = -16;
     internal const int GwlExStyle = -20;
@@ -185,6 +205,32 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo monitorInfo);
 
+    private delegate bool MonitorEnumProc(nint monitor, nint dc, nint rect, nint data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(nint dc, nint clip, MonitorEnumProc callback, nint data);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern bool ReadMonitorInfo(nint monitor, ref MonitorInfoEx info);
+
+    internal readonly record struct DisplayInfo(nint Handle, string Name, RectI Bounds, RectI WorkArea, bool Primary);
+
+    internal static DisplayInfo[] ReadDisplays()
+    {
+        var displays = new List<DisplayInfo>();
+        EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
+        {
+            var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
+            if (ReadMonitorInfo(monitor, ref info))
+                displays.Add(new DisplayInfo(monitor, info.DeviceName,
+                    RectI.FromEdges(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom),
+                    RectI.FromEdges(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom),
+                    (info.Flags & 1) != 0));
+            return true;
+        }, 0);
+        return displays.ToArray();
+    }
+
     [DllImport("dwmapi.dll")]
     internal static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out Rect value, int size);
 
@@ -332,6 +378,16 @@ internal static class NativeMethods
         internal uint Flags;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorInfoEx
+    {
+        internal int Size;
+        internal Rect Monitor, Work;
+        internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        internal string DeviceName;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct Point
     {
@@ -370,6 +426,67 @@ internal static class NativeMethods
     [DllImport("user32.dll")] internal static extern nint GetDC(nint hwnd);
     [DllImport("user32.dll")] internal static extern int ReleaseDC(nint hwnd, nint dc);
     [DllImport("gdi32.dll")] internal static extern bool StretchBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, uint rop);
+    [DllImport("gdi32.dll")] private static extern bool BitBlt(nint dest, int x, int y, int width, int height, nint src, int sourceX, int sourceY, uint operation);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint handle);
+    [DllImport("gdi32.dll")] private static extern bool GdiFlush();
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateDIBSection(nint dc, in BitmapInfoHeader info, uint usage, out nint pixels, nint section, uint offset);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        internal uint Size;
+        internal int Width, Height;
+        internal ushort Planes, BitCount;
+        internal uint Compression, SizeImage;
+        internal int PixelsPerMeterX, PixelsPerMeterY;
+        internal uint ColorsUsed, ColorsImportant;
+    }
+
+    internal static byte[]? CaptureScreenPixels(RectI bounds, int width, int height)
+    {
+        const uint sourceCopy = 0x00CC0020;
+        var screen = GetDC(0);
+        if (screen == 0) return null;
+        nint target = 0, bitmap = 0, previous = 0;
+        try
+        {
+            target = CreateCompatibleDC(screen);
+            if (target == 0) return null;
+            // A top-down 32-bit DIB provides tightly packed BGR rows in screen order.
+            var info = new BitmapInfoHeader { Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                Width = width, Height = -height, Planes = 1, BitCount = 32 };
+            bitmap = CreateDIBSection(target, in info, 0, out var pixels, 0, 0);
+            if (bitmap == 0 || pixels == 0) return null;
+            previous = SelectObject(target, bitmap);
+            if (previous == 0 || previous == -1) return null;
+
+            bool copied;
+            if (bounds.Width == width && bounds.Height == height)
+                copied = BitBlt(target, 0, 0, width, height, screen, bounds.X, bounds.Y, sourceCopy);
+            else
+            {
+                _ = SetStretchBltMode(target, StretchColorOnColor);
+                copied = StretchBlt(target, 0, 0, width, height, screen,
+                    bounds.X, bounds.Y, bounds.Width, bounds.Height, sourceCopy);
+            }
+            if (!copied || !GdiFlush()) return null;
+            var bytes = new byte[checked(width * height * 4)];
+            Marshal.Copy(pixels, bytes, 0, bytes.Length);
+            return bytes;
+        }
+        finally
+        {
+            if (previous != 0 && previous != -1) _ = SelectObject(target, previous);
+            if (bitmap != 0) _ = DeleteObject(bitmap);
+            if (target != 0) _ = DeleteDC(target);
+            _ = ReleaseDC(0, screen);
+        }
+    }
+
     [ComImport]
     [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

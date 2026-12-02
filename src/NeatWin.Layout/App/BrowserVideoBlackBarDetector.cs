@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using NeatWin.Core;
 using NeatWin.Windows;
@@ -313,12 +311,8 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
     {
         try
         {
-            using var bitmap = new Bitmap(clientRect.Width, clientRect.Height, PixelFormat.Format32bppArgb);
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
-                graphics.CopyFromScreen(clientRect.Left, clientRect.Top, 0, 0, bitmap.Size, CopyPixelOperation.SourceCopy);
-            }
-            return CopyPixels(bitmap);
+            var bytes = NativeMethods.CaptureScreenPixels(clientRect, clientRect.Width, clientRect.Height);
+            return bytes == null ? null : new FramePixels(clientRect.Width, clientRect.Height, clientRect.Width * 4, bytes);
         }
         catch
         {
@@ -326,24 +320,4 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
             return null;
         }
     }
-
-    private static FramePixels CopyPixels(Bitmap bitmap)
-    {
-        var data = bitmap.LockBits(
-            new Rectangle(0, 0, bitmap.Width, bitmap.Height),
-            ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppArgb);
-        try
-        {
-            var stride = Math.Abs(data.Stride);
-            var bytes = new byte[stride * bitmap.Height];
-            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
-            return new FramePixels(bitmap.Width, bitmap.Height, stride, bytes);
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
-    }
-
 }

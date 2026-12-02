@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -45,9 +44,8 @@ internal sealed class DesktopActivity(PlacementHistoryStore store)
     private long _lastTick;
     private readonly Dictionary<int, (bool Foreground, bool Visible, int Motion)> _previous = [];
 
-    internal static RecordedDisplay[] Displays() => Screen.AllScreens.Select(s => new RecordedDisplay(
-        new(s.Bounds.X, s.Bounds.Y, s.Bounds.Width, s.Bounds.Height),
-        new(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height))).ToArray();
+    internal static RecordedDisplay[] Displays() => ReadDisplays()
+        .Select(display => new RecordedDisplay(display.Bounds, display.WorkArea)).ToArray();
 
     internal void Retire(nint hwnd)
     {
@@ -277,8 +275,7 @@ internal sealed class DesktopActivity(PlacementHistoryStore store)
                 ActivityHints.FragmentPatch(exposure.LargestFragment) is { } patch)
             {
                 visualBudget--;
-                var cursor = Cursor.Position;
-                var pixels = new Rectangle(patch.X, patch.Y, patch.Width, patch.Height).Contains(cursor)
+                var pixels = GetCursorPos(out var cursor) && PointerAim.Contains(patch, new(cursor.X, cursor.Y))
                     ? null : TryProbe(patch, 16);
                 if (pixels != null)
                 {
@@ -434,29 +431,10 @@ internal sealed class DesktopActivity(PlacementHistoryStore store)
 
     private static int[]? TryProbe(RectI r, int grid)
     {
-        // Downsample straight into a small ARGB bitmap using COLORONCOLOR (no BLACKONWHITE scanline AND distortion).
-        using var bitmap = new Bitmap(grid, grid, PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(bitmap);
-        var dest = g.GetHdc();
-        var screen = GetDC(0);
-        bool ok = false;
-        try
-        {
-            if (screen != 0)
-            {
-                _ = SetStretchBltMode(dest, StretchColorOnColor);
-                ok = StretchBlt(dest, 0, 0, grid, grid, screen, r.X, r.Y, r.Width, r.Height, 0x00CC0020);
-            }
-        }
-        finally { if (screen != 0) _ = ReleaseDC(0, screen); g.ReleaseHdc(dest); }
-        if (!ok) return null;
-        var data = bitmap.LockBits(new Rectangle(0, 0, grid, grid), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            var pixels = new int[grid * grid];
-            Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
-            return pixels;
-        }
-        finally { bitmap.UnlockBits(data); }
+        var bytes = CaptureScreenPixels(r, grid, grid);
+        if (bytes == null) return null;
+        var pixels = new int[grid * grid];
+        Buffer.BlockCopy(bytes, 0, pixels, 0, bytes.Length);
+        return pixels;
     }
 }

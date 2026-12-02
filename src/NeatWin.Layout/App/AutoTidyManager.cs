@@ -1,3 +1,5 @@
+using System.Windows.Interop;
+using System.Windows.Threading;
 using System.Runtime.InteropServices;
 using NeatWin.Core;
 using NeatWin.Windows;
@@ -8,7 +10,7 @@ namespace NeatWin.App;
 /// Tracks short-lived interaction context for Smart behavior B and requests follow-hand assistance
 /// after a real user move/resize. Optional pointer approach sampling runs on the layout thread.
 /// </summary>
-internal sealed class AutoTidyManager : NativeWindow, IDisposable
+internal sealed class AutoTidyManager : IDisposable
 {
     private const int MoveSizeStartMessage = 0x8000 + 71;
     private const int MoveSizeEndMessage = 0x8000 + 72;
@@ -21,11 +23,13 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private const int DragSampleMilliseconds = 25;
     private const int MaximumPointerSamples = 96;
 
+    private readonly HwndSource _messages;
+    private nint Handle => _messages.Handle;
     private readonly NativeMethods.WinEventProc _winEventProc;
     private readonly NativeMethods.LowLevelMouseProc _mouseProc;
-    private readonly System.Windows.Forms.Timer _dragTimer;
-    private readonly System.Windows.Forms.Timer _predictionTimer;
-    private readonly System.Windows.Forms.Timer _keyboardTimer;
+    private readonly DispatcherTimer _dragTimer;
+    private readonly DispatcherTimer _predictionTimer;
+    private readonly DispatcherTimer _keyboardTimer;
     private readonly nint _eventHook;
     private nint _mouseHook;
     private readonly Dictionary<int, (PointerObservation Input, int Generation)> _pointerMessages = [];
@@ -50,18 +54,19 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
     internal AutoTidyManager()
     {
-        CreateHandle(new CreateParams
+        _messages = new HwndSource(new HwndSourceParameters("NeatWin.InteractionWindow")
         {
-            Caption = "NeatWin.InteractionWindow",
-            Parent = NativeMethods.HwndMessage,
+            ParentWindow = NativeMethods.HwndMessage,
+            WindowStyle = 0
         });
+        _messages.AddHook(OnMessage);
 
-        _dragTimer = new System.Windows.Forms.Timer { Interval = DragSampleMilliseconds };
+        _dragTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(DragSampleMilliseconds) };
         _dragTimer.Tick += OnDragTick;
         // 消息循环可能合并采样。运动速度按实际单调时钟间隔计算。
-        _predictionTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _predictionTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(16) };
         _predictionTimer.Tick += OnPredictionTick;
-        _keyboardTimer = new System.Windows.Forms.Timer { Interval = 120 };
+        _keyboardTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
         _keyboardTimer.Tick += OnKeyboardTick;
 
         _winEventProc = OnWinEvent;
@@ -165,7 +170,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal bool TaskInputAvailable => _trackTaskInput && _mouseHook != 0;
     internal bool IsGestureInProgress => _activeGesture != null;
     internal bool IsAvailable => _eventHook != nint.Zero;
-    internal bool PointerTrackingActive => _dragTimer.Enabled || _mouseHook != nint.Zero;
+    internal bool PointerTrackingActive => _dragTimer.IsEnabled || _mouseHook != nint.Zero;
 
     internal void SetAttentionInput(bool enabled)
     {
@@ -207,7 +212,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         if (wantsClipboardAndKeyboard)
         {
-            if (!_keyboardTimer.Enabled)
+            if (!_keyboardTimer.IsEnabled)
             {
                 _hasKeyboardBaseline = false;
                 _keyboardTimer.Start();
@@ -215,14 +220,14 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
         else
         {
-            if (_keyboardTimer.Enabled) KeyboardObservationReset?.Invoke();
+            if (_keyboardTimer.IsEnabled) KeyboardObservationReset?.Invoke();
             _keyboardTimer.Stop();
             _hasKeyboardBaseline = false;
             _clientDragStart = null;
         }
         if (_activeGesture != null && _previewEnabled) _dragTimer.Start();
         else _dragTimer.Stop();
-        _predictionTimer.Enabled = _predictPointer && _mouseHook != 0;
+        _predictionTimer.IsEnabled = _predictPointer && _mouseHook != 0;
     }
 
     internal ManualWindowGesture? LastGesture { get; private set; }
@@ -239,10 +244,8 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _predictionTimer.Stop();
         _dragTimer.Tick -= OnDragTick;
         _predictionTimer.Tick -= OnPredictionTick;
-        _dragTimer.Dispose();
-        _predictionTimer.Dispose();
         _keyboardTimer.Stop();
-        _keyboardTimer.Dispose();
+        _keyboardTimer.Tick -= OnKeyboardTick;
         if (_clipboardListening && Handle != nint.Zero)
         {
             _ = NativeMethods.RemoveClipboardFormatListener(Handle);
@@ -260,8 +263,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             _mouseHook = nint.Zero;
         }
 
-        DestroyHandle();
-        GC.SuppressFinalize(this);
+        _messages.Dispose();
     }
 
 
@@ -354,28 +356,34 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         return NativeMethods.CallNextHookEx(_mouseHook, code, message, dataPointer);
     }
 
-    protected override void WndProc(ref Message message)
+    private nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        switch (message.Msg)
+        switch (message)
         {
             case PointerApproachResetMessage:
-                if (!_disposed && _predictPointer && (int)message.WParam == _predictionGeneration) ResetPointerApproach();
-                return;
+                handled = true;
+                if (!_disposed && _predictPointer && (int)wParam == _predictionGeneration) ResetPointerApproach();
+                return 0;
             case MoveSizeStartMessage:
-                BeginGesture(message.WParam, unchecked((uint)(int)message.LParam));
-                return;
+                handled = true;
+                BeginGesture(wParam, unchecked((uint)(int)lParam));
+                return 0;
             case PointerReleasedMessage:
+                handled = true;
                 _awaitingPointerUp = false;
                 GesturePointerReleased?.Invoke();
-                return;
+                return 0;
             case MoveSizeEndMessage:
-                EndGesture(message.WParam, unchecked((uint)(int)message.LParam));
-                return;
+                handled = true;
+                EndGesture(wParam, unchecked((uint)(int)lParam));
+                return 0;
             case NativeMethods.WmClipboardUpdate:
+                handled = true;
                 OnClipboardUpdated();
-                return;
+                return 0;
             case PointerInputMessage:
-                if (_disposed || !_pointerMessages.Remove((int)message.WParam, out var queued)) return;
+                handled = true;
+                if (_disposed || !_pointerMessages.Remove((int)wParam, out var queued)) return 0;
                 var input = queued.Input;
                 _lastPointerHardwareTick = Math.Max(_lastPointerHardwareTick, input.Tick);
                 if (_predictPointer && queued.Generation == _predictionGeneration)
@@ -417,7 +425,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                         }
                     }
                 }
-                if (input.Target == 0 || AutomationGuard.IsUtility(input.Target)) return;
+                if (input.Target == 0 || AutomationGuard.IsUtility(input.Target)) return 0;
                 // 松开是诊断证据，不能重复增加注意力。诊断单独开启时也不能给布局授权。
                 if (_trackTaskInput && input.Kind is not ("left-up" or "right-up" or "middle-up") && input.TargetPid != 0)
                 {
@@ -426,10 +434,10 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                         TaskInput?.Invoke(input.Target, input.TargetPid, input.Tick, input.Kind is "left-down" or "middle-down",
                             input.Kind == "left-down" && _clientDragStart != null);
                 }
-                return;
+                return 0;
         }
 
-        base.WndProc(ref message);
+        return 0;
     }
 
     private void BeginGesture(nint hwnd, uint eventTime)
@@ -574,7 +582,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         uint age = unchecked((uint)now - lastInfo.Time);
         long inputTick = now - age;
         // 输入时钟未标注设备类型。只把稳定前台期间未被指针解释的短时输入留给保护逻辑。
-        if (cursorMoved || advance <= 0 || age > _keyboardTimer.Interval * 2 ||
+        if (cursorMoved || advance <= 0 || age > _keyboardTimer.Interval.TotalMilliseconds * 2 ||
             _pointerMessages.Count != 0 || NativeWindowActivity.PointerBusy ||
             Math.Abs(inputTick - _lastPointerHardwareTick) <= 48) return;
         if (fg == 0 || AutomationGuard.IsUtility(fg) || NativeWindowActivity.IsShellForeground(fg)) return;

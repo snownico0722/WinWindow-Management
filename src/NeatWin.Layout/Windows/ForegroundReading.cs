@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Accessibility;
 using NeatWin.Core;
+using static NeatWin.Windows.NativeMethods;
 
 namespace NeatWin.Windows;
 
@@ -109,12 +110,12 @@ internal sealed class OfficeSurfaceProbe(Func<ForegroundReading, Task<FocusedOff
                 var role = control.get_accRole(focus is int child ? child : 0);
                 if (role is int value)
                 {
-                    surface = (AccessibleRole)value switch
+                    surface = (MsaaRole)value switch
                     {
-                        AccessibleRole.Cell or AccessibleRole.Table => FocusedOfficeSurface.Grid,
-                        AccessibleRole.Document when control.get_accState(focus is int childId ? childId : 0) is int state &&
-                            (state & (int)AccessibleStates.ReadOnly) == 0 => FocusedOfficeSurface.Document,
-                        AccessibleRole.Diagram => FocusedOfficeSurface.Canvas,
+                        MsaaRole.Cell or MsaaRole.Table => FocusedOfficeSurface.Grid,
+                        MsaaRole.Document when control.get_accState(focus is int childId ? childId : 0) is int state &&
+                            (state & (int)MsaaState.ReadOnly) == 0 => FocusedOfficeSurface.Document,
+                        MsaaRole.Diagram => FocusedOfficeSurface.Canvas,
                         _ => surface
                     };
                 }

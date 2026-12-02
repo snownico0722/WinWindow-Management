@@ -20,7 +20,7 @@ using NeatWin.Windows;
 
 namespace WinWindow;
 
-internal static class Native
+internal static partial class Native
 {
     internal const long Layered = 0x80000, Transparent = 0x20, TopmostStyle = 8, ToolWindow = 0x80, NoActivateStyle = 0x08000000L;
     internal const uint NoSize = 1, NoMove = 2, NoActivate = 0x10, AsyncPosition = 0x4000;
@@ -120,7 +120,7 @@ internal static class Native
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
     [DllImport("user32.dll")] private static extern int GetWindowRgn(nint hwnd, nint region);
     [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
-    [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
+    [DllImport("user32.dll")] internal static extern bool DestroyIcon(nint icon);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHDefExtractIconW(string file, int index, uint flags, out nint largeIcon, nint smallIcon, uint size);
     [DllImport("kernel32.dll")] private static extern bool AttachConsole(int processId);
@@ -453,6 +453,9 @@ internal static class Native
         catch (Exception e) when (e is ArgumentException or ExternalException or InvalidOperationException) { return null; }
     }
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern nint ExtractAssociatedIconW(nint module, StringBuilder path, ref ushort iconIndex);
+
     internal static ImageSource? ExecutableIcon(string processPath)
     {
         if (string.IsNullOrWhiteSpace(processPath)) return null;
@@ -472,9 +475,15 @@ internal static class Native
                 if (large != 0) DestroyIcon(large);
             }
 
-            using var fallback = System.Drawing.Icon.ExtractAssociatedIcon(processPath);
-            var bitmap = fallback is null ? null : CopyIcon(fallback.Handle);
-            return bitmap is null ? null : IconCache.GetOrAdd(processPath, bitmap);
+            var path = new StringBuilder(processPath, Math.Max(260, processPath.Length + 1));
+            ushort iconIndex = 0;
+            var fallback = ExtractAssociatedIconW(0, path, ref iconIndex);
+            try
+            {
+                var bitmap = CopyIcon(fallback);
+                return bitmap is null ? null : IconCache.GetOrAdd(processPath, bitmap);
+            }
+            finally { if (fallback != 0) DestroyIcon(fallback); }
         }
         catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException or ExternalException)
         {

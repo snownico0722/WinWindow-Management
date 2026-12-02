@@ -1,3 +1,5 @@
+using System.Windows.Interop;
+using System.Windows.Threading;
 using NeatWin.Core;
 using NeatWin.Windows;
 using Microsoft.Win32;
@@ -5,7 +7,7 @@ using Microsoft.Win32;
 namespace NeatWin.App;
 
 /// <summary>Cheap native notifications; capture/plan/apply only on the owning UI thread.</summary>
-internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
+internal sealed class WorkspaceAutoTidyMonitor : IDisposable
 {
     private const int WorkspacePollMilliseconds = 150;
     private const int OpeningEvidenceDeliveryMs = 450;
@@ -15,11 +17,12 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     private readonly Func<bool> _busy;
     private readonly ForegroundHistory _focus;
     private readonly AutomaticLayoutScheduler _scheduler;
+    private readonly HwndSource _messages;
     private readonly NativeMethods.WinEventProc _callback;
     private readonly List<nint> _hooks = [];
     private readonly Dictionary<nint, nint> _observedStamps = new();
     private WindowSnapshot[] _lastCapturedSnapshot = [];
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = WorkspacePollMilliseconds };
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(WorkspacePollMilliseconds) };
     private int _messageQueued, _foregroundChanged;
     private long _modeSince;
     private long _openingProbeUntil;
@@ -66,7 +69,12 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         Timing = new() { RecordSample = recordTiming };
         _scheduler = new() { Surfaces = surfaces, RecordChange = recordChange, Timing = Timing, Personalize = personalize, RecordSchedule = recordSchedule };
         _capture = capture; _busy = busy; _focus = focus; _callback = OnWinEvent;
-        CreateHandle(new CreateParams { Caption = "NeatWin.AutomaticLayout", Parent = NativeMethods.HwndMessage });
+        _messages = new HwndSource(new HwndSourceParameters("NeatWin.AutomaticLayout")
+        {
+            ParentWindow = NativeMethods.HwndMessage,
+            WindowStyle = 0
+        });
+        _messages.AddHook(OnMessage);
         _timer.Tick += OnTick;
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         SystemEvents.UserPreferenceChanged += OnPreferencesChanged;
@@ -74,7 +82,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
 
     internal bool SetMode(AutomaticLayoutMode mode, bool arrangeNow = false)
     {
-        _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds;
+        _timer.Stop(); _timer.Interval = TimeSpan.FromMilliseconds(WorkspacePollMilliseconds);
         RemoveHooks();
         ObservedDesktop = [];
         _focus.ResetRestoreMemory(); // 切档期间可能有未观察到的手摆或换屏。
@@ -145,7 +153,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         if (_openingRetry is { } retry) _openingRetry = retry with { Due = now };
         if (_scheduler.HasPending || _openingRetry != null)
         {
-            _timer.Interval = AutomaticLayoutScheduler.ReleaseRetryMilliseconds;
+            _timer.Interval = TimeSpan.FromMilliseconds(AutomaticLayoutScheduler.ReleaseRetryMilliseconds);
             _timer.Start();
         }
     }
@@ -179,9 +187,9 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         if (_disposed || !AutomaticLayoutPolicy.WatchesWorkspace(Mode)) return;
         if (cause == WorkspaceChangeCause.None) cause = WorkspaceChangeCause.Requested;
         if (!_scheduler.HasPending || cause != WorkspaceChangeCause.Requested) _scheduler.RequestCurrent(Environment.TickCount64, cause, retry);
-        if (retry?.Due == null) _timer.Interval = AutomaticLayoutScheduler.ReleaseRetryMilliseconds;
-        else _timer.Interval = (int)Math.Clamp(retry.Value.Due.Value - Environment.TickCount64,
-            AutomaticLayoutScheduler.ReleaseRetryMilliseconds, WorkspacePollMilliseconds);
+        if (retry?.Due == null) _timer.Interval = TimeSpan.FromMilliseconds(AutomaticLayoutScheduler.ReleaseRetryMilliseconds);
+        else _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(retry.Value.Due.Value - Environment.TickCount64,
+            AutomaticLayoutScheduler.ReleaseRetryMilliseconds, WorkspacePollMilliseconds));
         _timer.Start();
     }
 
@@ -202,12 +210,13 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     {
         if (_disposed || !(AutomaticLayoutPolicy.WatchesWorkspace(Mode) || AutomaticLayoutPolicy.WatchesOpenings(Mode)) ||
             Interlocked.Exchange(ref _messageQueued, 1) != 0) return;
-        if (!NativeMethods.PostMessage(Handle, ChangedMessage, 0, 0)) Interlocked.Exchange(ref _messageQueued, 0);
+        if (!NativeMethods.PostMessage(_messages.Handle, ChangedMessage, 0, 0)) Interlocked.Exchange(ref _messageQueued, 0);
     }
-    protected override void WndProc(ref Message m)
+    private nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (m.Msg == ChangedMessage)
+        if (message == ChangedMessage)
         {
+            handled = true;
             Interlocked.Exchange(ref _messageQueued, 0);
             if (!_disposed && (AutomaticLayoutPolicy.WatchesWorkspace(Mode) || AutomaticLayoutPolicy.WatchesOpenings(Mode)))
             {
@@ -222,12 +231,11 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                         _openingProbeUntil = Environment.TickCount64 + OpeningEvidenceDeliveryMs;
                 }
                 // 总是尽早合并原生事件，后续只为预测截止时刻或输入保护重新取样。
-                _timer.Interval = AutomaticLayoutScheduler.ReleaseRetryMilliseconds;
+                _timer.Interval = TimeSpan.FromMilliseconds(AutomaticLayoutScheduler.ReleaseRetryMilliseconds);
                 _timer.Start();
             }
-            return;
         }
-        base.WndProc(ref m);
+        return 0;
     }
     private void OnTick(object? sender, EventArgs e) => ObserveAndDispatch();
 
@@ -235,10 +243,10 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     {
         long now = Environment.TickCount64;
         long? due = _openingRetry?.Due ?? openingDue ?? _scheduler.NextObservation ?? (!_scheduler.HasPending ? Timing.ObserveUntil : null);
-        _timer.Interval = _scheduler.PendingRelease != null
+        _timer.Interval = TimeSpan.FromMilliseconds(_scheduler.PendingRelease != null
             ? AutomaticLayoutScheduler.ReleaseRetryMilliseconds
-            : (int)Math.Clamp((due ?? (now + WorkspacePollMilliseconds)) - now,
-                AutomaticLayoutScheduler.ReleaseRetryMilliseconds, WorkspaceTiming.HorizonMs);
+            : Math.Clamp((due ?? (now + WorkspacePollMilliseconds)) - now,
+                AutomaticLayoutScheduler.ReleaseRetryMilliseconds, WorkspaceTiming.HorizonMs));
         _timer.Start();
     }
 
@@ -275,7 +283,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 // Leave the UI thread to the live gesture. Workspace membership and geometry
                 // are captured together after release, including independent window changes.
                 _scheduler.DeferWorkspaceWhileBusy(Environment.TickCount64);
-                _timer.Interval = 32;
+                _timer.Interval = TimeSpan.FromMilliseconds(32);
                 return;
             }
             // While Windows still owns the pointer, retry the inexpensive release guard.
@@ -381,7 +389,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 openingProbe ? Math.Min(tick + OpeningEvidenceProbeMs, _openingProbeUntil) : null;
                 ScheduleNextObservation(openingDue);
             }
-            else { _timer.Stop(); _timer.Interval = WorkspacePollMilliseconds; }
+            else { _timer.Stop(); _timer.Interval = TimeSpan.FromMilliseconds(WorkspacePollMilliseconds); }
             if (request is not null) Requested?.Invoke(request with { Opening = opening, LocalOpening = localOpening, ObservationMs = snapshotMs }, snapshot);
         }
         catch (Exception ex)
@@ -399,10 +407,11 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true; CancelOpeningRetry("shutdown"); _scheduler.Cancel("shutdown", Environment.TickCount64); _timer.Stop(); _timer.Dispose(); RemoveHooks();
+        _disposed = true; CancelOpeningRetry("shutdown"); _scheduler.Cancel("shutdown", Environment.TickCount64); _timer.Stop(); RemoveHooks();
         ObservedDesktop = [];
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         SystemEvents.UserPreferenceChanged -= OnPreferencesChanged;
-        DestroyHandle(); GC.SuppressFinalize(this);
+        _timer.Tick -= OnTick;
+        _messages.Dispose();
     }
 }
