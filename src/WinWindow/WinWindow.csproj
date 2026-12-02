@@ -17,6 +17,18 @@
     <Description>Windows 窗口管理工作台</Description>
     <Authors>snownico0722</Authors>
   </PropertyGroup>
+  <PropertyGroup>
+    <_WinWindowSdkCompressionEnabled>false</_WinWindowSdkCompressionEnabled>
+    <_WinWindowSdkCompressionEnabled Condition="'$(WinWindowCompressWindowsSdk)' == 'true' And '$(PublishSingleFile)' == 'true' And '$(SelfContained)' != 'true' And '$(DisableFody)' != 'true'">true</_WinWindowSdkCompressionEnabled>
+    <DisableFody Condition="'$(_WinWindowSdkCompressionEnabled)' != 'true'">true</DisableFody>
+    <!-- Fody rewrites the intermediate PE and caches removed references. Keep the woven objects separate. -->
+    <IntermediateOutputPath Condition="'$(_WinWindowSdkCompressionEnabled)' == 'true'">$(BaseIntermediateOutputPath)$(Configuration)/sdk-compression/</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Keep restore inputs the same for both package variants and ordinary builds. -->
+    <PackageReference Include="Fody" Version="6.9.3" PrivateAssets="all" />
+    <PackageReference Include="Costura.Fody" Version="6.2.0" PrivateAssets="all" />
+  </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets/WinWindow.ico" />
     <EmbeddedResource Include="Assets/PinFeedback.wav" LogicalName="WinWindow.Resources.PinFeedback.wav" />
