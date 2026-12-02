@@ -3,6 +3,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using NeatWin.Core;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace NeatWin.Windows;
 
@@ -77,6 +82,62 @@ internal static class NativeMethods
         ReadOnly = 0x40,
         Protected = 0x20000000
     }
+
+    // 两个模块使用这一组 Windows SDK 生成的声明。转换限制在接口层，业务继续使用自己的窗口和坐标类型。
+    internal static nint GetAncestor(nint hwnd, uint flags) => PInvoke.GetAncestor((HWND)hwnd, (GET_ANCESTOR_FLAGS)flags);
+    internal static short GetAsyncKeyState(int virtualKey) => PInvoke.GetAsyncKeyState(virtualKey);
+    internal static nint GetForegroundWindow() => PInvoke.GetForegroundWindow();
+    internal static nint GetWindow(nint hwnd, uint command) => PInvoke.GetWindow((HWND)hwnd, (GET_WINDOW_CMD)command);
+    internal static bool IsIconic(nint hwnd) => PInvoke.IsIconic((HWND)hwnd);
+    internal static bool IsWindow(nint hwnd) => PInvoke.IsWindow((HWND)hwnd);
+    internal static bool IsWindowVisible(nint hwnd) => PInvoke.IsWindowVisible((HWND)hwnd);
+    internal static nint MonitorFromWindow(nint hwnd, uint flags) => PInvoke.MonitorFromWindow((HWND)hwnd, (MONITOR_FROM_FLAGS)flags);
+
+    internal static bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam) =>
+        PInvoke.PostMessage((HWND)hwnd, message, unchecked((nuint)wParam), lParam);
+
+    internal static bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint virtualKey) =>
+        PInvoke.RegisterHotKey((HWND)hwnd, id, (HOT_KEY_MODIFIERS)modifiers, virtualKey);
+
+    internal static bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, uint flags) =>
+        PInvoke.SetWindowPos((HWND)hwnd, (HWND)insertAfter, x, y, width, height, (SET_WINDOW_POS_FLAGS)flags);
+
+    internal static bool UnregisterHotKey(nint hwnd, int id) => PInvoke.UnregisterHotKey((HWND)hwnd, id);
+
+    internal static unsafe uint GetWindowThreadProcessId(nint hwnd, out uint processId)
+    {
+        uint id = 0;
+        uint thread = PInvoke.GetWindowThreadProcessId((HWND)hwnd, &id);
+        processId = id;
+        return thread;
+    }
+
+    internal static bool GetCursorPos(out Point point)
+    {
+        bool success = PInvoke.GetCursorPos(out var native);
+        point = new() { X = native.X, Y = native.Y };
+        return success;
+    }
+
+    internal static bool GetWindowRect(nint hwnd, out Rect rect)
+    {
+        bool success = PInvoke.GetWindowRect((HWND)hwnd, out var native);
+        rect = FromRect(native);
+        return success;
+    }
+
+    internal static unsafe bool GetMonitorInfo(nint monitor, ref MonitorInfo info)
+    {
+        var native = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+        if (!PInvoke.GetMonitorInfo((HMONITOR)monitor, ref native)) return false;
+        info.Monitor = FromRect(native.rcMonitor);
+        info.Work = FromRect(native.rcWork);
+        info.Flags = native.dwFlags;
+        return true;
+    }
+
+    private static Rect FromRect(RECT rect) =>
+        new() { Left = rect.left, Top = rect.top, Right = rect.right, Bottom = rect.bottom };
 
     internal const int GwlStyle = -16;
     internal const int GwlExStyle = -20;
@@ -161,26 +222,12 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool IsWindowVisible(nint hwnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsWindowEnabled(nint hwnd);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool IsWindow(nint hwnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool IsIconic(nint hwnd);
-
-    [DllImport("user32.dll")]
+    // 当前 SDK 生成的 ShowWindowAsync 不保留 last-error。两个模块沿用支持读取错误的签名。
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindowAsync(nint hwnd, int command);
-
-    [DllImport("user32.dll")]
-    internal static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -193,20 +240,7 @@ internal static class NativeMethods
     internal static extern nint GetShellWindow();
 
     [DllImport("user32.dll")]
-    internal static extern short GetAsyncKeyState(int virtualKey);
-
-    [DllImport("user32.dll")]
-    internal static extern nint GetAncestor(nint hwnd, uint flags);
-
-    [DllImport("user32.dll")]
-    internal static extern nint GetWindow(nint hwnd, uint command);
-
-    [DllImport("user32.dll")]
     internal static extern nint WindowFromPoint(Point point);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -215,10 +249,6 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ClientToScreen(nint hwnd, ref Point point);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool GetCursorPos(out Point point);
 
     [DllImport("user32.dll")]
     internal static extern uint GetDpiForWindow(nint hwnd);
@@ -232,19 +262,9 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern int GetClassName(nint hwnd, StringBuilder className, int maxCount);
 
-    [DllImport("user32.dll")]
-    internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
-
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetWindowPlacement(nint hwnd, ref WindowPlacement placement);
-
-    [DllImport("user32.dll")]
-    internal static extern nint MonitorFromWindow(nint hwnd, uint flags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo monitorInfo);
 
     private delegate bool MonitorEnumProc(nint monitor, nint dc, nint rect, nint data);
 
@@ -324,17 +344,6 @@ internal static class NativeMethods
     internal static extern bool EndDeferWindowPos(nint positionInfo);
 
     [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool SetWindowPos(
-        nint hwnd,
-        nint insertAfter,
-        int x,
-        int y,
-        int width,
-        int height,
-        uint flags);
-
-    [DllImport("user32.dll", SetLastError = true)]
     internal static extern nint SendMessageTimeout(
         nint hwnd,
         uint message,
@@ -343,22 +352,6 @@ internal static class NativeMethods
         uint flags,
         uint timeout,
         out nuint result);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool PostMessage(
-        nint hwnd,
-        uint message,
-        nint wParam,
-        nint lParam);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint virtualKey);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool UnregisterHotKey(nint hwnd, int id);
 
     [DllImport("user32.dll")]
     internal static extern nint SetWinEventHook(
@@ -410,10 +403,8 @@ internal static class NativeMethods
         internal int Bottom;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     internal struct MonitorInfo
     {
-        internal int Size;
         internal Rect Monitor;
         internal Rect Work;
         internal uint Flags;

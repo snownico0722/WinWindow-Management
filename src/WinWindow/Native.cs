@@ -49,7 +49,7 @@ internal static partial class Native
         public uint Length; public uint Flags; public uint ShowCmd;
         public Point MinPosition; public Point MaxPosition; public Rect NormalPosition;
     }
-    [StructLayout(LayoutKind.Sequential)] internal struct MonitorInfo { public int Size; public Rect Monitor; public Rect Work; public uint Flags; }
+    internal struct MonitorInfo { public Rect Monitor; public Rect Work; public uint Flags; }
     internal readonly record struct IconWindowGeometry(Rect Frame, Rect Outer, MonitorInfo Display);
     internal readonly record struct IconRestorePlacement(Placement Placement, nint Monitor, Rect Work);
     [StructLayout(LayoutKind.Sequential)] internal struct MinMaxInfo { public Point Reserved; public Point MaxSize; public Point MaxPosition; public Point MinTrack; public Point MaxTrack; }
@@ -57,17 +57,17 @@ internal static partial class Native
     private delegate bool MonitorEnumProc(nint monitor, nint dc, nint rect, nint data);
     internal delegate void EventProc(nint hook, uint eventType, nint hwnd, int objectId, int childId, uint threadId, uint time);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, nint data);
-    [DllImport("user32.dll")] internal static extern bool IsWindow(nint hwnd);
-    [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint hwnd);
-    [DllImport("user32.dll")] internal static extern bool IsIconic(nint hwnd);
+    internal static bool IsWindow(nint hwnd) => NativeMethods.IsWindow(hwnd);
+    internal static bool IsWindowVisible(nint hwnd) => NativeMethods.IsWindowVisible(hwnd);
+    internal static bool IsIconic(nint hwnd) => NativeMethods.IsIconic(hwnd);
     [DllImport("user32.dll")] private static extern bool IsZoomed(nint hwnd);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int dpiType, out uint dpiX, out uint dpiY);
-    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    internal static nint GetForegroundWindow() => NativeMethods.GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern nint GetActiveWindow();
     [DllImport("user32.dll")] internal static extern nint GetFocus();
     [DllImport("user32.dll", EntryPoint = "GetPropW", CharSet = CharSet.Unicode)] internal static extern nint GetProp(nint hwnd, string name);
-    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    internal static uint GetWindowThreadProcessId(nint hwnd, out uint processId) => NativeMethods.GetWindowThreadProcessId(hwnd, out processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(nint hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint hwnd, StringBuilder text, int length);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint hwnd, StringBuilder text, int length);
@@ -75,32 +75,53 @@ internal static partial class Native
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong32(nint hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)] private static extern nint SetWindowLong64(nint hwnd, int index, nint value);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)] private static extern int SetWindowLong32(nint hwnd, int index, int value);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern bool ShowWindowAsync(nint hwnd, int command);
+    internal static bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags) => NativeMethods.SetWindowPos(hwnd, after, x, y, width, height, flags);
+    internal static bool ShowWindowAsync(nint hwnd, int command) => NativeMethods.ShowWindowAsync(hwnd, command);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowPlacement(nint hwnd, ref Placement placement);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPlacement(nint hwnd, ref Placement placement);
     [DllImport("user32.dll", SetLastError = true)] internal static extern bool GetLayeredWindowAttributes(nint hwnd, out uint color, out byte alpha, out uint flags);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint color, byte alpha, uint flags);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] internal static extern bool AllowSetForegroundWindow(uint processId);
-    [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int virtualKey);
+    internal static bool GetCursorPos(out Point point)
+    {
+        bool success = NativeMethods.GetCursorPos(out var native);
+        point = new() { X = native.X, Y = native.Y };
+        return success;
+    }
+    private static short GetAsyncKeyState(int virtualKey) => NativeMethods.GetAsyncKeyState(virtualKey);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, MouseInputEvent[] inputs, int size);
     [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] internal static extern nint GetAncestor(nint hwnd, uint flags);
-    [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd, uint command);
-    [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
-    [DllImport("user32.dll")] internal static extern nint MonitorFromWindow(nint hwnd, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    internal static nint GetAncestor(nint hwnd, uint flags) => NativeMethods.GetAncestor(hwnd, flags);
+    private static nint GetWindow(nint hwnd, uint command) => NativeMethods.GetWindow(hwnd, command);
+    internal static bool GetWindowRect(nint hwnd, out Rect rect)
+    {
+        bool success = NativeMethods.GetWindowRect(hwnd, out var native);
+        rect = FromNativeRect(native);
+        return success;
+    }
+    internal static nint MonitorFromWindow(nint hwnd, uint flags) => NativeMethods.MonitorFromWindow(hwnd, flags);
+    internal static bool GetMonitorInfo(nint monitor, ref MonitorInfo info)
+    {
+        var native = new NativeMethods.MonitorInfo();
+        if (!NativeMethods.GetMonitorInfo(monitor, ref native)) return false;
+        info.Monitor = FromNativeRect(native.Monitor);
+        info.Work = FromNativeRect(native.Work);
+        info.Flags = native.Flags;
+        return true;
+    }
+
+    private static Rect FromNativeRect(NativeMethods.Rect rect) =>
+        new() { Left = rect.Left, Top = rect.Top, Right = rect.Right, Bottom = rect.Bottom };
     [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(nint dc, nint clip, MonitorEnumProc callback, nint data);
     [DllImport("user32.dll")] private static extern nint MonitorFromRect(in Rect rect, uint flags);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
-    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint hwnd, int id);
+    internal static bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key) => NativeMethods.RegisterHotKey(hwnd, id, modifiers, key);
+    internal static bool UnregisterHotKey(nint hwnd, int id) => NativeMethods.UnregisterHotKey(hwnd, id);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint FindWindow(string? className, string title);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern bool PostMessage(nint hwnd, uint message, nint wp, nint lp);
+    internal static bool PostMessage(nint hwnd, uint message, nint wp, nint lp) => NativeMethods.PostMessage(hwnd, message, wp, lp);
     [DllImport("user32.dll", SetLastError = true)] internal static extern bool ChangeWindowMessageFilterEx(nint hwnd, uint message, uint action, nint filter);
     [DllImport("user32.dll")] internal static extern uint InSendMessageEx(nint reserved);
     [DllImport("user32.dll")] internal static extern nint SetWinEventHook(uint first, uint last, nint module, EventProc callback, uint process, uint thread, uint flags);
@@ -558,7 +579,7 @@ internal static partial class Native
         var title = new Rect { Left = frame.Left, Top = frame.Top, Right = frame.Right, Bottom = frame.Top + 1 };
         nint monitor = MonitorFromRect(in title, 0);
         if (monitor == 0 && maximized) monitor = MonitorFromWindow(targetHwnd, 2);
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         if (!GetMonitorInfo(monitor, ref info) || !Overlaps(frame, info.Work) ||
             (!maximized && frame.Left <= info.Monitor.Left && frame.Top <= info.Monitor.Top &&
              frame.Right >= info.Monitor.Right && frame.Bottom >= info.Monitor.Bottom)) return false;
@@ -582,7 +603,7 @@ internal static partial class Native
 
     internal static bool TryGetIconWindowGeometry(nint hwnd, out IconWindowGeometry geometry)
     {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         geometry = default;
         if (!TryGetFrameBounds(hwnd, out var frame) || !GetWindowRect(hwnd, out var outer) ||
             !GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info)) return false;
@@ -599,7 +620,7 @@ internal static partial class Native
 
         var anchor = movedBadge ?? frame;
         nint monitor = MonitorFromRect(in anchor, 2);
-        var display = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var display = new MonitorInfo();
         if (!GetMonitorInfo(monitor, ref display)) return null;
         if (maximized && MonitorFromWindow(hwnd, 0) == monitor) return null;
 
@@ -656,7 +677,7 @@ internal static partial class Native
         List<RectI> uncovered = [RectI.FromEdges(frame.Left, frame.Top, frame.Right, frame.Bottom)];
         EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
         {
-            var display = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            var display = new MonitorInfo();
             if (GetMonitorInfo(monitor, ref display))
             {
                 var bounds = display.Monitor;
@@ -679,7 +700,7 @@ internal static partial class Native
     internal static bool HasReachableFrame(nint hwnd)
     {
         if (!TryGetFrameBounds(hwnd, out var frame)) return false;
-        var screen = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var screen = new MonitorInfo();
         if (!GetMonitorInfo(MonitorFromRect(in frame, 0), ref screen)) return false;
         var bounds = screen.Monitor;
         // 允许部分离屏，但只露出几像素边框还不能当作用户可以找回的窗口。
@@ -788,7 +809,7 @@ internal static partial class Native
     internal static bool TryGetOverlayWorkArea(nint targetHwnd, out Rect work, out double scale)
     {
         nint monitor = MonitorFromWindow(targetHwnd, 2);
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         work = default;
         scale = 1;
         if (!GetMonitorInfo(monitor, ref info)) return false;
@@ -837,7 +858,7 @@ internal static partial class Native
 
     internal static void FitIconOverlayToWorkArea(nint hwnd)
     {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info) || !GetWindowRect(hwnd, out Rect r)) return;
         int width = Math.Max(32, r.Right - r.Left);
         int height = Math.Max(32, r.Bottom - r.Top);
@@ -1718,7 +1739,7 @@ internal static partial class Native
     }
     public static void FitToWorkArea(nint hwnd)
     {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info) || !GetWindowRect(hwnd, out Rect r)) return;
         int x = Math.Clamp(r.Left, info.Work.Left, Math.Max(info.Work.Left, info.Work.Right - 120));
         int y = Math.Clamp(r.Top, info.Work.Top, Math.Max(info.Work.Top, info.Work.Bottom - 80));
@@ -1726,7 +1747,7 @@ internal static partial class Native
     }
     public static void ConstrainMaximize(nint hwnd, nint data, int minWidth = 0, int minHeight = 0)
     {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfo();
         if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info)) return;
         var m = Marshal.PtrToStructure<MinMaxInfo>(data);
         m.MaxPosition = new() { X = info.Work.Left - info.Monitor.Left, Y = info.Work.Top - info.Monitor.Top };

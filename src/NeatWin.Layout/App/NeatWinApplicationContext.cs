@@ -235,16 +235,16 @@ internal sealed class NeatWinApplicationContext : IDisposable
                         // 手势比已在后台计算的历史规则更新。旧批次不能覆盖已经发生的纠正。
                         if (_placementShadowBatch?.Any(example => example.Axes.Any(axis => PlacementShadowReplay.Contradicts(axis, gesture))) == true)
                             _placementShadowEpoch++;
-                        var working = releasedDesktop.Where(w => w.Handle == moved.Handle || !_surfaces.IsLocal(w)).ToArray();
-                        if (_solverFeedback.Observe(gesture, _surfaces.PrepareForLayout(releasedDesktop),
-                            Environment.TickCount64, DateTimeOffset.UtcNow) is { } feedback)
+                        if (_solverFeedback.Observe(gesture, releasedDesktop, Environment.TickCount64, DateTimeOffset.UtcNow,
+                            desktop => _surfaces.PrepareForLayout(desktop)) is { } feedback)
                         {
                             feedbackObserver?.Invoke(feedback);
                             _referenceStore.Placement.LearnFeedback(feedback, _recorder.CanWriteDiagnostics);
                             // 松手的几何辅助先完成，样本在消息队列下一轮写盘。暂时写失败可在维护或退出时重试。
                             if (_recorder.CanWriteDiagnostics) _dispatch.BeginInvoke((Action)_referenceStore.Placement.FlushFeedback);
                         }
-                        _placementShadow.Observe(gesture, moved, working, Environment.TickCount64);
+                        _placementShadow.Observe(gesture, moved, releasedDesktop, Environment.TickCount64,
+                            w => w.Handle == moved.Handle || !_surfaces.IsLocal(w));
                     }
                 }
                 else _solverFeedback.Clear();
@@ -682,7 +682,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
             }
             Func<IntentLayoutPlan>? diagnosticBaseline = null;
             ForegroundReading? initialReading = null, workspaceReading = null;
-            PlacementShadowReplay.Frame? shadowFrame = null;
             _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
             var rules = _referenceStore.Rules.Read();
             _surfaceRuleSource = rules;
@@ -860,7 +859,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 var axes = _placementShadow.Bind(snapshot, taskContext.Focus, capturedAt);
                 taskContext = taskContext with { ShadowAxes = axes, ShadowTime = focusObservedAt };
                 recordedContext = recordedContext with { ShadowAxes = axes };
-                shadowFrame = new(route, visibleWorkingSet.ToArray(), effectiveOptions, reference, snapshot.ToArray(), taskContext, focusObservedAt);
             }
             var scored = Solve(() => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, reference, snapshot, taskContext));
             var detailed = scored;
@@ -955,9 +953,14 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 releaseInput: releaseInput, reusedPreview: reusedPreview, openingTick: opening?.Visit ?? localOpening?.Visit,
                 shadow: _placementShadow, layoutView: throughCapture ? WorkingView : null,
                 schedule: schedule, input: CaptureInput(), stageTiming: Timing(), diagnosticBaseline: diagnosticBaseline);
-            _placementShadow.Submitted(!application.Interrupted && application.Failures.Count == 0 && reclaimed == 0 &&
-                proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count ? shadowFrame : null,
-                application.Plan, application.FirstGeometrySubmittedTick ?? Environment.TickCount64, requestId);
+            // 样本用于之后的回拖归因。只有真正提交且保留完整方案时才复制回放输入。
+            bool keepShadowFrame = shadowEligible && (plan.Count != 0 || layerOrders.Count != 0) &&
+                !application.Interrupted && application.Failures.Count == 0 && reclaimed == 0 &&
+                proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count;
+            var shadowFrame = keepShadowFrame ? new PlacementShadowReplay.Frame(route, visibleWorkingSet.ToArray(),
+                effectiveOptions, reference, snapshot.ToArray(), taskContext, focusObservedAt) : null;
+            _placementShadow.Submitted(shadowFrame, application.Plan,
+                application.FirstGeometrySubmittedTick ?? Environment.TickCount64, requestId);
             outcome = application.Guard ?? (hasUndo ? "submitted" : (proposed.Moves.Count > 0 || proposed.Layers.Count > 0) ? "no-submission" : "kept-original");
             _journal.Note(outcome, schedule, new { RequestId = requestId, Timing = Timing() });
             if (!showActivity && _recorder.TracksLayerReturns && !application.Interrupted &&
