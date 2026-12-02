@@ -1,11 +1,52 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using NeatWin.Core;
 
 namespace NeatWin.Windows;
 
 internal static class NativeMethods
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FileRenameInfo
+    {
+        public uint Flags;
+        public nint RootDirectory;
+        public uint FileNameLength;
+        public char FileName;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string fileName, uint desiredAccess, FileShare share,
+        nint securityAttributes, FileMode creationDisposition, uint flagsAndAttributes, nint templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass,
+        byte[] information, uint informationSize);
+
+    internal static bool TryReplaceOpenFile(string source, string destination)
+    {
+        const uint deleteAccess = 0x00010000;
+        const int fileRenameInfoEx = 22;
+        const uint replaceIfExists = 1;
+        const uint posixSemantics = 2;
+
+        using var handle = CreateFile(source, deleteAccess, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open, 0, 0);
+        if (handle.IsInvalid) return false;
+
+        int nameOffset = (int)Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileName));
+        int lengthOffset = (int)Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileNameLength));
+        var name = MemoryMarshal.AsBytes(destination.AsSpan());
+        var buffer = new byte[nameOffset + name.Length + sizeof(char)];
+        // RootDirectory 保持为空，以完整路径替换。同名旧文件的已打开句柄继续读取旧内容。
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer, replaceIfExists | posixSemantics);
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(lengthOffset), (uint)name.Length);
+        name.CopyTo(buffer.AsSpan(nameOffset));
+        return SetFileInformationByHandle(handle, fileRenameInfoEx, buffer, (uint)buffer.Length);
+    }
+
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsChild(nint parent, nint child);
 

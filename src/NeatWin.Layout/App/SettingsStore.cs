@@ -1,13 +1,15 @@
 using System.Text.Json;
 using NeatWin.Core;
+using NeatWin.Windows;
 
 namespace NeatWin.App;
 
 internal sealed class SettingsStore
 {
+    private static readonly Lock WriteLock = new();
     private readonly string _settingsPath;
 
-    internal SettingsStore(string settingsPath) => _settingsPath = settingsPath;
+    internal SettingsStore(string settingsPath) => _settingsPath = Path.GetFullPath(settingsPath);
 
     internal AutomaticLayoutMode LoadAutomaticLayoutMode()
     {
@@ -17,11 +19,12 @@ internal sealed class SettingsStore
 
     internal void SaveAutomaticLayoutMode(AutomaticLayoutMode mode)
     {
-        if (ReadStoredSettings() is not { } settings) return;
-        mode = AutomaticLayoutPolicy.Read((int)mode, false);
-        settings.AutomaticLayoutMode = (int)mode;
-        settings.AutoTidyEnabled = mode != AutomaticLayoutMode.Off; // Older versions keep their toggle.
-        WriteStoredSettings(settings);
+        var savedMode = AutomaticLayoutPolicy.Read((int)mode, false);
+        UpdateStoredSettings(settings =>
+        {
+            settings.AutomaticLayoutMode = (int)savedMode;
+            settings.AutoTidyEnabled = savedMode != AutomaticLayoutMode.Off; // Older versions keep their toggle.
+        });
     }
 
     internal TidyOptions LoadTidyOptions()
@@ -50,46 +53,47 @@ internal sealed class SettingsStore
 
     internal BehaviorConfiguration LoadBehaviorConfiguration() => LoadStoredSettings().Behavior ?? new();
 
-    internal bool SaveBehaviorConfiguration(BehaviorConfiguration behavior)
-    {
-        if (ReadStoredSettings() is not { } settings) return false;
-        settings.Behavior = behavior;
-        WriteStoredSettings(settings);
-        return true;
-    }
+    internal bool SaveBehaviorConfiguration(BehaviorConfiguration behavior) =>
+        UpdateStoredSettings(settings => settings.Behavior = behavior);
 
     internal bool UseImportedPlacement
     {
         get => LoadStoredSettings().UseImportedPlacement ?? true;
-        set { if (ReadStoredSettings() is not { } settings) return; settings.UseImportedPlacement = value; WriteStoredSettings(settings); }
+        set => UpdateStoredSettings(settings => settings.UseImportedPlacement = value);
     }
 
     internal bool VisualSampling
     {
         get => LoadStoredSettings().VisualSampling;
-        set { if (ReadStoredSettings() is not { } settings) return; settings.VisualSampling = value; WriteStoredSettings(settings); }
+        set => UpdateStoredSettings(settings => settings.VisualSampling = value);
     }
 
     internal bool RecordingEnabled
     {
         get => LoadStoredSettings().RecordingEnabled;
-        set
-        {
-            if (ReadStoredSettings() is not { } settings) return;
-            settings.RecordingEnabled = value;
-            WriteStoredSettings(settings);
-        }
+        set => UpdateStoredSettings(settings => settings.RecordingEnabled = value);
     }
 
-    internal void SaveLayoutOptions(TidyOptions options, SmartBehaviorOptions behavior)
+    internal bool SaveLayoutOptions(TidyOptions options, SmartBehaviorOptions behavior) =>
+        UpdateStoredSettings(settings =>
+        {
+            settings.SmartStrength = (int)options.SmartStrength;
+            settings.RescueOffscreenWindows = options.RescueOffscreenWindows;
+            settings.PreferReversibleVerticalFill = behavior.PreferReversibleVerticalFill;
+            settings.RemoveVideoBlackBars = behavior.RemoveVideoBlackBars;
+            settings.VideoBlackBarTendency = (int)behavior.VideoBlackBarTendency;
+        });
+
+    private bool UpdateStoredSettings(Action<StoredSettings> update)
     {
-        if (ReadStoredSettings() is not { } settings) return;
-        settings.SmartStrength = (int)options.SmartStrength;
-        settings.RescueOffscreenWindows = options.RescueOffscreenWindows;
-        settings.PreferReversibleVerticalFill = behavior.PreferReversibleVerticalFill;
-        settings.RemoveVideoBlackBars = behavior.RemoveVideoBlackBars;
-        settings.VideoBlackBarTendency = (int)behavior.VideoBlackBarTendency;
-        WriteStoredSettings(settings);
+        // 多个实例也要以最近保存的内容为基线，避免不同设置的更新互相覆盖。
+        lock (WriteLock)
+        {
+            if (ReadStoredSettings() is not { } settings) return false;
+            update(settings);
+            WriteStoredSettings(settings);
+            return true;
+        }
     }
 
     private StoredSettings LoadStoredSettings() => ReadStoredSettings() ?? StoredSettings.CreateDefault();
@@ -99,7 +103,7 @@ internal sealed class SettingsStore
     {
         try
         {
-            // 读取保留已打开的版本，同时允许设置线程原子替换同一路径。
+            // 读取已打开的版本，并允许使用支持共享删除的原子替换。
             using var stream = new FileStream(_settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var reader = new StreamReader(stream);
             return JsonSerializer.Deserialize<StoredSettings>(reader.ReadToEnd());
@@ -122,9 +126,28 @@ internal sealed class SettingsStore
         {
             WriteIndented = true,
         });
-        var temporary = _settingsPath + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, _settingsPath, overwrite: true);
+        string temporary = $"{_settingsPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, json);
+            try
+            {
+                File.Move(temporary, _settingsPath, overwrite: true);
+            }
+            catch (Exception ex) when (ex.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070020))
+            {
+                // Windows 的普通覆盖重命名可能拒绝替换仍打开的目标，即使读取方允许共享删除。
+                if (!NativeMethods.TryReplaceOpenFile(temporary, _settingsPath)) throw;
+            }
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+            {
+                try { File.Delete(temporary); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private static TEnum ReadEnum<TEnum>(int? raw, TEnum fallback)
