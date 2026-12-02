@@ -1,0 +1,51 @@
+name: Update 3.0.0 release notices
+on:
+  push:
+    branches: [codex/v3.0.0-release-notices]
+
+permissions:
+  contents: write
+
+jobs:
+  notices:
+    if: github.repository == 'snownico0722/WinWindow-Management' && github.event.head_commit.message == 'Update WinWindow 3.0.0 release notice links'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Link the unified notice and remove two legacy assets
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const release_id = 466816604;
+            const ref = '2146433a935c1e1268f6f7838062c8e470487d91';
+            const path = 'docs/THIRD_PARTY_NOTICES.md';
+            const { data: doc } = await github.rest.repos.getContent({ owner, repo, path, ref });
+            if (doc.type !== 'file' || doc.sha !== '9f113a88e59b6df8ad185b3e2d28033657d58e1f')
+              throw new Error('The consolidated notice is missing or does not match the approved file.');
+            const { data: release } = await github.rest.repos.getRelease({ owner, repo, release_id });
+            if (release.tag_name !== 'v3.0.0' || release.draft || release.prerelease)
+              throw new Error('The expected public release was not found.');
+
+            const downloadIds = [823849063, 823849147];
+            const listAssets = () => github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id, per_page: 100 });
+            const assets = await listAssets();
+            if (downloadIds.some(id => !assets.some(asset => asset.id === id && asset.state === 'uploaded')))
+              throw new Error('A current executable has changed.');
+
+            const link = `[第三方许可说明](https://github.com/${owner}/${repo}/blob/${ref}/${path})`;
+            const body = release.body || '';
+            if (!body.includes(link)) {
+              const existing = /\[第三方许可说明\]\(https:\/\/github\.com\/[^)]+\/docs\/THIRD_PARTY_NOTICES\.md\)/;
+              const updated = existing.test(body) ? body.replace(existing, link) : `${body.trimEnd()}\n\n${link}\n`;
+              await github.rest.repos.updateRelease({ owner, repo, release_id, body: updated });
+            }
+            const legacy = new Set(['NoFocusLoss-LICENSE.txt', 'MinHook-LICENSE.txt']);
+            for (const asset of assets.filter(asset => legacy.has(asset.name))) {
+              await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
+              core.info(`Removed attachment ${asset.name}`);
+            }
+            const final = await listAssets();
+            if (final.length !== 2 || downloadIds.some(id => !final.some(asset => asset.id === id)))
+              throw new Error('Expected exactly the two original executable downloads.');
+            core.info(`Updated ${release.html_url} with ${link}`);
