@@ -16,8 +16,6 @@ internal static partial class IntentLayoutPlanner
         TidyOptions options, IntentReferenceDocument? reference = null,
         IReadOnlyList<WindowSnapshot>? desktop = null, TaskLayoutContext? taskContext = null)
     {
-        if (options.AlgorithmMode == TidyAlgorithmMode.Classic)
-            return new(new TidyEngine().CreatePlan(visible, options), [], []);
         taskContext = (taskContext ?? new TaskLayoutContext()).WithScoringHandoff();
         // 已匹配的个人场景可以明确要求重新比较已就绪的布局；其余单纯切换沿用实际验证过的摆法。
         if (!taskContext.ExplicitArrange && (taskContext.VerifiedRepeat ||

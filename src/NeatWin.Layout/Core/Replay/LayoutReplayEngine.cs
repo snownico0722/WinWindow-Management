@@ -147,7 +147,7 @@ internal static class LayoutReplayEngine
                 bool shellForeground = run.Trigger.StartsWith("automatic-", StringComparison.Ordinal) &&
                     WindowClassification.IsSystemSurface(frame.Windows.FirstOrDefault(w => w.Foreground)?.Identity?.ClassName);
                 var areas = frame.Windows.Select(w => w.WorkArea).Distinct().ToArray();
-                bool explicitRun = run.Trigger == "explicit";
+                bool explicitRun = run.Trigger is "explicit" or "explicit-classic" or "explicit-tiling";
                 bool localOpening = run.Trigger == "automatic-opening";
                 if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
                 var exact = overrideRules == null && run.Input is { Context: not null, WindowIds: not null } recorded &&
@@ -192,8 +192,7 @@ internal static class LayoutReplayEngine
                     ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                     var fullDesktop = run.FullDesktop ?? explicitRun;
                     var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
-                    var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening :
-                        run.Signals?.SingleWindowRelease == true ? LayoutRoute.LightAssist : LayoutRoute.Smart;
+                    var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening : LayoutRoute.Smart;
                     var replayOptions = run.Input?.Options ?? new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced);
                     if (exact != null)
                     {
@@ -392,7 +391,7 @@ internal static class LayoutReplayEngine
             foreach (var run in ordered)
             {
                 var frame = run.Before;
-                bool explicitRun = run.Trigger == "explicit";
+                bool explicitRun = run.Trigger is "explicit" or "explicit-classic" or "explicit-tiling";
                 bool localOpening = run.Trigger == "automatic-opening";
                 if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
                 var areas = frame.Windows.Select(w => w.WorkArea).Distinct().ToArray();
@@ -449,8 +448,7 @@ internal static class LayoutReplayEngine
 
                 var fullDesktop = run.FullDesktop ?? explicitRun;
                 var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
-                var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening :
-                    run.Signals?.SingleWindowRelease == true ? LayoutRoute.LightAssist : LayoutRoute.Smart;
+                var replayRoute = explicitRun ? LayoutRoute.ManualAlgorithm : localOpening ? LayoutRoute.LocalOpening : LayoutRoute.Smart;
                 var replayOptions = run.Input?.Options ?? new(SmartStrength: run.Strength ?? SmartTidyStrength.Balanced);
                 bool shellForeground = run.Trigger.StartsWith("automatic-", StringComparison.Ordinal) &&
                     WindowClassification.IsSystemSurface(frame.Windows.FirstOrDefault(w => w.Foreground)?.Identity?.ClassName);

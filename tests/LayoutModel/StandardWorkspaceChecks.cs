@@ -25,10 +25,9 @@ internal static class StandardWorkspaceChecks
         var scope = VisibilityAnalyzer.SelectStandardWorkspace(visible);
         check(scope.Select(v => v.Window.Handle).SequenceEqual(new nint[] { 1, 2 }),
             "standard can arrange the focused window and a substantial neighbor, with the buried and sliver windows excluded");
-        var light = LayoutDispatch.Create(LayoutRoute.LightAssist, scope, options, null, desktop, ctx);
         var standard = LayoutDispatch.Create(LayoutRoute.Smart, visible, options, null, desktop, ctx with { StandardWorkspace = true });
         var full = LayoutDispatch.Create(LayoutRoute.Smart, visible, options, null, desktop, ctx);
-        check(new[] { light, standard, full }.All(plan => !plan.Moves.Any(m => m.Window.Handle == focus.Handle)) &&
+        check(new[] { standard, full }.All(plan => !plan.Moves.Any(m => m.Window.Handle == focus.Handle)) &&
             standard.Moves.All(m => m.Window.Handle is 1 or 2),
             "all automatic modes preserve an independently resized edge next to an unrelated neighbor");
 

@@ -889,6 +889,19 @@ Check(discoveredRule.Rule.SourceApp == helper.App && discoveredRule.Rule.NextApp
     discoveredRule.Rule.RequireNewProcess && discoveredRule.Rule.Action == WindowBehaviorAction.Close &&
     discoveredRule.DelayMilliseconds == 4000, "behavior discovery learns a generic fresh-task handoff from observed window actions");
 
+var closeRule = discoveredRule.Rule;
+var minimizeRule = closeRule with { Action = WindowBehaviorAction.Minimize };
+var unfitted = new WindowBehaviorFit();
+Check(unfitted.DelayFor(minimizeRule) < unfitted.DelayFor(closeRule) &&
+    unfitted.DelayFor(closeRule with { DelayMilliseconds = 3100 }) == 3100,
+    "unfitted behavior waits depend on the action and respect explicit imported timing");
+var fasterBehavior = new WindowBehaviorFit().ObserveDismissal(1800).ObserveDismissal(2200);
+var slowerBehavior = new WindowBehaviorFit().ObserveDismissal(6000).ObserveDismissal(8000);
+Check(fasterBehavior.DelayFor(minimizeRule) < slowerBehavior.DelayFor(minimizeRule) &&
+    slowerBehavior.ObserveReopen().DelayFor(closeRule) > slowerBehavior.DelayFor(closeRule) &&
+    new WindowBehaviorFit(3, 29_000, 1).DelayFor(closeRule) == 30_000,
+    "different handoff samples produce different waits, and reopening backs off within the supported range");
+
 var sequence = new WindowBehaviorSequence(discoveredRule.Rule);
 var fit = new WindowBehaviorFit().ObserveDismissal(4000).ObserveDismissal(4000);
 BehaviorUpdate BehaviorTick(long tick, BehaviorWindow[] current, bool enabled = true, bool dismissed = false) =>

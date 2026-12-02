@@ -9,7 +9,8 @@ public enum WindowBehaviorAction { Minimize, Close }
 
 public sealed record WindowBehaviorRule(string Id, string Name, string SourceApp,
     string[]? NextApps = null, WindowBehaviorAction Action = WindowBehaviorAction.Minimize,
-    bool RequireNewProcess = false, int DelayMilliseconds = 2500)
+    bool RequireNewProcess = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DelayMilliseconds = null)
 {
     internal bool MatchesSource(string executable) =>
         StringComparer.OrdinalIgnoreCase.Equals(executable, SourceApp);
@@ -18,6 +19,9 @@ public sealed record WindowBehaviorRule(string Id, string Name, string SourceApp
         !MatchesSource(executable) && (NextApps is not { Length: > 0 } ||
             NextApps.Contains(executable, StringComparer.OrdinalIgnoreCase));
 
+    // Closing can end a task entirely, so a rule without timing evidence waits longer than minimization.
+    internal int InitialDelay => DelayMilliseconds ?? (Action == WindowBehaviorAction.Close ? 4500 : 2000);
+
     internal bool IsLocal => Id.StartsWith(WindowBehaviorRules.LearnedPrefix, StringComparison.Ordinal);
 
     internal string FitKey => $"{Id}|{SourceApp}|{string.Join(',', NextApps ?? [])}|{Action}|{RequireNewProcess}".ToLowerInvariant();
@@ -25,7 +29,7 @@ public sealed record WindowBehaviorRule(string Id, string Name, string SourceApp
     internal bool IsValid() =>
         Id is { Length: > 0 and <= 48 } && Id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
         Name is { Length: > 0 and <= 96 } && !Name.Any(char.IsControl) &&
-        IsExecutable(SourceApp) && Enum.IsDefined(Action) && DelayMilliseconds is >= 1500 and <= 30_000 &&
+        IsExecutable(SourceApp) && Enum.IsDefined(Action) && (DelayMilliseconds is null or >= 1500 and <= 30_000) &&
         (NextApps is null || NextApps is { Length: > 0 and <= 12 } &&
             NextApps.All(app => IsExecutable(app) && !MatchesSource(app))) &&
         (Action != WindowBehaviorAction.Close || NextApps is { Length: > 0 }) &&
@@ -59,15 +63,21 @@ internal sealed record WindowBehaviorFit(int Observations = 0, int DelayMillisec
     internal WindowBehaviorFit ObserveDismissal(long elapsed)
     {
         int sample = (int)Math.Clamp(elapsed, 1500, 30_000);
-        int delay = Observations == 0 ? sample : (DelayMilliseconds * 3 + sample) / 4;
+        // Learn hesitation sooner than a single fast dismissal, which may be an outlier.
+        int delay = Observations == 0 ? sample : sample > DelayMilliseconds
+            ? (DelayMilliseconds + sample) / 2 : (DelayMilliseconds * 3 + sample) / 4;
         return new(Math.Min(Observations + 1, 100), delay, Math.Max(0, Reopens - 1));
     }
 
     internal WindowBehaviorFit ObserveReopen() => this with { Reopens = Math.Min(Reopens + 1, 2) };
 
     internal bool Suppressed => Reopens >= 2;
-    internal int DelayFor(WindowBehaviorRule rule) =>
-        Math.Max(1500, (Observations >= 2 ? DelayMilliseconds : rule.DelayMilliseconds) + Reopens * 2500);
+    internal int DelayFor(WindowBehaviorRule rule)
+    {
+        int baseline = Observations >= 2 ? DelayMilliseconds : rule.InitialDelay;
+        // A return to the source delays this particular rule, in proportion to its usual wait.
+        return Math.Clamp(baseline + Reopens * Math.Max(1500, baseline / 2), 1500, 30_000);
+    }
 }
 
 internal sealed record WindowBehaviorProfile(Dictionary<string, WindowBehaviorFit>? Fits = null,
@@ -200,7 +210,7 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
                 _autoWindow = null;
                 _blockedTarget = _actionTarget;
                 _blockedUntil = tick + VisitTimeout;
-                return new(Fit: learn ? fit.ObserveReopen() : null, Reopened: actionWindow);
+                return new(Fit: fit.ObserveReopen(), Reopened: actionWindow);
             }
             if (tick - _actionTick <= 30_000)
             {

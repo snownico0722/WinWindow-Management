@@ -446,20 +446,18 @@ public partial class MainWindow : Window
     private void Picker_Down(object sender, MouseButtonEventArgs e)
     {
         AddPopup.IsOpen = false;
+        e.Handled = true;
+        if (sender is not UIElement owner || !owner.CaptureMouse()) return;
         _picking = true;
         _pickerDragged = false;
-        _pickerStart = e.GetPosition(this);
-        _pickerOwner = sender as UIElement;
-        _pickerOwner?.CaptureMouse();
-        e.Handled = true;
+        _pickerStart = e.GetPosition(owner);
+        _pickerOwner = owner;
     }
 
     private void Picker_Move(object sender, MouseEventArgs e)
     {
-        if (!_picking || _pickerDragged || _pickerStart is not Point start) return;
-        Point p = e.GetPosition(this);
-        if (Math.Abs(p.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
-            Math.Abs(p.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        if (!_picking || _pickerDragged || _pickerOwner is null || _pickerStart is not Point start ||
+            !PastDragThreshold(start, e.GetPosition(_pickerOwner))) return;
         e.Handled = true;
         _pickerDragged = true;
         Mouse.OverrideCursor = Cursors.Cross;
@@ -497,7 +495,10 @@ public partial class MainWindow : Window
     private async void Picker_Up(object sender, MouseButtonEventArgs e)
     {
         if (!_picking) return;
-        bool dragged = _pickerDragged;
+        // A quick drag can deliver mouse-up before the first routed move. The release point is
+        // still enough to distinguish it from a click on the captured button.
+        bool dragged = _pickerDragged || (_pickerOwner != null && _pickerStart is Point start &&
+            PastDragThreshold(start, e.GetPosition(_pickerOwner)));
         nint target = dragged ? Native.TargetUnderPointer() : 0;
         CancelPicker();
         e.Handled = true;
@@ -612,21 +613,29 @@ public partial class MainWindow : Window
 
     private void Brand_Click(object sender, RoutedEventArgs e) => ToggleCompact();
 
+    private static bool PastDragThreshold(Point start, Point current) =>
+        Math.Abs(current.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+        Math.Abs(current.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance;
+
     private void Brand_Down(object sender, MouseButtonEventArgs e)
-    { _brandDown = e.GetPosition(this); BrandArea.CaptureMouse(); e.Handled = true; }
+    {
+        if (!BrandArea.CaptureMouse()) return;
+        _brandDown = e.GetPosition(BrandArea);
+        e.Handled = true;
+    }
 
     private void Brand_Move(object sender, MouseEventArgs e)
     {
         if (_brandDown is not Point start || e.LeftButton != MouseButtonState.Pressed) return;
-        Point p = e.GetPosition(this);
-        if (Math.Abs(p.X - start.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(p.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        if (!PastDragThreshold(start, e.GetPosition(BrandArea))) return;
         _brandDown = null; BrandArea.ReleaseMouseCapture(); e.Handled = true;
-        DragMove();
+        if (Mouse.LeftButton == MouseButtonState.Pressed) DragMove();
     }
 
     private void Brand_Up(object sender, MouseButtonEventArgs e)
     {
-        bool click = _brandDown is not null && BrandArea.IsMouseOver;
+        bool click = _brandDown is Point start && BrandArea.IsMouseOver &&
+            !PastDragThreshold(start, e.GetPosition(BrandArea));
         _brandDown = null; BrandArea.ReleaseMouseCapture(); e.Handled = true;
         if (click) ToggleCompact();
     }
@@ -679,7 +688,7 @@ public partial class MainWindow : Window
             _expandedBounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
             _expandedState = WindowState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
             _compact = true; WindowState = WindowState.Normal;
-            MinWidth = 188; MinHeight = 36; Width = MinWidth; Height = MinHeight;
+            MinWidth = 216; MinHeight = 36; Width = MinWidth; Height = MinHeight;
             HeaderRow.Height = new GridLength(34);
             Header.Margin = new Thickness(4, 0, 4, 0);
             Workspace.Visibility = HeaderActions.Visibility = Visibility.Collapsed;
@@ -690,11 +699,11 @@ public partial class MainWindow : Window
         }
         else
         {
+            var bounds = ExpandedBoundsAtCapsule();
             _compact = false; ResizeMode = ResizeMode.CanResize;
             MinWidth = 500; MinHeight = 380;
-            Left = _expandedBounds.Left; Top = _expandedBounds.Top;
-            Width = Math.Max(MinWidth, _expandedBounds.Width);
-            Height = Math.Max(MinHeight, _expandedBounds.Height);
+            Left = bounds.Left; Top = bounds.Top;
+            Width = bounds.Width; Height = bounds.Height;
             Workspace.Visibility = HeaderActions.Visibility = Visibility.Visible;
             CompactActions.Visibility = Visibility.Collapsed;
             HeaderRow.Height = new GridLength(44);
@@ -705,6 +714,19 @@ public partial class MainWindow : Window
         }
         RefreshView();
         Native.FitToWorkArea(_hwnd); ApplyOwnPolicy();
+    }
+
+    private Rect ExpandedBoundsAtCapsule()
+    {
+        // Keep the capsule as the anchor and move only as far as needed to fit the old full size.
+        var bounds = new Rect(Left, Top, Math.Max(500, _expandedBounds.Width), Math.Max(380, _expandedBounds.Height));
+        if (Native.GetWindowRect(_hwnd, out var current) && Native.TryGetOverlayWorkArea(_hwnd, out var work, out double scale))
+        {
+            double x = Math.Clamp(current.Left, work.Left, Math.Max(work.Left, work.Right - bounds.Width * scale));
+            double y = Math.Clamp(current.Top, work.Top, Math.Max(work.Top, work.Bottom - bounds.Height * scale));
+            bounds.Offset((x - current.Left) / scale, (y - current.Top) / scale);
+        }
+        return bounds;
     }
 
     private void Settings_Click(object sender, RoutedEventArgs e)
@@ -853,7 +875,7 @@ public partial class MainWindow : Window
 
     internal void SaveGeometry()
     {
-        Rect bounds = _compact ? _expandedBounds : WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        Rect bounds = _compact ? ExpandedBoundsAtCapsule() : WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
         var p = _store.Preferences;
         if (!bounds.IsEmpty) { p.Left = bounds.Left; p.Top = bounds.Top; p.Width = bounds.Width; p.Height = bounds.Height; }
         p.Maximized = (_compact ? _expandedState : WindowState == WindowState.Minimized ? _lastState : WindowState) == WindowState.Maximized;

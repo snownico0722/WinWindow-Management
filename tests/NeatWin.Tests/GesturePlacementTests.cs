@@ -17,7 +17,6 @@ public sealed class GesturePlacementTests
         var ctx = new TaskLayoutContext(RecentGesture: gesture, GestureAnchor: 1, Focus: new(1, 0, 0),
             Attention: new Dictionary<nint, LayoutAttention> { [1] = new(1, 1, 1, 0, true) });
         var visible = new VisibilityAnalyzer().SelectVisibleWorkingSet([win]);
-        foreach (var route in new[] { LayoutRoute.LightAssist, LayoutRoute.Smart })
-            Assert.Empty(LayoutDispatch.Create(route, visible, new(), null, [win], ctx).Moves);
+        Assert.Empty(LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, [win], ctx).Moves);
     }
 }

@@ -40,9 +40,9 @@ internal static class GestureIntentChecks
                 check(frames[0] is { Width: 1100, Height: 800 } && frames[1] is { Width: 1000, Height: 700 } &&
                     frames[0].Intersect(frames[1]).Area > 0 && frames.All(r => r.Intersect(area) == r),
                     $"{strength} release at x={x} restores both learned work surfaces, retaining usable overlap");
-                var single = Solve(pair, LayoutRoute.LightAssist, strength);
+                var single = Solve(pair with { LocalPlacementWindow = 1 }, LayoutRoute.Smart, strength);
                 check(single[0].Width > 800 && single[1] == desk[1].VisualRect,
-                    $"{strength} legacy single-window permission uses the same demand without moving its peer");
+                    $"{strength} single-window geometry constraint uses the same demand without moving its peer");
             }
             var saved = RecordedTaskSignals.From(pair, new Dictionary<nint, int> { [1] = 1, [2] = 2 });
             var replay = saved.ApplyToReplay(new(UseWorkingPairs: true, PairHints: pair.PairHints));

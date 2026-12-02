@@ -17,13 +17,11 @@
   <data name="EdgeBleed" xml:space="preserve"><value>Edge overflow adjustment</value></data>
   <data name="EdgeRow" xml:space="preserve"><value>Side by side</value></data>
   <data name="Grid" xml:space="preserve"><value>Grid</value></data>
-  <data name="InsufficientSpace" xml:space="preserve"><value>Not enough space to tile</value></data>
   <data name="KeepColumns" xml:space="preserve"><value>Preserve columns</value></data>
   <data name="LayerIncomplete" xml:space="preserve"><value>Stacking was incomplete. The original order was restored where possible.</value></data>
   <data name="LayerPlacementFailed" xml:space="preserve"><value>The stacking order was unavailable. Dependent moves were skipped.</value></data>
   <data name="LayerSkipped" xml:space="preserve"><value>Stacking was skipped because the group changed.</value></data>
   <data name="LayerVerified" xml:space="preserve"><value>The group order was verified without pinning windows.</value></data>
-  <data name="LayoutKept" xml:space="preserve"><value>Checked {0} eligible windows. The current layout fits your preferences.</value></data>
   <data name="LayoutRequested" xml:space="preserve"><value>{0}: adjusting {1} windows and {2} stacking groups. {3}</value></data>
   <data name="LayoutStopped" xml:space="preserve"><value>Desktop arrangement stopped. {0}</value></data>
   <data name="LocalAdjust" xml:space="preserve"><value>Local adjustment</value></data>
@@ -51,7 +49,6 @@
   <data name="Rows" xml:space="preserve"><value>Rows</value></data>
   <data name="SharedEdge" xml:space="preserve"><value>Shared viewing edge</value></data>
   <data name="Stack" xml:space="preserve"><value>Group stack</value></data>
-  <data name="Tiled" xml:space="preserve"><value>Full tiling</value></data>
   <data name="Unavailable" xml:space="preserve"><value>Unavailable</value></data>
   <data name="UndoFailed" xml:space="preserve"><value>Undo failed. {0}</value></data>
   <data name="UndoRequested" xml:space="preserve"><value>Restoring {0} windows. Skipped {1} windows that were moved, closed, or changed.</value></data>

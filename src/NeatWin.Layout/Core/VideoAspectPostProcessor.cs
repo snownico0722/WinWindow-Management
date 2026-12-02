@@ -33,8 +33,7 @@ public static class VideoAspectPostProcessor
         IntentLayoutPlan plan, TidyOptions options, TaskLayoutContext context)
     {
         var hint = context.VideoHint;
-        if (options.AlgorithmMode != TidyAlgorithmMode.Smart ||
-            hint is not { Confidence: >= .82, ContentAspectRatio: >= .55 and <= 4.5 } ||
+        if (hint is not { Confidence: >= .82, ContentAspectRatio: >= .55 and <= 4.5 } ||
             context.GestureAnchor != 0 ||
             context.Focus?.OpeningResidentLeft != null || context.Focus?.Navigation is { Length: > 0 })
             return plan;

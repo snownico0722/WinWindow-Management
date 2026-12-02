@@ -9,8 +9,7 @@
   <data name="AddAndPinHint" xml:space="preserve"><value>Add to the list and pin immediately</value></data>
   <data name="AddWindow" xml:space="preserve"><value>Add window</value></data>
   <data name="AddWindowHint" xml:space="preserve"><value>Choose Add window to manage an application.</value></data>
-  <data name="AdvancedSnap" xml:space="preserve"><value>Advanced snapping and passes</value></data>
-  <data name="AdvancedViewing" xml:space="preserve"><value>Advanced layout and viewing calibration</value></data>
+  <data name="AdvancedViewing" xml:space="preserve"><value>Size &amp; spacing</value></data>
   <data name="AggressiveCheck" xml:space="preserve"><value>Check for obscuring windows</value></data>
   <data name="AggressiveHint" xml:space="preserve"><value>While on top, check every 500 ms for other pinned windows</value></data>
   <data name="AllRestored" xml:space="preserve"><value>All windows restored.</value></data>
@@ -50,7 +49,6 @@
   <data name="ChooseOpenWindow" xml:space="preserve"><value>Choose an open window to manage</value></data>
   <data name="ChooseOther" xml:space="preserve"><value>Choose a window from another application.</value></data>
   <data name="ChooseWindow" xml:space="preserve"><value>Choose a window to manage</value></data>
-  <data name="Classic" xml:space="preserve"><value>Classic snap</value></data>
   <data name="ClearQuestion" xml:space="preserve"><value>Clear local layout records and the window habits learned from them?</value></data>
   <data name="ClearRecords" xml:space="preserve"><value>Clear records</value></data>
   <data name="ClearRecordsEllipsis" xml:space="preserve"><value>Clear records…</value></data>
@@ -62,17 +60,15 @@
   <data name="ComfortWidth" xml:space="preserve"><value>Reference width (DIP)</value></data>
   <data name="CopyWindowInfo" xml:space="preserve"><value>Copy window details</value></data>
   <data name="DarkTheme" xml:space="preserve"><value>Dark theme</value></data>
-  <data name="DataAndRecords" xml:space="preserve"><value>Data &amp; records</value></data>
+  <data name="DataAndRecords" xml:space="preserve"><value>Recording &amp; export</value></data>
   <data name="DecreaseOpacity" xml:space="preserve"><value>Decrease opacity (-)</value></data>
-  <data name="DesktopLayout" xml:space="preserve"><value>Desktop layout</value></data>
+  <data name="DesktopLayout" xml:space="preserve"><value>Smart layout</value></data>
   <data name="DesktopScope" xml:space="preserve"><value>Desktop</value></data>
   <data name="DisplayWidth" xml:space="preserve"><value>Display width (mm)</value></data>
   <data name="DragAndRelease" xml:space="preserve"><value>Drag onto a window and release to add and pin it</value></data>
   <data name="DragInstructions" xml:space="preserve"><value>Hold Drag to pin, drag onto a window, and release to pin it.</value></data>
   <data name="DragToPin" xml:space="preserve"><value>Drag to pin</value></data>
   <data name="DragToPinHint" xml:space="preserve"><value>Drag onto a window to pin it</value></data>
-  <data name="EdgeAdjust" xml:space="preserve"><value>Maximum edge adjustment (px)</value></data>
-  <data name="EdgeAlignment" xml:space="preserve"><value>Edge alignment distance (px)</value></data>
   <data name="EditOpacity" xml:space="preserve"><value>Edit opacity percentage</value></data>
   <data name="EnableClickThrough" xml:space="preserve"><value>Enable click-through</value></data>
   <data name="ExactOpacity" xml:space="preserve"><value>Enter an exact percentage</value></data>
@@ -91,7 +87,7 @@
   <data name="Full" xml:space="preserve"><value>Full</value></data>
   <data name="FullAssist" xml:space="preserve"><value>Full assist</value></data>
   <data name="FullHint" xml:space="preserve"><value>Arrange the workspace on window or focus changes and apply eligible, authorized dismissal rules</value></data>
-  <data name="General" xml:space="preserve"><value>General</value></data>
+  <data name="General" xml:space="preserve"><value>App &amp; startup</value></data>
   <data name="Gentle" xml:space="preserve"><value>Gentle</value></data>
   <data name="GlobalShortcuts" xml:space="preserve"><value>Global shortcuts</value></data>
   <data name="Hidden" xml:space="preserve"><value>Hidden</value></data>
@@ -106,7 +102,6 @@
   <data name="KeepAbove" xml:space="preserve"><value>Keep the pinned manager or capsule on top</value></data>
   <data name="KeepAboveHint" xml:space="preserve"><value>Raise the pinned manager or capsule without taking keyboard focus</value></data>
   <data name="Language" xml:space="preserve"><value>Language</value></data>
-  <data name="LayoutAlgorithm" xml:space="preserve"><value>Layout algorithm</value></data>
   <data name="LayoutStrength" xml:space="preserve"><value>Arrangement strength</value></data>
   <data name="Standard" xml:space="preserve"><value>Standard</value></data>
   <data name="StandardHint" xml:space="preserve"><value>Arrange the focused and substantially visible windows after a drag, resize, or new task opening</value></data>
@@ -129,7 +124,6 @@
   <data name="MissingShortcutKey" xml:space="preserve"><value>Choose a modifier and a regular key.</value></data>
   <data name="MoreActions" xml:space="preserve"><value>More actions</value></data>
   <data name="NativeFailed" xml:space="preserve"><value>{0} failed. Check the target's permissions and compatibility.</value></data>
-  <data name="NeighborSnap" xml:space="preserve"><value>Neighbor snap distance (px)</value></data>
   <data name="NoManagedWindows" xml:space="preserve"><value>No managed windows</value></data>
   <data name="NoMatches" xml:space="preserve"><value>No matching windows</value></data>
   <data name="Normal" xml:space="preserve"><value>Normal</value></data>
@@ -142,7 +136,6 @@
   <data name="OpenFilter" xml:space="preserve"><value>Open filter</value></data>
   <data name="OpenPanel" xml:space="preserve"><value>Open main window</value></data>
   <data name="ParkRejected" xml:space="preserve"><value>The window could not be minimized. Recovery records were kept.</value></data>
-  <data name="Passes" xml:space="preserve"><value>Passes</value></data>
   <data name="PendingWindow" xml:space="preserve"><value>Waiting</value></data>
   <data name="PerPixelOpacity" xml:space="preserve"><value>This window uses per-pixel transparency and does not support opacity changes.</value></data>
   <data name="PinHint" xml:space="preserve"><value>Unpinned. Click to pin.</value></data>
@@ -176,7 +169,6 @@
   <data name="RescueOffscreen" xml:space="preserve"><value>Bring partially off-screen windows back</value></data>
   <data name="ResetLayout" xml:space="preserve"><value>Reset layout preferences</value></data>
   <data name="ResetWindow" xml:space="preserve"><value>Restore original settings</value></data>
-  <data name="ResizeLimit" xml:space="preserve"><value>Maximum size change (%)</value></data>
   <data name="RestoreAll" xml:space="preserve"><value>Restore all</value></data>
   <data name="RestoreError" xml:space="preserve"><value>Could not restore “{0}”. {1}</value></data>
   <data name="RestoreIncomplete" xml:space="preserve"><value>Could not restore {0} windows. Recovery records were kept.</value></data>
@@ -190,7 +182,6 @@
   <data name="RunningNotFound" xml:space="preserve"><value>WinWindow is running but its window is not available yet.</value></data>
   <data name="SaveFailed" xml:space="preserve"><value>Could not save settings: </value></data>
   <data name="SavedRule" xml:space="preserve"><value>Saved window rule</value></data>
-  <data name="ScreenSnap" xml:space="preserve"><value>Screen snap distance (px)</value></data>
   <data name="SearchManaged" xml:space="preserve"><value>Search managed windows</value></data>
   <data name="SearchOpenWindows" xml:space="preserve"><value>Search open windows…</value></data>
   <data name="Settings" xml:space="preserve"><value>Settings</value></data>
@@ -198,10 +189,9 @@
   <data name="ShortcutConflict" xml:space="preserve"><value>Two actions use {0}. Choose a different shortcut before applying.</value></data>
   <data name="ShortcutHint" xml:space="preserve"><value>Select a box and press a shortcut. Delete clears it, Esc reverts it, and Apply saves your changes.</value></data>
   <data name="ShortcutRegistrationFailed" xml:space="preserve"><value>Could not register {0}. It may already be in use.</value></data>
-  <data name="Shortcuts" xml:space="preserve"><value>Shortcuts</value></data>
+  <data name="Shortcuts" xml:space="preserve"><value>Global shortcuts</value></data>
   <data name="ShortcutsApplied" xml:space="preserve"><value>Shortcuts applied.</value></data>
   <data name="ShowMainWindow" xml:space="preserve"><value>Show / hide main window</value></data>
-  <data name="Smart" xml:space="preserve"><value>Smart</value></data>
   <data name="StartWithWindows" xml:space="preserve"><value>Start with Windows</value></data>
   <data name="RunAsAdministrator" xml:space="preserve"><value>Start as administrator</value></data>
   <data name="RunAsAdministratorHint" xml:space="preserve"><value>Applies on the next launch. Cancel the Windows prompt to continue with standard permissions this time.</value></data>
@@ -243,14 +233,17 @@
   <data name="Working" xml:space="preserve"><value>Working</value></data>
   <data name="ZipFilter" xml:space="preserve"><value>ZIP archive|*.zip</value></data>
   <data name="VisualSampling" xml:space="preserve"><value>Sample visible content changes (change masks only)</value></data>
-  <data name="PlacementLearning" xml:space="preserve"><value>Learn placement</value></data>
-  <data name="BehaviorLearning" xml:space="preserve"><value>Learn behaviors</value></data>
+  <data name="PlacementLearning" xml:space="preserve"><value>Placement habits</value></data>
+  <data name="BehaviorLearning" xml:space="preserve"><value>Window behaviors</value></data>
   <data name="LocalPlacementHint" xml:space="preserve"><value>Learn frequently used positions, sizes, and window pairs from stable moves and resizes.</value></data>
   <data name="UseImportedPlacement" xml:space="preserve"><value>Use imported placement rules</value></data>
   <data name="ImportPlacementHint" xml:space="preserve"><value>Give the recording ZIP to your AI, then import the placement rules it returns after analysis and replay.</value></data>
   <data name="ImportPlacementRules" xml:space="preserve"><value>Import placement rules</value></data>
   <data name="LearnBehaviorTiming" xml:space="preserve"><value>Learn timing from daily use</value></data>
-  <data name="BehaviorLearningHint" xml:space="preserve"><value>Tune timing as you minimize, close, or reopen windows. Checked rules can run automatically in Full mode.</value></data>
+  <data name="BehaviorLearningHint" xml:space="preserve"><value>Learn when to act for each rule. Enabled rules can run automatically in Full mode.</value></data>
+  <data name="AutoEnableBehavior" xml:space="preserve"><value>Automatically enable newly learned rules</value></data>
+  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>Applies to local rules learned after you turn this on, including minimizing and closing windows.</value></data>
+  <data name="BehaviorWait" xml:space="preserve"><value>Waits about {0:0.0}s</value></data>
   <data name="BehaviorClose" xml:space="preserve"><value>close the window</value></data>
   <data name="BehaviorMinimize" xml:space="preserve"><value>minimize the window</value></data>
   <data name="BehaviorNextApp" xml:space="preserve"><value>another app</value></data>
@@ -274,8 +267,6 @@
   <data name="LayoutModelVersion" xml:space="preserve"><value>Layout model</value></data>
   <data name="LearningModelVersion" xml:space="preserve"><value>Learning model</value></data>
   <data name="LayoutStrengthHint" xml:space="preserve"><value>Controls how much the layout can change within the selected mode</value></data>
-  <data name="LegacyLightHint" xml:space="preserve"><value>Uses your previous gesture assistance. Select Standard again to arrange visible windows after gestures and new task openings.</value></data>
-  <data name="LegacyFullHint" xml:space="preserve"><value>Uses your previous group arrangement after gestures. Select Standard again to arrange visible windows after gestures and new task openings.</value></data>
   <data name="LaunchProgram" xml:space="preserve"><value>Launch application</value></data>
   <data name="LaunchTarget" xml:space="preserve"><value>Launch {0}</value></data>
   <data name="CollapseToIcon" xml:space="preserve"><value>Collapse to pinned icon</value></data>

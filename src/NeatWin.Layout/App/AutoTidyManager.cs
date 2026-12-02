@@ -23,14 +23,11 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
     private readonly NativeMethods.WinEventProc _winEventProc;
     private readonly NativeMethods.LowLevelMouseProc _mouseProc;
-    private readonly System.Windows.Forms.Timer _releaseTimer;
     private readonly System.Windows.Forms.Timer _dragTimer;
     private readonly System.Windows.Forms.Timer _predictionTimer;
     private readonly System.Windows.Forms.Timer _keyboardTimer;
     private readonly nint _eventHook;
     private nint _mouseHook;
-    private long _suppressUntilTick;
-    private bool _enabled;
     private readonly Dictionary<int, (PointerObservation Input, int Generation)> _pointerMessages = [];
     private int _pointerSequence;
     private int _predictionGeneration;
@@ -41,7 +38,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     private bool _trackTaskInput, _previewEnabled, _awaitingPointerUp;
     private bool _disposed;
     private ActiveGesture? _activeGesture;
-    private ManualWindowGesture? _pendingGesture;
+    private (nint Window, uint Process, RectI Frame, PointI Pointer, long Tick)? _frameAtPress;
     private bool _clipboardListening;
     private uint _lastClipboardSequence;
     private (nint Root, uint Pid, PointI Point, long Tick)? _clientDragStart;
@@ -59,8 +56,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             Parent = NativeMethods.HwndMessage,
         });
 
-        _releaseTimer = new System.Windows.Forms.Timer { Interval = AutomaticLayoutScheduler.ReleaseRetryMilliseconds };
-        _releaseTimer.Tick += OnReleaseTick;
         _dragTimer = new System.Windows.Forms.Timer { Interval = DragSampleMilliseconds };
         _dragTimer.Tick += OnDragTick;
         // 消息循环可能合并采样。运动速度按实际单调时钟间隔计算。
@@ -80,15 +75,12 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             NativeMethods.WinEventOutOfContext | NativeMethods.WinEventSkipOwnProcess);
 
         _mouseProc = OnLowLevelMouse;
-        // Follow-hand is initially disabled. Geometry WinEvents remain available for explicit
-        // tidy, but pointer polling and the global mouse hook are installed only when needed.
     }
 
     internal event Action<nint>? GestureStarted;
     internal event Action<ManualWindowGesture>? GestureProgress;
     internal event Action? GesturePointerReleased;
     internal event Action<ManualWindowGesture>? GestureObserved;
-    internal event Action<ManualWindowGesture>? TidyRequested;
     internal event Action<nint, uint, long, bool, bool>? TaskInput;
     internal event Action<nint, uint, uint, long>? ClipboardChanged;
     internal event Action<nint, uint, nint, uint, PointI, long>? CrossWindowGesture;
@@ -175,22 +167,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     internal bool IsAvailable => _eventHook != nint.Zero;
     internal bool PointerTrackingActive => _dragTimer.Enabled || _mouseHook != nint.Zero;
 
-    internal bool Enabled
-    {
-        get => _enabled;
-        set
-        {
-            if (_disposed) return;
-            _enabled = value && IsAvailable;
-            UpdatePointerTracking();
-            if (!_enabled)
-            {
-                _releaseTimer.Stop();
-                _pendingGesture = null;
-            }
-        }
-    }
-
     internal void SetAttentionInput(bool enabled)
     {
         if (_disposed) return;
@@ -202,12 +178,13 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
     {
         if (_disposed) return;
         _previewEnabled = enabled && IsAvailable;
+        if (!_previewEnabled) _frameAtPress = null;
         UpdatePointerTracking();
     }
 
     private void UpdatePointerTracking()
     {
-        if (_enabled || _trackTaskInput || _tracePointer || _restorePointer || _predictPointer)
+        if (_trackTaskInput || _tracePointer || _restorePointer || _predictPointer)
         {
             if (_mouseHook == nint.Zero)
                 _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WhMouseLl, _mouseProc, nint.Zero, 0);
@@ -217,7 +194,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             _ = NativeMethods.UnhookWindowsHookEx(_mouseHook);
             _mouseHook = nint.Zero;
         }
-        bool wantsClipboardAndKeyboard = _enabled || _trackTaskInput || _tracePointer;
+        bool wantsClipboardAndKeyboard = _trackTaskInput || _tracePointer;
         if (wantsClipboardAndKeyboard && !_clipboardListening && Handle != nint.Zero)
         {
             _lastClipboardSequence = NativeMethods.GetClipboardSequenceNumber();
@@ -243,20 +220,12 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
             _hasKeyboardBaseline = false;
             _clientDragStart = null;
         }
-        if (_activeGesture != null && (_enabled || _previewEnabled)) _dragTimer.Start();
+        if (_activeGesture != null && _previewEnabled) _dragTimer.Start();
         else _dragTimer.Stop();
         _predictionTimer.Enabled = _predictPointer && _mouseHook != 0;
     }
 
     internal ManualWindowGesture? LastGesture { get; private set; }
-
-    internal void SuppressFor(int milliseconds)
-    {
-        var until = Environment.TickCount64 + Math.Max(0, milliseconds);
-        Interlocked.Exchange(ref _suppressUntilTick, until);
-        _releaseTimer.Stop();
-        _pendingGesture = null;
-    }
 
     public void Dispose()
     {
@@ -266,14 +235,10 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         }
 
         _disposed = true;
-        _enabled = false;
-        _releaseTimer.Stop();
         _dragTimer.Stop();
         _predictionTimer.Stop();
-        _releaseTimer.Tick -= OnReleaseTick;
         _dragTimer.Tick -= OnDragTick;
         _predictionTimer.Tick -= OnPredictionTick;
-        _releaseTimer.Dispose();
         _dragTimer.Dispose();
         _predictionTimer.Dispose();
         _keyboardTimer.Stop();
@@ -299,7 +264,6 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private bool IsSuppressed => Environment.TickCount64 < Interlocked.Read(ref _suppressUntilTick);
 
     private void OnWinEvent(
         nint hook,
@@ -345,13 +309,14 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 _ => null
             };
             if (!_disposed && code >= NativeMethods.HcAction && action != null &&
-                (_enabled || _trackTaskInput || _tracePointer || _predictPointer ||
+                (_trackTaskInput || _tracePointer || _predictPointer ||
                     _restorePointer && kind is NativeMethods.WmLButtonDown or NativeMethods.WmLButtonUp))
             {
                 var data = Marshal.PtrToStructure<NativeMethods.MsllHookStruct>(dataPointer);
                 bool injected = (data.Flags & NativeMethods.MouseInputInjected) != 0;
                 if (injected)
                 {
+                    if (kind == NativeMethods.WmLButtonDown) _frameAtPress = null;
                     if (_predictPointer)
                         _ = NativeMethods.PostMessage(Handle, PointerApproachResetMessage, _predictionGeneration, 0);
                     if (_trackTaskInput || _tracePointer)
@@ -365,7 +330,15 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 NativeMethods.GetWindowThreadProcessId(target, out uint pid);
                 long now = Environment.TickCount64;
                 long tick = now - unchecked((uint)now - data.Time);
-                var input = new PointerObservation(action, target, pid, hit, foreground, new(data.Point.X, data.Point.Y),
+                PointI point = new(data.Point.X, data.Point.Y);
+                if (_previewEnabled && kind == NativeMethods.WmLButtonDown)
+                {
+                    // The native move-start event may reach us after the frame has already moved.
+                    // Capture only the clicked frame here and use it only for a matching native start.
+                    _frameAtPress = !injected && pid != 0 && pid != Environment.ProcessId &&
+                        WindowManager.TryGetVisualRect(target, out var frame) ? (target, pid, frame, point, tick) : null;
+                }
+                var input = new PointerObservation(action, target, pid, hit, foreground, point,
                     wheel ? unchecked((short)(data.MouseData >> 16)) : null, tick);
                 // WH_MOUSE_LL 内保持轻量。用仅本线程可解析的序号投递，窗口销毁后不重新命中测试。
                 int id = unchecked(++_pointerSequence);
@@ -389,11 +362,10 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
                 if (!_disposed && _predictPointer && (int)message.WParam == _predictionGeneration) ResetPointerApproach();
                 return;
             case MoveSizeStartMessage:
-                BeginGesture(message.WParam);
+                BeginGesture(message.WParam, unchecked((uint)(int)message.LParam));
                 return;
             case PointerReleasedMessage:
                 _awaitingPointerUp = false;
-                if (_pendingGesture != null) DispatchLightRelease();
                 GesturePointerReleased?.Invoke();
                 return;
             case MoveSizeEndMessage:
@@ -460,7 +432,7 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         base.WndProc(ref message);
     }
 
-    private void BeginGesture(nint hwnd)
+    private void BeginGesture(nint hwnd, uint eventTime)
     {
         if (_disposed || AutomationGuard.IsUtility(hwnd) || !WindowManager.TryGetVisualRect(hwnd, out var rect))
         {
@@ -469,24 +441,25 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
 
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
         if (pid == 0) return;
-        // A genuine new drag overrides our own placement cooldown. SetWindowPos does not
-        // start a user move/size loop, and must not hide a quick corrective gesture.
-        Interlocked.Exchange(ref _suppressUntilTick, 0);
-        _releaseTimer.Stop();
-        _pendingGesture = null;
         _clientDragStart = null;
-        var now = Environment.TickCount64;
+        long now = Environment.TickCount64;
+        long started = now - unchecked((uint)now - eventTime);
         _ = NativeMethods.GetCursorPos(out var cursor);
-        var samples = new List<PointerMotionSample>(MaximumPointerSamples)
+        PointI first = new(cursor.X, cursor.Y);
+        if (_frameAtPress is { } press && press.Window == hwnd && press.Process == pid &&
+            started - press.Tick is >= 0 and <= 2000)
         {
-            new(new PointI(cursor.X, cursor.Y), 0),
-        };
+            rect = press.Frame;
+            first = press.Pointer;
+        }
+        _frameAtPress = null;
+        var samples = new List<PointerMotionSample>(MaximumPointerSamples) { new(first, 0) };
         _awaitingPointerUp = false;
-        var active = new ActiveGesture(hwnd, pid, rect, GetWorkArea(hwnd), now, samples);
+        var active = new ActiveGesture(hwnd, pid, rect, GetWorkArea(hwnd), started, samples);
         _activeGesture = active;
         if (_predictPointer) ResetPointerApproach();
         GestureStarted?.Invoke(hwnd);
-        if (_enabled || _previewEnabled) _dragTimer.Start();
+        if (_previewEnabled) _dragTimer.Start();
         if (_previewEnabled) PublishPreview(active, rect, now);
     }
 
@@ -506,31 +479,12 @@ internal sealed class AutoTidyManager : NativeWindow, IDisposable
         _awaitingPointerUp = NativeMethods.GetAsyncKeyState(0x01) < 0;
         if (_trackTaskInput && active.StartRect != endRect) TaskInput?.Invoke(hwnd, pid, observedAt, false, false);
         GestureObserved?.Invoke(gesture);
-        if (_enabled && gesture.StartRect != gesture.EndRect)
-        {
-            _pendingGesture = gesture;
-            DispatchLightRelease();
-        }
     }
 
     private static ManualWindowGesture BuildGesture(ActiveGesture active, RectI rect, long now, long? releasedAt = null) =>
         new(active.WindowHandle, active.StartRect, rect, active.WorkArea, ClassifyGesture(active.StartRect, rect),
             active.Samples.ToArray(), Math.Max(1, now - active.StartTick), EstimateEndSpeed(active.Samples), releasedAt)
         { ProcessId = active.ProcessId };
-
-    private void OnReleaseTick(object? sender, EventArgs e) => DispatchLightRelease();
-
-    private void DispatchLightRelease()
-    {
-        _releaseTimer.Stop();
-        if (_disposed || !_enabled || IsSuppressed || _activeGesture != null || _pendingGesture is not { } gesture) return;
-        var foreground = NativeMethods.GetForegroundWindow();
-        NativeMethods.GetWindowThreadProcessId(foreground, out var pid);
-        var state = AutomaticLayoutPolicy.ReleaseState(gesture, foreground, pid, Environment.TickCount64, NativeWindowActivity.PointerBusy);
-        if (state == GestureReleaseState.Wait) { _releaseTimer.Start(); return; }
-        _pendingGesture = null;
-        if (state == GestureReleaseState.Ready) TidyRequested?.Invoke(gesture);
-    }
 
     private void OnDragTick(object? sender, EventArgs e)
     {
