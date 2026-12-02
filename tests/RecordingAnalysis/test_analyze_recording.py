@@ -352,5 +352,128 @@ class RecordingAnalysisTests(unittest.TestCase):
         self.assertIsNone(empty["Candidate"]["PercentOfJointlyObservableRequestsWithLoss"])
 
 
+    def test_interaction_cells_and_layer_returns_are_summarized_without_software_guessing(self):
+        app_key = "A" * 24
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "capture.zip"
+            with ZipFile(archive, "w") as zf:
+                zf.writestr("workspace-001.jsonl", json.dumps({
+                    "Version": 1, "Session": "s1", "Cause": "test",
+                    "After": {"Time": "2026-06-01T10:00:00Z",
+                              "Windows": [{"Id": 1, "AppKey": app_key, "Rect": {"X": 0, "Y": 0, "Width": 1200, "Height": 800},
+                                           "WorkArea": {"X": 0, "Y": 0, "Width": 1920, "Height": 1040},
+                                           "Dpi": 96, "ZOrder": 0, "Foreground": True, "Topmost": False, "Manageable": True, "VisibleRatio": 1.0}]}
+                }) + "\n")
+                events = [
+                    {"Session": "s1", "Sequence": i + 1, "Tick": 120 + i * 10, "Kind": "wheel", "WindowId": 1,
+                     "ProcessId": 10, "Frame": {"X": 0, "Y": 0, "Width": 1200, "Height": 800}, "Point": {"X": 1050, "Y": 450}}
+                    for i in range(6)
+                ] + [
+                    {"Session": "s1", "Sequence": 99, "Tick": 500, "Kind": "layer-return", "WindowId": 1,
+                     "ProcessId": 10, "LayerReturn": {"RequestId": "req-1", "ElapsedMs": 800, "CoveredBefore": 0.1, "CoveredAfter": 0.5}}
+                ]
+                zf.writestr("interactions-001.jsonl", json.dumps({"Session": "s1", "Events": events}) + "\n")
+            report = analysis.analyze([str(archive)])
+            session = report["Sessions"]["s1"]
+            self.assertEqual(session["Coverage"]["LayerReturnEvents"], 1)
+            cells = session["Apps"][app_key]["InteractionCells"]
+            self.assertIsNotNone(cells)
+            self.assertEqual(len(cells), 16)
+            self.assertAlmostEqual(sum(cells), 1.0, places=4)
+            self.assertGreater(cells[2 * 4 + 3], 0.70)
+
+            base_path, cand_path = Path(tmp) / "base.txt", Path(tmp) / "cand.txt"
+            for p in (base_path, cand_path):
+                rows = [{"Session": "s1", "RequestId": "req-1", "assumeResizable": assume,
+                         "InputFingerprint": "fp1", "Truncated": False, "RecordedLayerReturns": 2}
+                        for assume in (True, False)]
+                p.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            cmp_report = analysis.compare(base_path, cand_path)
+            self.assertEqual(cmp_report["Sessions"]["s1"]["ObservedOnRecordedDesktop"]["LinkedLayerReturns"], 2)
+
+
+    def test_propose_synthesizes_v8_rules_and_rejects_holdout_contradictions(self):
+        app_editor = "A" * 24
+        app_browser = "B" * 24
+        app_terminal = "C" * 24
+        app_drifter = "D" * 24
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "recorder.zip"
+            habits = []
+            # Consistent left-side editor + right-side browser across discovery & holdout
+            for idx in range(8):
+                ts = f"2026-06-01T{10 + idx:02d}:00:00Z"
+                habits.append({
+                    "Time": ts, "Display": "1920x1040", "App": app_editor, "Partner": app_browser,
+                    "Center": 0.28, "Width": 0.56, "Height": 0.96, "Order": -1,
+                    "RevealedCell": -1, "Corrected": True, "InnerOverlap": 0.04,
+                })
+                # Drifter is left in first 5 discovery samples, then flips right in last 3 holdout samples!
+                drift_left = idx < 5
+                habits.append({
+                    "Time": f"2026-06-01T{10 + idx:02d}:15:00Z", "Display": "1920x1040", "App": app_drifter, "Partner": None,
+                    "Center": 0.22 if drift_left else 0.82, "Width": 0.42 if drift_left else 0.78,
+                    "Order": 0, "RevealedCell": -1, "Corrected": False,
+                })
+            triad_rows = [
+                {
+                    "Version": 1, "Session": "s1", "Cause": "workspace",
+                    "After": {
+                        "Time": f"2026-06-01T{10 + i:02d}:05:00Z", "Truncated": False,
+                        "Windows": [
+                            {"Id": 1, "AppKey": app_editor, "Rect": {"X": 0, "Y": 0, "Width": 1080, "Height": 1000},
+                             "WorkArea": {"X": 0, "Y": 0, "Width": 1920, "Height": 1040}, "Dpi": 96, "ZOrder": 0,
+                             "Foreground": True, "Topmost": False, "Manageable": True, "VisibleRatio": 1.0},
+                            {"Id": 2, "AppKey": app_browser, "Rect": {"X": 1080, "Y": 0, "Width": 840, "Height": 620},
+                             "WorkArea": {"X": 0, "Y": 0, "Width": 1920, "Height": 1040}, "Dpi": 96, "ZOrder": 1,
+                             "Foreground": False, "Topmost": False, "Manageable": True, "VisibleRatio": 0.85},
+                            {"Id": 3, "AppKey": app_terminal, "Rect": {"X": 1080, "Y": 620, "Width": 840, "Height": 420},
+                             "WorkArea": {"X": 0, "Y": 0, "Width": 1920, "Height": 1040}, "Dpi": 96, "ZOrder": 2,
+                             "Foreground": False, "Topmost": False, "Manageable": True, "VisibleRatio": 0.90},
+                        ],
+                    },
+                }
+                for i in range(6)
+            ]
+            events = [
+                {"Session": "s1", "Sequence": i + 1, "Tick": 100 + i * 25, "Kind": "left-down", "WindowId": 1,
+                 "ProcessId": 10, "Frame": {"X": 0, "Y": 0, "Width": 1080, "Height": 1000}, "Point": {"X": 250, "Y": 320},
+                 "DeliveredAt": "2026-06-01T10:02:00Z", "ClientClick": True}
+                for i in range(8)
+            ]
+            with ZipFile(archive, "w") as zf:
+                zf.writestr("placement-v1.json", json.dumps(habits))
+                zf.writestr("workspace-001.jsonl", "\n".join(json.dumps(r) for r in triad_rows) + "\n")
+                zf.writestr("interactions-001.jsonl", json.dumps({"Session": "s1", "Events": events}) + "\n")
+
+            rules_out = Path(tmp) / "compiled-rules.json"
+            report_out = Path(tmp) / "proposal-report.json"
+            old_argv = analysis.sys.argv
+            try:
+                analysis.sys.argv = ["analyze_recording.py", "propose", str(archive), "-o", str(report_out), "--rules-output", str(rules_out)]
+                rc = analysis.main()
+            finally:
+                analysis.sys.argv = old_argv
+            self.assertEqual(rc, 0)
+            proposal = json.loads(report_out.read_text(encoding="utf-8"))
+            compiled = json.loads(rules_out.read_text(encoding="utf-8"))
+            self.assertEqual(compiled["Version"], 8)
+            slot_apps = {s["App"]: s for s in compiled["AppSlots"]}
+            self.assertIn(app_editor, slot_apps)
+            self.assertEqual(slot_apps[app_editor]["Side"], "left")
+            self.assertIn("WidthBand", slot_apps[app_editor])
+            self.assertIn("CellWeights", slot_apps[app_editor])
+            # Drifter contradicted its side & width on holdout -> rejected!
+            self.assertNotIn(app_drifter, slot_apps)
+            self.assertTrue(any(r["Kind"] == "AppSlot" and r["Rule"]["App"] == app_drifter for r in proposal["RejectedCandidates"]))
+            # Pair rule synthesized with OnlyWhenPaired=True
+            self.assertEqual(len(compiled["Pairs"]), 1)
+            self.assertTrue(compiled["Pairs"][0]["OnlyWhenPaired"])
+            self.assertEqual(compiled["Pairs"][0]["FirstSide"], "left")
+            # Multi-reference triad scene synthesized
+            self.assertIn("Scenes", compiled)
+            self.assertEqual(compiled["Scenes"][0]["ReferenceApps"], [app_browser, app_terminal])
+
+
 if __name__ == "__main__":
     unittest.main()

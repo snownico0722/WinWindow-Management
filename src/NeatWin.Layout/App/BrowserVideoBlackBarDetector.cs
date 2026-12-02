@@ -93,7 +93,7 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
         var detections = new List<DetectedBars>(FrameCount);
         for (var i = 0; i < FrameCount; i++)
         {
-            if (!CaptureStillCurrent() ||
+            if (!CaptureStillCurrent() || HasHigherZOrderOccluder(window.Handle, sampleRect) ||
                 (i > 0 && !OwnsViewport(window.Handle, ToScreen(detections[i - 1].ViewportClientRect))) ||
                 Capture(sampleRect) is not { } frame) return null;
 
@@ -109,7 +109,9 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
                     Fits.ObserveUnbarred(window, page, now);
                 return null;
             }
-            if (!CaptureStillCurrent() || !OwnsViewport(window.Handle, ToScreen(detected.ViewportClientRect))) return null;
+            if (!CaptureStillCurrent() ||
+                !OwnsViewport(window.Handle, ToScreen(detected.ViewportClientRect)) ||
+                !OwnsDetectedBarStrips(window.Handle, sampleRect, detected)) return null;
 
             // 只留上一帧。三张截图仍必须同时通过边界检查，但两对相邻图像中有一对含画面变化即可。
             if (!pictureMotion && previous != null && HasPictureMotion(previous, frame, detected)) pictureMotion = true;
@@ -156,6 +158,62 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
     private static bool GeometryMatches(WindowSnapshot window) =>
         WindowManager.TryGetRect(window.Handle, out var outer) && outer == window.OuterRect;
 
+    private static bool HasHigherZOrderOccluder(nint hwnd, RectI screenArea)
+    {
+        // 在调用 CopyFromScreen 前沿 Z 序向上核查，拒绝被输入法候选框、通知横幅或置顶小窗压住边缘的采样区域（含 WS_EX_TRANSPARENT 穿透浮层）。
+        const uint gwHwndPrev = 3;
+        long maxToleratedCornerPixels = Math.Max(64L, screenArea.Area / 80L);
+        for (nint above = NativeMethods.GetWindow(hwnd, gwHwndPrev); above != 0; above = NativeMethods.GetWindow(above, gwHwndPrev))
+        {
+            if (!NativeMethods.IsWindowVisible(above) || NativeMethods.IsIconic(above) ||
+                WindowManager.GetCloakedState(above) != 0)
+                continue;
+            long exStyle = NativeMethods.GetWindowLongPtr(above, NativeMethods.GwlExStyle).ToInt64();
+            if ((exStyle & NativeMethods.WsExLayered) != 0 &&
+                NativeMethods.GetLayeredWindowAttributes(above, out _, out byte alpha, out uint flags) &&
+                (flags & 2) != 0 && alpha <= 8)
+                continue;
+            if (!WindowManager.TryGetRect(above, out var occluder) || occluder.IsEmpty) continue;
+            if (occluder.Intersect(screenArea).Area > maxToleratedCornerPixels)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool OwnsDetectedBarStrips(nint hwnd, RectI sampleRect, DetectedBars bars)
+    {
+        var vp = bars.ViewportClientRect;
+        var pic = bars.PictureClientRect;
+        const int probes = 7;
+        if (bars.Orientation == VideoBlackBarOrientation.Horizontal)
+        {
+            int topMidY = sampleRect.Y + (vp.Top + pic.Top) / 2;
+            int bottomMidY = sampleRect.Y + (pic.Bottom + vp.Bottom) / 2;
+            for (int i = 0; i < probes; i++)
+            {
+                int x = sampleRect.X + vp.Left + vp.Width * (2 * i + 1) / (2 * probes);
+                if (!PointBelongsTo(hwnd, x, topMidY) || !PointBelongsTo(hwnd, x, bottomMidY)) return false;
+            }
+        }
+        else
+        {
+            int leftMidX = sampleRect.X + (vp.Left + pic.Left) / 2;
+            int rightMidX = sampleRect.X + (pic.Right + vp.Right) / 2;
+            for (int i = 0; i < probes; i++)
+            {
+                int y = sampleRect.Y + vp.Top + vp.Height * (2 * i + 1) / (2 * probes);
+                if (!PointBelongsTo(hwnd, leftMidX, y) || !PointBelongsTo(hwnd, rightMidX, y)) return false;
+            }
+        }
+        return !HasHigherZOrderOccluder(hwnd, vp with { X = vp.X + sampleRect.X, Y = vp.Y + sampleRect.Y });
+    }
+
+    private static bool PointBelongsTo(nint hwnd, int x, int y)
+    {
+        var hit = NativeMethods.WindowFromPoint(new NativeMethods.Point { X = x, Y = y });
+        return hit == hwnd || NativeMethods.GetAncestor(hit, NativeMethods.GaRoot) == hwnd;
+    }
+
     private static bool OwnsViewport(nint hwnd, RectI view)
     {
         // 截屏读到的是桌面合成结果。先确认测量矩形内的各区都属于同一浏览器窗口，
@@ -164,13 +222,9 @@ internal sealed class BrowserVideoBlackBarDetector(Func<WindowSnapshot, long, st
         for (int row = 0; row < samples; row++)
         for (int col = 0; col < samples; col++)
         {
-            var point = new NativeMethods.Point
-            {
-                X = view.Left + view.Width * (2 * col + 1) / (2 * samples),
-                Y = view.Top + view.Height * (2 * row + 1) / (2 * samples),
-            };
-            var hit = NativeMethods.WindowFromPoint(point);
-            if (hit != hwnd && NativeMethods.GetAncestor(hit, NativeMethods.GaRoot) != hwnd) return false;
+            int x = view.Left + view.Width * (2 * col + 1) / (2 * samples);
+            int y = view.Top + view.Height * (2 * row + 1) / (2 * samples);
+            if (!PointBelongsTo(hwnd, x, y)) return false;
         }
         return true;
     }

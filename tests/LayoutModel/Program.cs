@@ -14,6 +14,7 @@ AttentionWorkspaceChecks.Run(Check);
 VideoFitChecks.Run(Check);
 ReadingFocusChecks.Run(Check);
 DesktopInteractionChecks.Run(Check);
+V3IntegrationChecks.Run(Check);
 PointerApproachChecks.Run(Check);
 OpeningPlacementChecks.Run(Check);
 TextViewChecks.Run(Check);
@@ -1059,14 +1060,21 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
     try
     {
         using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Create))
-        using (var writer = new StreamWriter(zip.CreateEntry("plans-fixture.jsonl").Open()))
         {
-            writer.WriteLine(JsonSerializer.Serialize(step));
-            writer.WriteLine(JsonSerializer.Serialize(step with { Actual = verified, Outcome = "verification-complete" }));
-            writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "next", Trigger = "automatic-workspace", Targets = [],
-                Before = verified with { Time = now.AddSeconds(3) } }));
-            writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "manual-correction", Trigger = "automatic-gesture", Targets = [],
-                Before = before with { Time = now.AddSeconds(5) } }));
+            using (var writer = new StreamWriter(zip.CreateEntry("plans-fixture.jsonl").Open()))
+            {
+                writer.WriteLine(JsonSerializer.Serialize(step));
+                writer.WriteLine(JsonSerializer.Serialize(step with { Actual = verified, Outcome = "verification-complete" }));
+                writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "next", Trigger = "automatic-workspace", Targets = [],
+                    Before = verified with { Time = now.AddSeconds(3) } }));
+                writer.WriteLine(JsonSerializer.Serialize(step with { RequestId = "manual-correction", Trigger = "automatic-gesture", Targets = [],
+                    Before = before with { Time = now.AddSeconds(5) } }));
+            }
+            var layerReturn = new DesktopInteraction("fixture", 7, 100, "layer-return", 2, 88, null)
+                { LayerReturn = new("first", 680, .1, .4) };
+            using var interactions = new StreamWriter(zip.CreateEntry("interactions-fixture.jsonl").Open());
+            interactions.WriteLine(JsonSerializer.Serialize(new { Session = "fixture", Events = new[] { layerReturn } }));
+            interactions.WriteLine(JsonSerializer.Serialize(layerReturn)); // Same event in overlapping exports.
         }
         using var output = new StringWriter();
         int status = LayoutReplayEngine.RunCli(["--session-rollout", archivePath], output);
@@ -1075,6 +1083,10 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
         Check(status == 0 && rows.Length == 4 && rows[0].GetProperty("MovesCount").GetInt32() > 0 &&
             rows[1].GetProperty("PropagatedState").GetBoolean() && !rows[2].GetProperty("PropagatedState").GetBoolean(),
             "session replay deduplicates verification rows, carries geometry from matching native outcomes and stops at a manual gesture");
+        Check(rows[0].GetProperty("RecordedLayerReturns").GetInt32() == 1 &&
+            rows[1].GetProperty("RecordedLayerReturns").ValueKind == JsonValueKind.Null &&
+            rows[3].GetProperty("RecordedLayerReturns").GetInt32() == 1,
+            "rollout counts a duplicated recorded layer return once and leaves unrelated requests unlabeled");
     }
     finally { File.Delete(archivePath); }
 }

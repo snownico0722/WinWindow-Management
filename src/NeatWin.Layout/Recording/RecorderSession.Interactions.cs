@@ -22,6 +22,21 @@ internal sealed partial class RecorderSession
     private bool TraceInput => _ownsSingleton && !_disposed && (CanWriteDiagnostics || SnapshotInput);
     private static string? H(nint h) => h == 0 ? null : $"0x{h:X}";
 
+    internal void RecordHandoffSignal(string kind, nint target, uint pid, long tick, string detail, PointI? point = null)
+    {
+        if (!TraceInput) return;
+        PublishInteraction(new(_session, ++_sequence, tick, kind, EventWindowId(target, pid), pid, H(target),
+            Point: point, Detail: detail, Identity: _activity.RawIdentity(target, pid, false)));
+    }
+
+    internal void KeyboardObserved(nint target, uint pid, long tick)
+    {
+        var sequence = ++_sequence;
+        InputHistory.KeyboardInput(target, pid, tick);
+        if (TraceInput)
+            PublishInteraction(new(_session, sequence, tick, "non-pointer-activity", EventWindowId(target, pid), pid, H(target)));
+    }
+
     internal void PointerObserved(PointerObservation pointer)
     {
         var sequence = ++_sequence;
@@ -32,24 +47,18 @@ internal sealed partial class RecorderSession
         RectI? frame = tracksWindow && (click || wheel || trace) &&
             NativeMethods.GetWindowThreadProcessId(pointer.Target, out var pid) != 0 && pid == pointer.TargetPid &&
             WindowManager.TryGetVisualRect(pointer.Target, out var visual) ? visual : null;
+        bool? clientClick = click && frame.HasValue ? WindowManager.ContainsClientPoint(pointer.Target, pointer.Point) : null;
         if (tracksWindow)
         {
             // 客户区边界由系统提供。标题栏样式、软件名和窗口内容不参与点击归类。
-            bool clientClick = false;
-            if (click && frame.HasValue && NativeMethods.GetClientRect(pointer.Target, out var clientBounds))
-            {
-                var origin = new NativeMethods.Point { X = clientBounds.Left, Y = clientBounds.Top };
-                clientClick = NativeMethods.ClientToScreen(pointer.Target, ref origin) &&
-                    PointerAim.Contains(new(origin.X, origin.Y, clientBounds.Right - clientBounds.Left,
-                        clientBounds.Bottom - clientBounds.Top), pointer.Point);
-            }
             InputHistory.Pointer(pointer.Kind, pointer.Target, pointer.TargetPid, pointer.Tick, sequence, pointer.Point,
-                frame, clientClick);
+                frame, clientClick == true);
         }
         if (!trace) return;
-        PublishInteraction(new(_session, sequence, pointer.Tick, pointer.Kind, EventWindowId(pointer.Target, pointer.TargetPid),
+        PublishInteraction(new DesktopInteraction(_session, sequence, pointer.Tick, pointer.Kind, EventWindowId(pointer.Target, pointer.TargetPid),
             pointer.TargetPid, H(pointer.Target), Frame: frame, Foreground: H(pointer.Foreground), Point: pointer.Point,
-            WheelDelta: pointer.Delta, Hit: H(pointer.Hit), Identity: _activity.RawIdentity(pointer.Target, pointer.TargetPid, false)));
+            WheelDelta: pointer.Delta, Hit: H(pointer.Hit), Identity: _activity.RawIdentity(pointer.Target, pointer.TargetPid, false))
+            { ClientClick = clientClick });
     }
 
     internal void RecordPointerPrediction(PointerAim? aim, nint actual, uint pid, PointI point, long tick, long? issuedTick)

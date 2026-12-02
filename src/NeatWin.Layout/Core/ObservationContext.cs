@@ -269,7 +269,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         ShadowAxes = (ShadowRules ?? []).Select(ReadShadowRule).OfType<ShadowAxis>().ToArray(),
         VerifiedTaskRepeat = VerifiedTaskRepeat,
         DisableContinuation = context.DisableContinuation || recordVersion < LayoutRunObservation.ContinuationVersion,
-        ReadingInput = ReadingInput?.Where(e => e.Key > 0 && e.Value is { Scrolling: >= 0 and <= 1, CaretMotion: >= 0 and <= 1 })
+        ReadingInput = ReadingInput?.Where(e => e.Key > 0 && e.Value is { Scrolling: >= 0 and <= 1, CaretMotion: >= 0 and <= 1, KeyboardActivity: >= 0 and <= 1 })
             .ToDictionary(e => (nint)e.Key, e => e.Value),
         InteractionCells = InteractionCells?.Where(e => e.Key > 0 && UserCellWeights.IsValid(e.Value))
             .ToDictionary(e => (nint)e.Key, e => UserCellWeights.Normalize(e.Value, uniformFloor: 0)!),

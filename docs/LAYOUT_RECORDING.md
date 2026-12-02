@@ -321,3 +321,15 @@ Start-Process .\WinWindow-win-x64.exe -ArgumentList '--replay', 'Recorder.zip' -
 ```
 
 追加 `--session-rollout` 到 `--replay` 与 ZIP 路径之间可连续回放。系统会在实际历史外框连续时传播反事实坐标，手动拖动、窗口消失或工作区变化时以新观测为准。焦点、输入和层序来自原记录，模拟不验证窗口是否接受原生提交。请求与原规则的逐步对照仍可使用原有命令。新增记录中的 `Signals.InteractionCells` 和 `Input.Context.InteractionCells` 保存有效的 4×4 交互分布。
+
+## 个人规则 v8 与合成验证
+
+v8 支持 `AppSlots` 中的 `CenterBand`、`WidthBand`、`HeightBand` 和 4×4 `CellWeights`。同应用的多个窗口可以按宽度明显分离或本次确认的打开关系区分。场景可用 `ReferenceApps` 指定多扇可唯一匹配的后台参照窗。已有 v1–v7 文件继续可导入。新录制的 `ClientClick` 来自 Windows 客户区边界。旧录制缺少这个字段时，点击不会用于学习热区。
+
+```powershell
+python .\export\analyze_recording.py propose Recorder.zip --replay-command .\WinWindow.exe --replay-command=--replay --rules-output compiled-rules.json -o evidence.json
+```
+
+按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时会写出规则文件。省略引擎可以生成待评审候选，此时 `ReplayValidation.Status` 为 `not-run`。
+
+静态和连续回放中的 `RecordedLayerReturns` 仅统计按会话与请求 ID 关联的历史切回，可用来查看用户在实际布局上做过的后续动作。

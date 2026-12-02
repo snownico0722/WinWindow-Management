@@ -18,6 +18,7 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     private readonly NativeMethods.WinEventProc _callback;
     private readonly List<nint> _hooks = [];
     private readonly Dictionary<nint, nint> _observedStamps = new();
+    private WindowSnapshot[] _lastCapturedSnapshot = [];
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = WorkspacePollMilliseconds };
     private int _messageQueued, _foregroundChanged;
     private long _modeSince;
@@ -70,6 +71,9 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         _openingProbeUntil = 0; CancelOpeningRetry("mode-reset");
         _scheduler.Reset(mode, baseline, _modeSince);
         _focus.ObserveWorkingSide(baseline, Environment.TickCount64);
+        _lastCapturedSnapshot = baseline.ToArray();
+        var initialDesktopId = WindowManager.ResolveActiveVirtualDesktopId(baseline);
+        if (initialDesktopId != Guid.Empty) _scheduler.SwitchVirtualDesktop(initialDesktopId, baseline, _modeSince);
         _observedStamps.Clear();
         foreach (var window in baseline) _observedStamps[window.Handle] = AutomationGuard.Stamp(window.Handle);
         if (AutomaticLayoutPolicy.WatchesWorkspace(mode) || AutomaticLayoutPolicy.WatchesOpenings(mode))
@@ -226,6 +230,10 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
         _timer.Start();
     }
 
+    private static bool SameWindowOnInactiveDesktop(WindowSnapshot old) =>
+        NativeMethods.GetWindowThreadProcessId(old.Handle, out var pid) != 0 &&
+        pid == old.ProcessId && WindowManager.IsOnInactiveVirtualDesktop(old.Handle);
+
     private void ObserveAndDispatch(IReadOnlyList<WindowSnapshot>? releasedDesktop = null, double? releaseCaptureMs = null)
     {
         try
@@ -236,7 +244,16 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
                 _freshCapture = true;
                 ForegroundObserved?.Invoke(0, Environment.TickCount64);
                 CancelOpeningRetry("desktop-focus");
-                _scheduler.Observe([], Environment.TickCount64, false, desktopFocused: true);
+                long now = Environment.TickCount64;
+                if (_lastCapturedSnapshot.Any(old => SameWindowOnInactiveDesktop(old)) &&
+                    _scheduler.SwitchVirtualDesktop(Guid.Empty, [], now, shellCloakTransition: true))
+                {
+                    _lastCapturedSnapshot = [];
+                    _modeSince = now;
+                    _openingProbeUntil = 0;
+                    _focus.ResetRestoreMemory();
+                }
+                _scheduler.Observe([], now, false, desktopFocused: true);
                 _timer.Stop();
                 return;
             }
@@ -281,6 +298,17 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
             var present = snapshot.Select(w => w.Handle).ToHashSet();
             foreach (var handle in _observedStamps.Keys.Where(h => !present.Contains(h)).ToArray()) _observedStamps.Remove(handle);
             long tick = Environment.TickCount64;
+            bool shellCloakTransition = _lastCapturedSnapshot.Length > 0 &&
+                _lastCapturedSnapshot.Any(old => !present.Contains(old.Handle) && SameWindowOnInactiveDesktop(old));
+            var activeDesktopId = WindowManager.ResolveActiveVirtualDesktopId(snapshot);
+            if (_scheduler.SwitchVirtualDesktop(activeDesktopId, snapshot, tick, shellCloakTransition))
+            {
+                CancelOpeningRetry("virtual-desktop-switch");
+                _modeSince = tick;
+                _openingProbeUntil = 0;
+                _focus.ResetRestoreMemory();
+            }
+            _lastCapturedSnapshot = snapshot.ToArray();
             ForegroundObserved?.Invoke(snapshot.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0, tick);
             // Navigation quiet time only gates workspace changes. If a release loses focus,
             // the scheduler defers that new task to its own normal workspace observation.

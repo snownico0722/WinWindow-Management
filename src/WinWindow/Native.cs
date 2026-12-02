@@ -551,6 +551,12 @@ internal static class Native
         return uncovered.Count == 0;
     }
 
+    internal static bool IsCloaked(nint hwnd) =>
+        DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
+    internal static bool IsShellCloaked(nint hwnd) =>
+        DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) == 0 && (cloaked & 2) != 0;
+
     internal static bool IsShown(nint hwnd) => IsWindowVisible(hwnd) && !IsIconic(hwnd);
 
     internal static bool HasReachableFrame(nint hwnd)

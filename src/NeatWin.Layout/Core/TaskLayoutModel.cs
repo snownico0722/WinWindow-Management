@@ -22,7 +22,7 @@ internal static partial class IntentLayoutPlanner
                 visible = visible.Concat(related).OrderBy(v => v.Window.ZOrder).ToArray();
             }
         }
-        if (!context.UseWorkingPairs || context.ExplicitArrange || context.Focus is not { Main: not 0 } focus ||
+        if (!context.UseWorkingPairs || context.ExplicitArrange || context.Focus is not { Main: not 0, Evidence: not "possible-data-handoff" } focus ||
             !visible.Any(v => v.Window.Handle == focus.Main) ||
             (focus.Companion != 0 && visible.Any(v => v.Window.Handle == focus.Companion))) return visible;
         if (focus.Companion == 0 && context.RulePairs is not { Length: > 0 } &&

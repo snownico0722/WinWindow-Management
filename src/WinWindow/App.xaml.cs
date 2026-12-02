@@ -32,8 +32,9 @@ public partial class App : Application
             // before single-instance and elevation so it stays a headless, read-only relay.
             if (e.Args.FirstOrDefault() is { } origin && origin.StartsWith("chrome-extension://", StringComparison.Ordinal))
             {
-                Shutdown(await Task.Run(() => NeatWin.App.BrowserBridge.RunNativeHostAsync(origin,
-                    NeatWin.App.BrowserBridge.DefaultDirectory, Console.OpenStandardInput(), Console.OpenStandardOutput())));
+                var hostDirectory = NeatWin.App.BrowserBridge.ResolveHostDirectory(origin, Environment.ProcessPath);
+                Shutdown(hostDirectory == null ? 1 : await Task.Run(() => NeatWin.App.BrowserBridge.RunNativeHostAsync(origin,
+                    hostDirectory, Console.OpenStandardInput(), Console.OpenStandardOutput())));
                 return;
             }
             if (e.Args.FirstOrDefault() == "--replay")

@@ -24,8 +24,33 @@ internal static class BrowserVideoFrameAnalysis
                 bars.Min(item => item.Confidence))
             : null;
 
+    internal static bool IsDrmBlackoutInterior(FramePixels frame, RectI pictureRect)
+    {
+        var inner = Inset(pictureRect, .08, .08, .08, .18);
+        if (inner.Width < 16 || inner.Height < 16) return true;
+        var histogram = new int[256];
+        int nearZero = 0, total = 0;
+        int stepX = Math.Max(1, inner.Width / 48);
+        int stepY = Math.Max(1, inner.Height / 36);
+        for (int y = inner.Top; y < inner.Bottom; y += stepY)
+        for (int x = inner.Left; x < inner.Right; x += stepX)
+        {
+            int luma = Luma(frame, x, y);
+            histogram[luma]++;
+            total++;
+            if (luma <= 6) nearZero++;
+        }
+        if (total == 0) return true;
+        int median = PercentileFromHistogram(histogram, total, 0.50);
+        int p90 = PercentileFromHistogram(histogram, total, 0.90);
+        // PlayReady / Widevine 硬件保护层在 GDI BitBlt 下会呈现大面积纯黑，仅残留零星亮色字幕或弹幕像素。
+        return nearZero >= total * 0.88 && median <= 4 && p90 <= 12;
+    }
+
     internal static bool HasPictureMotion(FramePixels before, FramePixels after, DetectedBars bars)
     {
+        if (IsDrmBlackoutInterior(before, bars.PictureClientRect) || IsDrmBlackoutInterior(after, bars.PictureClientRect))
+            return false;
         var picture = Inset(bars.PictureClientRect, .08, .08, .08, .18);
         var viewport = bars.ViewportClientRect;
         var content = bars.PictureClientRect;
@@ -180,8 +205,9 @@ internal static class BrowserVideoFrameAnalysis
                     continue;
                 }
 
-                var topSpan = LongestDarkishSpan(frame.Width, x => Luma(frame, x, (top.Start + top.End) / 2));
-                var bottomSpan = LongestDarkishSpan(frame.Width, x => Luma(frame, x, (bottom.Start + bottom.End) / 2));
+                int barLumaCap = Math.Max(50, Math.Max(top.MedianLuma, bottom.MedianLuma) + 8);
+                var topSpan = LongestDarkishSpan(frame.Width, x => Luma(frame, x, (top.Start + top.End) / 2), barLumaCap);
+                var bottomSpan = LongestDarkishSpan(frame.Width, x => Luma(frame, x, (bottom.Start + bottom.End) / 2), barLumaCap);
                 var viewportLeft = Math.Max(topSpan.Start, bottomSpan.Start);
                 var viewportRight = Math.Min(topSpan.End, bottomSpan.End);
                 var viewportWidth = viewportRight - viewportLeft;
@@ -195,8 +221,11 @@ internal static class BrowserVideoFrameAnalysis
                     continue;
                 }
 
+                var contentRect = RectI.FromEdges(viewportLeft, top.End, viewportRight, bottom.Start);
                 var barRatio = (top.Length + bottom.Length) / (double)videoHeight;
                 if (barRatio is < 0.055 or > 0.36 ||
+                    IsDrmBlackoutInterior(frame, contentRect) ||
+                    !HasBarToPictureClearance(frame, contentRect, Math.Max(top.MedianLuma, bottom.MedianLuma)) ||
                     InteriorHorizontalSignal(frame, top.End, bottom.Start) < 0.58)
                 {
                     continue;
@@ -260,8 +289,9 @@ internal static class BrowserVideoFrameAnalysis
                     continue;
                 }
 
-                var leftSpan = LongestDarkishSpan(frame.Height, y => Luma(frame, (left.Start + left.End) / 2, y));
-                var rightSpan = LongestDarkishSpan(frame.Height, y => Luma(frame, (right.Start + right.End) / 2, y));
+                int barLumaCap = Math.Max(50, Math.Max(left.MedianLuma, right.MedianLuma) + 8);
+                var leftSpan = LongestDarkishSpan(frame.Height, y => Luma(frame, (left.Start + left.End) / 2, y), barLumaCap);
+                var rightSpan = LongestDarkishSpan(frame.Height, y => Luma(frame, (right.Start + right.End) / 2, y), barLumaCap);
                 var viewportTop = Math.Max(leftSpan.Start, rightSpan.Start);
                 var viewportBottom = Math.Min(leftSpan.End, rightSpan.End);
                 var viewportHeight = viewportBottom - viewportTop;
@@ -275,8 +305,11 @@ internal static class BrowserVideoFrameAnalysis
                     continue;
                 }
 
+                var contentRect = RectI.FromEdges(left.End, viewportTop, right.Start, viewportBottom);
                 var barRatio = (left.Length + right.Length) / (double)videoWidth;
                 if (barRatio is < 0.055 or > 0.36 ||
+                    IsDrmBlackoutInterior(frame, contentRect) ||
+                    !HasBarToPictureClearance(frame, contentRect, Math.Max(left.MedianLuma, right.MedianLuma)) ||
                     InteriorVerticalSignal(frame, left.End, right.Start) < 0.58)
                 {
                     continue;
@@ -318,6 +351,7 @@ internal static class BrowserVideoFrameAnalysis
         var gapTolerance = Math.Max(lineStep * 2, (int)Math.Round(referenceSize * 0.012));
         int? start = null;
         var lastDark = 0;
+        int maxRunMedian = 0;
 
         foreach (var line in lines)
         {
@@ -325,6 +359,7 @@ internal static class BrowserVideoFrameAnalysis
             {
                 start ??= line.Index;
                 lastDark = line.Index;
+                maxRunMedian = Math.Max(maxRunMedian, line.Metric.MedianLuma);
                 continue;
             }
 
@@ -337,52 +372,84 @@ internal static class BrowserVideoFrameAnalysis
 
             if (start is int completedStart)
             {
-                result.Add(new DarkRun(completedStart, Math.Min(referenceSize, lastDark + lineStep)));
+                result.Add(new DarkRun(completedStart, Math.Min(referenceSize, lastDark + lineStep), maxRunMedian));
                 start = null;
+                maxRunMedian = 0;
             }
         }
 
         if (start is int finalStart)
         {
-            result.Add(new DarkRun(finalStart, Math.Min(referenceSize, lastDark + lineStep)));
+            result.Add(new DarkRun(finalStart, Math.Min(referenceSize, lastDark + lineStep), maxRunMedian));
         }
 
         return result;
     }
 
     private static bool IsOverlayTolerantDark(LineMetric metric) =>
-        metric.DarkFraction >= 0.80 &&
-        metric.MedianLuma <= 32 &&
-        metric.BrightFraction <= 0.18;
+        (metric.DarkFraction >= 0.80 && metric.MedianLuma <= 32 && metric.BrightFraction <= 0.18) ||
+        // Windows HDR / Auto HDR SDR 色调映射常把纯黑信箱边抬升为均匀中性深灰（Luma 33..58，P90-P10 极窄且无色偏）。
+        (metric.HdrDarkNeutralFraction >= 0.84 && metric.MedianLuma <= 58 &&
+         metric.ContrastLuma <= 8 && metric.BrightFraction <= 0.12);
+
+    private static bool HasBarToPictureClearance(FramePixels frame, RectI contentRect, int barMedianLuma)
+    {
+        if (barMedianLuma <= 32) return true;
+        var inner = Inset(contentRect, .08, .08, .08, .18);
+        if (inner.Width < 16 || inner.Height < 16) return false;
+        var histogram = new int[256];
+        int count = 0;
+        int stepX = Math.Max(1, inner.Width / 32);
+        int stepY = Math.Max(1, inner.Height / 24);
+        for (int y = inner.Top; y < inner.Bottom; y += stepY)
+        for (int x = inner.Left; x < inner.Right; x += stepX)
+        {
+            histogram[Luma(frame, x, y)]++;
+            count++;
+        }
+        if (count == 0) return false;
+        int median = PercentileFromHistogram(histogram, count, 0.50);
+        int p10 = PercentileFromHistogram(histogram, count, 0.10);
+        int p90 = PercentileFromHistogram(histogram, count, 0.90);
+        return median >= barMedianLuma + 16 || p90 - p10 >= 28;
+    }
 
     private static LineMetric MeasureRow(FramePixels frame, int y)
     {
         var start = (int)Math.Round(frame.Width * 0.035);
         var end = Math.Max(start + 1, (int)Math.Round(frame.Width * 0.965));
-        return Measure(start, end, Math.Max(1, (end - start) / 360), x => Luma(frame, x, y));
+        return Measure(start, end, Math.Max(1, (end - start) / 360), x => SamplePixel(frame, x, y));
     }
 
     private static LineMetric MeasureColumn(FramePixels frame, int x)
     {
         var start = (int)Math.Round(frame.Height * 0.025);
         var end = Math.Max(start + 1, (int)Math.Round(frame.Height * 0.975));
-        return Measure(start, end, Math.Max(1, (end - start) / 300), y => Luma(frame, x, y));
+        return Measure(start, end, Math.Max(1, (end - start) / 300), y => SamplePixel(frame, x, y));
     }
 
-    private static LineMetric Measure(int start, int end, int step, Func<int, int> lumaAt)
+    private static LineMetric Measure(int start, int end, int step, Func<int, int> lumaAt) =>
+        Measure(start, end, step, coordinate => (lumaAt(coordinate), 0));
+
+    private static LineMetric Measure(int start, int end, int step, Func<int, (int Luma, int Chroma)> pixelAt)
     {
         var histogram = new int[256];
         var dark = 0;
+        var hdrNeutral = 0;
         var bright = 0;
         var count = 0;
         for (var coordinate = start; coordinate < end; coordinate += step)
         {
-            var luma = lumaAt(coordinate);
+            var (luma, chroma) = pixelAt(coordinate);
             histogram[luma]++;
             count++;
             if (luma <= 44)
             {
                 dark++;
+            }
+            if (luma <= 64 && chroma <= 12)
+            {
+                hdrNeutral++;
             }
             if (luma >= 110)
             {
@@ -403,7 +470,8 @@ internal static class BrowserVideoFrameAnalysis
             dark / (double)count,
             bright / (double)count,
             median,
-            Math.Max(0, p90 - p10));
+            Math.Max(0, p90 - p10),
+            hdrNeutral / (double)count);
     }
 
     private static int PercentileFromHistogram(int[] histogram, int count, double percentile)
@@ -422,7 +490,7 @@ internal static class BrowserVideoFrameAnalysis
         return histogram.Length - 1;
     }
 
-    private static SpanRange LongestDarkishSpan(int length, Func<int, int> lumaAt)
+    private static SpanRange LongestDarkishSpan(int length, Func<int, int> lumaAt, int maxDarkLuma = 50)
     {
         var step = Math.Max(1, length / 520);
         var gapTolerance = Math.Max(3, (int)Math.Round(length * 0.030));
@@ -432,7 +500,7 @@ internal static class BrowserVideoFrameAnalysis
 
         for (var coordinate = 0; coordinate < length; coordinate += step)
         {
-            if (lumaAt(coordinate) <= 50)
+            if (lumaAt(coordinate) <= maxDarkLuma)
             {
                 start ??= coordinate;
                 lastDark = coordinate;
@@ -496,16 +564,20 @@ internal static class BrowserVideoFrameAnalysis
         return Math.Max(brightnessSignal, contrastSignal);
     }
 
-    private static int Luma(FramePixels frame, int x, int y)
+    private static (int Luma, int Chroma) SamplePixel(FramePixels frame, int x, int y)
     {
         x = Math.Clamp(x, 0, frame.Width - 1);
         y = Math.Clamp(y, 0, frame.Height - 1);
         var offset = (y * frame.Stride) + (x * 4);
-        var b = frame.Bytes[offset];
-        var g = frame.Bytes[offset + 1];
-        var r = frame.Bytes[offset + 2];
-        return (77 * r + 150 * g + 29 * b) >> 8;
+        int b = frame.Bytes[offset];
+        int g = frame.Bytes[offset + 1];
+        int r = frame.Bytes[offset + 2];
+        int luma = (77 * r + 150 * g + 29 * b) >> 8;
+        int chroma = Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b));
+        return (luma, chroma);
     }
+
+    private static int Luma(FramePixels frame, int x, int y) => SamplePixel(frame, x, y).Luma;
 
     private static bool StableAcrossFrames(IReadOnlyList<DetectedBars> items, RectI clientRect)
     {
@@ -561,9 +633,10 @@ internal static class BrowserVideoFrameAnalysis
         double DarkFraction,
         double BrightFraction,
         int MedianLuma,
-        int ContrastLuma);
+        int ContrastLuma,
+        double HdrDarkNeutralFraction = 0);
     private readonly record struct IndexedMetric(int Index, LineMetric Metric);
-    private readonly record struct DarkRun(int Start, int End)
+    private readonly record struct DarkRun(int Start, int End, int MedianLuma = 0)
     {
         internal int Length => End - Start;
     }

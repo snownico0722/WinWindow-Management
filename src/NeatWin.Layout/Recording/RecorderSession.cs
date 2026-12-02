@@ -712,15 +712,30 @@ internal sealed partial class RecorderSession : IDisposable
         return targets.Count > 0 ? targets : null;
     }
 
+    internal string? RuleAppKey(WindowSnapshot window, CompiledLayoutRules rules)
+    {
+        var canonical = _activity.AppKey(window, false);
+        if (canonical == null || rules.MentionsAppKey(canonical)) return canonical;
+        if (_activity.RawIdentity(window.Handle, window.ProcessId, false) is { ExecutablePath.Length: > 0, ClassName.Length: > 0 } raw &&
+            _store.Placement.Key(ExecutableIdentity.LegacyIdentity(raw.ExecutablePath, raw.ClassName), create: false) is { } exact &&
+            rules.MentionsAppKey(exact))
+            return exact;
+        return _store.Placement.LegacyKeys(canonical).FirstOrDefault(rules.MentionsAppKey) ?? canonical;
+    }
+
+    internal Dictionary<nint, double[]>? BindCellWeights(CompiledLayoutRules rules,
+        IReadOnlyList<WindowSnapshot> windows, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
+        rules.BindCellWeights(windows.Select(w => (w, RuleAppKey(w, rules))), focus, uses);
+
     internal WorkingPairRule[] BindRules(CompiledLayoutRules rules, IReadOnlyList<WindowSnapshot> windows,
         IReadOnlyList<TaskWindowHint> hints, IReadOnlyDictionary<nint, string> activities, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
         (rules.Pairs is { Length: > 0 } || rules.RolePairs is { Length: > 0 })
-            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w, _activity.AppKey(w, false))),
+            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w, RuleAppKey(w, rules))),
                 hints, activities, focus, uses)
             : [];
 
     internal PlacementPreference[] BindSlots(CompiledLayoutRules rules, IReadOnlyList<WindowSnapshot> windows, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
-        rules.BindSlots(windows.Select(w => (w, _activity.AppKey(w, false))), focus, uses);
+        rules.BindSlots(windows.Select(w => (w, RuleAppKey(w, rules))), focus, uses);
 
     internal WindowSizeFloor[] BindSizeFloors(IReadOnlyList<WindowSnapshot> windows) =>
         SizeMemory.Bind(windows.Where(w => w.IsManageable).Select(w => (w, _activity.AppKey(w, false))));

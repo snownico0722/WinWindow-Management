@@ -11,6 +11,9 @@ internal sealed record DesktopInteraction(string Session, long Sequence, long Ti
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RecordedPointerPrediction? PointerPrediction { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ClientClick { get; init; }
 }
 
 // 实际命中的物理根窗与按下坐标沿用事件外层字段。没有真实根窗时保留样本，但不能评判对错。
@@ -32,7 +35,9 @@ internal sealed record RecordedPointerPrediction(string Outcome, string? Predict
     }
 }
 
-public sealed record ReadingInteraction(double Scrolling, double CaretMotion, long? ScrollEvent, long? CaretEvent, bool RepeatedScroll = false);
+public sealed record ReadingInteraction(double Scrolling, double CaretMotion, long? ScrollEvent, long? CaretEvent, bool RepeatedScroll = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    double KeyboardActivity = 0);
 
 internal readonly record struct PointerObservation(string Kind, nint Target, uint TargetPid, nint Hit, nint Foreground,
     PointI Point, int? Delta, long Tick);
@@ -95,10 +100,11 @@ internal sealed class DesktopInteractionHistory
         internal (long Tick, long Sequence)? Scroll, Caret;
         internal long? PreviousCaret, PreviousScroll;
         internal RectI? CaretRect;
+        internal long? KeyboardTick, PreviousKeyboardTick;
         internal double[]? Cells;
         internal double CellSamples;
         internal long LastCellTick;
-        internal long Last => Math.Max(LastCellTick, Math.Max(Scroll?.Tick ?? 0, Caret?.Tick ?? 0));
+        internal long Last => Math.Max(LastCellTick, Math.Max(KeyboardTick ?? 0, Math.Max(Scroll?.Tick ?? 0, Caret?.Tick ?? 0)));
 
         internal void AddCell(int cell, double weight, long tick)
         {
@@ -155,6 +161,20 @@ internal sealed class DesktopInteractionHistory
             use.AddCell(UserCellWeights.CellOf(box, pt), 0.90, tick);
     }
 
+    internal void KeyboardInput(nint root, uint pid, long tick)
+    {
+        if (root == 0 || pid == 0) return;
+        var use = Get(root, pid);
+        if (tick <= use.KeyboardTick) return;
+        use.PreviousKeyboardTick = use.KeyboardTick;
+        use.KeyboardTick = tick;
+    }
+
+    internal void ResetKeyboardInput()
+    {
+        foreach (var use in _uses.Values) use.KeyboardTick = use.PreviousKeyboardTick = null;
+    }
+
     private Use Get(nint root, uint pid)
     {
         var key = (root, pid);
@@ -173,9 +193,11 @@ internal sealed class DesktopInteractionHistory
             double scroll = Strength(use.Scroll?.Tick, now, 1800);
             double caret = use.Caret?.Tick - use.PreviousCaret is > 0 and <= 1100 && w.IsForeground
                 ? Strength(use.Caret?.Tick, now, 1400) : 0;
-            if (scroll + caret > 0)
+            double keyboard = w.IsForeground && use.KeyboardTick - use.PreviousKeyboardTick is > 0 and <= 1100
+                ? Strength(use.KeyboardTick, now, 1400) : 0;
+            if (scroll + caret + keyboard > 0)
                 result[w.Handle] = new(scroll, caret, scroll > 0 ? use.Scroll?.Sequence : null, caret > 0 ? use.Caret?.Sequence : null,
-                    scroll > 0 && use.Scroll?.Tick - use.PreviousScroll is > 0 and <= 1600);
+                    scroll > 0 && use.Scroll?.Tick - use.PreviousScroll is > 0 and <= 1600, KeyboardActivity: keyboard);
         }
         return result;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize WinWindow recordings or compare two ordinary LayoutModel replay outputs."""
+"""Summarize recordings, compare replays, or propose personal layout rules."""
 
 import argparse
 from bisect import bisect_left
@@ -7,6 +7,9 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 import hashlib
 import json
+import math
+import subprocess
+import tempfile
 from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -81,6 +84,7 @@ class Recording:
         self.ids = defaultdict(lambda: defaultdict(set))
         self.activity = {}
         self.geometry = {}
+        self.workspace_frames = []
         self.boundaries = {}
         self.behavior = {}
         self.surfaces = {}
@@ -184,6 +188,8 @@ class Recording:
         elif stream == "workspace":
             self.frame(row.get("Before"), "workspace-before")
             self.frame(row.get("After"), "workspace-after")
+            if row.get("After") and len(self.workspace_frames) < 2048:
+                self.workspace_frames.append(context(row["After"]))
         elif stream == "plans":
             self.frame(row.get("Before"), "plan-before")
             self.frame(row.get("Actual"), "plan-actual")
@@ -848,8 +854,22 @@ def activity_report(record):
     for wid, attrs in record.ids.items():
         if attrs.get("AppKeys") or attrs.get("ExeNames") or attrs.get("Roles"):
             windows_by_app[record.identity(wid)].append(wid)
-    apps = set(presence) | set(foreground) | set(background) | set(pointer) | set(location) | set(windows_by_app)
+    cell_bins = defaultdict(lambda: [0.0] * 16)
+    layer_returns = 0
+    for event in record.interactions.values():
+        if event.get("Kind") == "layer-return":
+            layer_returns += 1
+        if sample := interaction_sample(record, event):
+            app, cell, weight = sample
+            cell_bins[app][cell] += weight
+
+    def normalized_cells(app):
+        raw = cell_bins.get(app)
+        return normalize_user_cells(raw) if raw and sum(raw) >= 4.0 else None
+
+    apps = set(presence) | set(foreground) | set(background) | set(pointer) | set(location) | set(windows_by_app) | {k for k in cell_bins if normalized_cells(k) is not None}
     return {"Coverage": {"ActivitySamples": sample_count, "FirstTick": span_start, "LastTick": span_end,
+                        "LayerReturnEvents": layer_returns,
                         "EventForegroundMilliseconds": observed, "UntrackedForegroundMilliseconds": foreground["untracked-foreground"],
                         "PointerKnownMilliseconds": pointer_ms, "CoUseEvidenceMilliseconds": co_use_intervals_ms,
                         "UnknownFocusMilliseconds": sum(b-a for a,b in gaps), "UnknownFocusIntervals": gaps,
@@ -871,6 +891,7 @@ def activity_report(record):
                            "MeanLargestWindowVisiblePercent": percent(visibility[app]["SumVisible"], visibility[app]["Samples"]),
                            "MeanLargestFragmentPercent": percent(visibility[app]["SumFragment"], visibility[app]["FragmentSamples"]),
                            "RolesByWindowSample": dict(roles[app]),
+                           "InteractionCells": normalized_cells(app),
                            "CommonLocations": sorted(location[app].values(),
                                 key=lambda x: -x["ActivitySampleWindowCount"])[:8]} for app in sorted(apps)},
             "CoUse": [{"Foreground": app, "VisiblePeer": peer, "Milliseconds": ms,
@@ -1277,6 +1298,7 @@ def compare(baseline, candidate):
                         "VerticalReleaseDistanceDelta": vertical if comparable else None,
                         "ProtectedRegions": [protected_a, protected_b], "Harm": harm, "ReferenceVisibilityLosses": harmed,
                         "RecordedManualFollowups": b.get("RecordedManualFollowups"),
+                        "RecordedLayerReturns": b.get("RecordedLayerReturns"),
                         "RecordedUndoOfThisRequest": b.get("RecordedUndoOfThisRequest"),
                         "BaselineSceneEffects": effects_a, "CandidateSceneEffects": effects_b,
                         "ReferenceEvaluation": evaluation,
@@ -1291,10 +1313,12 @@ def compare(baseline, candidate):
                 if row["Status"] == "paired":
                     observed[row["RequestId"]] = row
         followups = [r["RecordedManualFollowups"] for r in observed.values() if r["RecordedManualFollowups"] is not None]
+        layer_ret = [r["RecordedLayerReturns"] for r in observed.values() if r.get("RecordedLayerReturns") is not None]
         result["ObservedOnRecordedDesktop"] = {
             "PairedRequests": len(observed), "RequestsWithFollowupCount": len(followups),
             "RequestsWithManualFollowups": sum(n > 0 for n in followups) if followups else None,
             "LinkedManualFollowups": sum(followups) if followups else None,
+            "LinkedLayerReturns": sum(layer_ret) if layer_ret else None,
             "ConfirmedUndoRequests": sum(r["RecordedUndoOfThisRequest"] is True for r in observed.values()),
         }
     evaluation_entries = defaultdict(list)
@@ -1332,6 +1356,586 @@ def compare(baseline, candidate):
             "Sessions": sessions}
 
 
+
+
+def interaction_sample(record, event):
+    weights = {"left-down": 1.0, "right-down": 1.0, "wheel": 0.75,
+               "horizontal-wheel": 0.75, "caret-location": 0.90}
+    kind, wid = event.get("Kind"), event.get("WindowId")
+    if not wid or kind not in weights or kind in ("left-down", "right-down") and event.get("ClientClick") is not True:
+        return None
+    box, point = rect(event.get("Frame")), event.get("Point")
+    if not box or box[2] < 80 or box[3] < 60 or not isinstance(point, dict):
+        return None
+    px, py = point.get("X"), point.get("Y")
+    if not isinstance(px, int) or not isinstance(py, int) or not (box[0] <= px < box[0] + box[2] and box[1] <= py < box[1] + box[3]):
+        return None
+    # Match the integer region edges of the live evaluator, including odd window widths.
+    col = ((px - box[0] + 1) * 4 - 1) // box[2]
+    row = ((py - box[1] + 1) * 4 - 1) // box[3]
+    return record.identity(wid), row * 4 + col, weights[kind]
+
+
+def normalize_user_cells(raw, uniform_floor=0.20):
+    total = sum(raw) if raw else 0.0
+    if total <= 1e-6:
+        return None
+    return [round(uniform_floor / 16.0 + (1 - uniform_floor) * (v / total), 6) for v in raw]
+
+
+def _is_hex_app_key(value):
+    return isinstance(value, str) and len(value) == 24 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
+def _quantile(sorted_vals, q):
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(pos)
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _band_dict(values, bounds, max_spread=0.22, pad=0.015):
+    if len(values) < 2:
+        return None
+    ordered = sorted(values)
+    lo = _quantile(ordered, 0.20)
+    hi = _quantile(ordered, 0.80)
+    low, high = bounds
+    if not (low <= lo <= hi <= high) or hi - lo > max_spread:
+        return None
+    lo_b = round(max(low, lo - pad), 4)
+    hi_b = round(min(high, max(lo_b + 0.03, hi + pad)), 4)
+    return {"Low": lo_b, "High": hi_b} if lo_b < hi_b else None
+
+
+def _side_of_center(center):
+    if center <= 0.44:
+        return "left"
+    if center >= 0.56:
+        return "right"
+    return "center"
+
+
+def _read_placement_habits_from_archives(paths):
+    habits = []
+    seen = set()
+    for path in paths:
+        with ZipFile(path) as archive:
+            for entry in archive.infolist():
+                if Path(entry.filename).name != "placement-v1.json":
+                    continue
+                try:
+                    items = json.loads(archive.read(entry).decode("utf-8-sig"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict) and _is_hex_app_key(item.get("App")) and item.get("Time"):
+                            key = json.dumps(item, sort_keys=True)
+                            if key not in seen:
+                                seen.add(key)
+                                habits.append(item)
+    return habits
+
+
+def _collect_propose_observations(sessions, archive_habits):
+    events = []
+    triad_frames = []
+    cell_events = []
+
+    for h in archive_habits:
+        app = h["App"].upper()
+        partner = h["Partner"].upper() if _is_hex_app_key(h.get("Partner")) else None
+        center = h.get("Center")
+        width = h.get("Width")
+        height = h.get("Height")
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (center, width)):
+            continue
+        events.append({
+            "Time": h["Time"],
+            "Session": (h.get("Trial") or {}).get("Session") or "placement-history",
+            "App": app,
+            "Partner": partner,
+            "Center": float(center),
+            "Width": float(width),
+            "Height": float(height) if isinstance(height, (int, float)) else None,
+            "Order": h.get("Order", 0),
+            "Overlap": h.get("InnerOverlap"),
+            "RevealedCell": h.get("RevealedCell", -1),
+            "TwinWidths": None,
+        })
+
+    for session_id, record in sorted(sessions.items()):
+        releases = {(ev["GestureId"], ev["WindowId"]): ev for ev in record.gestures.values() if ev["Stage"] == "release"}
+        for adj in record.adjustments.values():
+            if adj.get("Outcome") not in ("stable", "assisted-release"):
+                continue
+            rel = releases.get((adj.get("GestureId"), adj.get("WindowId")), {})
+            if rel.get("AutomationMarked"):
+                continue
+            app = record.identity(adj["WindowId"])
+            if not _is_hex_app_key(app) or not adj.get("Time") or not adj.get("EndFraction"):
+                continue
+            app = app.upper()
+            fx, fy, fw, fh = adj["EndFraction"]
+            center = fx + fw / 2.0
+            settled = adj.get("Settled") or adj.get("AtRelease") or {}
+            peers = [
+                w for w in (settled.get("Windows") or [])
+                if w.get("Id") != adj["WindowId"] and w.get("Manageable") and not w.get("LocalSurface")
+                and (w.get("VisibleRatio") or 0) >= 0.12 and _is_hex_app_key(w.get("AppKey"))
+            ]
+            partner = None
+            order = 0
+            overlap = None
+            twin_widths = None
+            same_app_peers = [w for w in peers if w["AppKey"].upper() == app and w.get("WorkAreaFraction")]
+            if len(same_app_peers) == 1:
+                twin_widths = (fw, same_app_peers[0]["WorkAreaFraction"][2])
+            if len(peers) >= 1:
+                peers_sorted = sorted(peers, key=lambda w: w.get("ZOrder", 99))
+                p = peers_sorted[0]
+                partner = p["AppKey"].upper()
+                pf = p.get("WorkAreaFraction")
+                if pf:
+                    p_center = pf[0] + pf[2] / 2.0
+                    if abs(center - p_center) >= 0.06:
+                        order = -1 if center < p_center else 1
+                    ix_left = max(fx, pf[0])
+                    ix_right = min(fx + fw, pf[0] + pf[2])
+                    min_w = max(0.01, min(fw, pf[2]))
+                    overlap = round(max(0.0, ix_right - ix_left) / min_w, 4)
+            events.append({
+                "Time": adj["Time"],
+                "Session": session_id,
+                "App": app,
+                "Partner": partner,
+                "Center": round(center, 4),
+                "Width": round(fw, 4),
+                "Height": round(fh, 4),
+                "Order": order,
+                "Overlap": overlap,
+                "RevealedCell": -1,
+                "TwinWidths": twin_widths,
+            })
+
+        # Collect multi-window frames (from plans & workspace keyframes) for Scene synthesis
+        seen_frames = []
+        for request in record.plans:
+            before, actual = record.plan_evidence.get(request, (None, None))
+            for frm in (actual, before):
+                if frm and not frm.get("Truncated") and frm.get("Time"):
+                    seen_frames.append(frm)
+        for frm in list(record.geometry.values()) + record.workspace_frames:
+            if frm and not frm.get("Truncated") and frm.get("Time"):
+                seen_frames.append(frm)
+        for frm in seen_frames:
+            manageable = [
+                w for w in (frm.get("Windows") or [])
+                if w.get("Manageable") and not w.get("LocalSurface") and _is_hex_app_key(w.get("AppKey"))
+            ]
+            fg = next((w for w in manageable if w.get("Foreground")), None)
+            if fg and len(manageable) >= 3:
+                refs = [w for w in manageable if w["Id"] != fg["Id"]]
+                triad_frames.append({
+                    "Time": frm["Time"],
+                    "Session": session_id,
+                    "ForegroundApp": fg["AppKey"].upper(),
+                    "Refs": [(w["AppKey"].upper(), float(w.get("VisibleRatio") or 0.0)) for w in refs],
+                    "WindowCount": len(manageable),
+                })
+
+        for event in record.interactions.values():
+            sample = interaction_sample(record, event)
+            if sample and _is_hex_app_key(sample[0]) and event.get("DeliveredAt"):
+                app, cell, weight = sample
+                cell_events.append({"Time": event["DeliveredAt"], "App": app.upper(), "Cell": cell, "Weight": weight})
+
+    # A burst of edits within one app pair is one independent observation.
+    latest = {}
+    deduped = []
+    for ev in sorted(events, key=lambda e: stamp(e["Time"])):
+        key = ev["Session"], ev["App"], ev["Partner"]
+        when = stamp(ev["Time"])
+        if key in latest and (when - latest[key][0]).total_seconds() < 300:
+            index = latest[key][1]
+            deduped[index] = ev
+        else:
+            index = len(deduped)
+            deduped.append(ev)
+        latest[key] = (when, index)
+    deduped.sort(key=lambda e: stamp(e["Time"]))
+    # Before/after, geometry and workspace logs can capture the same co-visibility.
+    # Count a time bucket once per session and window combination.
+    triads = {}
+    for frame in sorted(triad_frames, key=lambda f: stamp(f["Time"])):
+        key = (frame["Session"], frame["ForegroundApp"], tuple(sorted({app for app, _ in frame["Refs"]})),
+               int(stamp(frame["Time"]).timestamp() // 300))
+        triads[key] = frame
+    triad_frames = list(triads.values())
+    return deduped, triad_frames, cell_events
+
+
+def propose(paths, holdout_fraction=0.30, min_evidence=3):
+    """Synthesize Version 8 CompiledLayoutRules from Discovery split and filter regressions on Holdout split."""
+    if not (0.0 <= holdout_fraction < 0.8):
+        raise ValueError("holdout_fraction must be in [0.0, 0.8)")
+    min_evidence = max(2, int(min_evidence))
+    sessions, archives, _, _ = read_recordings(paths)
+    archive_habits = _read_placement_habits_from_archives(paths)
+    events, triad_frames, cell_events = _collect_propose_observations(sessions, archive_habits)
+
+    if len(events) >= 4 and holdout_fraction > 0:
+        split_idx = max(min_evidence, int(round(len(events) * (1.0 - holdout_fraction))))
+        split_idx = min(split_idx, len(events) - 1)
+        cutoff_time = stamp(events[split_idx]["Time"])
+        split_idx = bisect_left([stamp(e["Time"]) for e in events], cutoff_time)
+        discovery, holdout = events[:split_idx], events[split_idx:]
+        holdout_status = "chronological-holdout" if discovery else "insufficient-independent-times"
+    else:
+        discovery = list(events)
+        holdout = []
+        cutoff_time = None
+        holdout_status = "discovery-only-small-sample"
+
+    disc_triads = [f for f in triad_frames if cutoff_time is None or stamp(f["Time"]) < cutoff_time]
+    hold_triads = [f for f in triad_frames if cutoff_time is not None and stamp(f["Time"]) >= cutoff_time]
+    disc_cells = [c for c in cell_events if cutoff_time is None or stamp(c["Time"]) < cutoff_time]
+
+    # Empirical 16-cell weights per app from Discovery
+    app_cell_Accum = defaultdict(lambda: [0.0] * 16)
+    app_cell_total = Counter()
+    for c in disc_cells:
+        app_cell_Accum[c["App"]][c["Cell"]] += c["Weight"]
+        app_cell_total[c["App"]] += c["Weight"]
+    app_cells = {
+        app: normalize_user_cells(weights, uniform_floor=0)
+        for app, weights in app_cell_Accum.items()
+        if app_cell_total[app] >= 6.0
+    }
+
+    accepted = []
+    rejected = []
+
+    # 1. Synthesize AppSlots (including twin wide/narrow disambiguators when observed)
+    by_app = defaultdict(list)
+    for ev in discovery:
+        by_app[ev["App"]].append(ev)
+    hold_by_app = defaultdict(list)
+    for ev in holdout:
+        hold_by_app[ev["App"]].append(ev)
+
+    for app, samples in sorted(by_app.items()):
+        twin_samples = [s for s in samples if s.get("TwinWidths") and abs(s["TwinWidths"][0] - s["TwinWidths"][1]) >= 0.14]
+        if len(twin_samples) >= min_evidence:
+            for disamb, pick_wide in (("wide", True), ("narrow", False)):
+                sub = [s for s in twin_samples if (s["TwinWidths"][0] > s["TwinWidths"][1]) == pick_wide]
+                if len(sub) < min_evidence:
+                    continue
+                centers = sorted(s["Center"] for s in sub)
+                widths = sorted(s["Width"] for s in sub)
+                med_c = _quantile(centers, 0.50)
+                med_w = round(_quantile(widths, 0.50), 4)
+                side = _side_of_center(med_c)
+                w_band = _band_dict(widths, (.18, .88))
+                slot = {"App": app, "Side": side, "Disambiguator": disamb}
+                if w_band:
+                    slot.update(Width=med_w, WidthBand=w_band)
+                h_samples = [e for e in hold_by_app[app] if e.get("TwinWidths") and
+                             abs(e["TwinWidths"][0] - e["TwinWidths"][1]) >= .14 and
+                             (e["TwinWidths"][0] > e["TwinWidths"][1]) == pick_wide]
+                contradictions = sum(_side_of_center(e["Center"]) != side or
+                                     w_band is not None and not w_band["Low"] - .06 <= e["Width"] <= w_band["High"] + .06
+                                     for e in h_samples)
+                summary = {"Kind": "AppSlot", "Rule": slot, "DiscoveryCount": len(sub), "HoldoutCount": len(h_samples),
+                           "HoldoutConfirmations": len(h_samples) - contradictions, "HoldoutCounterexamples": contradictions}
+                if len(h_samples) >= 2 and contradictions > len(h_samples) * .25:
+                    summary["RejectionReason"] = "holdout-twin-contradiction"
+                    rejected.append(summary)
+                else:
+                    accepted.append(summary)
+            continue
+
+        if len(samples) < min_evidence:
+            continue
+        centers = sorted(s["Center"] for s in samples)
+        widths = sorted(s["Width"] for s in samples)
+        heights = sorted(s["Height"] for s in samples if s.get("Height") is not None)
+        sides = [_side_of_center(s["Center"]) for s in samples]
+        dominant_side, side_count = Counter(sides).most_common(1)[0]
+        side_consistent = side_count >= len(samples) * 0.75
+        c_band = _band_dict(centers, (.08, .92), max_spread=0.18) if side_consistent else None
+        w_band = _band_dict(widths, (.18, .88), max_spread=0.22)
+        h_band = _band_dict(heights, (.18, .98), max_spread=0.22) if len(heights) >= min_evidence else None
+        cells = app_cells.get(app)
+
+        if not (side_consistent or w_band or h_band or cells):
+            continue
+
+        slot = {"App": app}
+        if side_consistent:
+            slot["Side"] = dominant_side
+            if c_band:
+                slot["CenterBand"] = c_band
+        if w_band:
+            slot["Width"] = round(_quantile(widths, 0.50), 4)
+            slot["WidthBand"] = w_band
+        if h_band:
+            slot["Height"] = round(_quantile(heights, 0.50), 4)
+            slot["HeightBand"] = h_band
+        if cells:
+            slot["CellWeights"] = cells
+
+        # Holdout validation
+        h_samples = hold_by_app.get(app, [])
+        confirmations = 0
+        counterexamples = 0
+        baseline_err = []
+        rule_err = []
+        for hs in h_samples:
+            contradicted = False
+            if "Side" in slot and _side_of_center(hs["Center"]) != slot["Side"]:
+                if abs(hs["Center"] - 0.50) >= 0.08:
+                    contradicted = True
+            if "WidthBand" in slot:
+                wb = slot["WidthBand"]
+                if hs["Width"] < wb["Low"] - 0.06 or hs["Width"] > wb["High"] + 0.06:
+                    contradicted = True
+                base_w_err = abs(hs["Width"] - 0.55)
+                rule_w_err = 0.0 if wb["Low"] <= hs["Width"] <= wb["High"] else min(abs(hs["Width"] - wb["Low"]), abs(hs["Width"] - wb["High"]))
+                baseline_err.append(base_w_err)
+                rule_err.append(rule_w_err)
+            if contradicted:
+                counterexamples += 1
+            else:
+                confirmations += 1
+
+        mean_delta = (round((sum(rule_err) - sum(baseline_err)) / len(rule_err), 6)
+                      if rule_err else None)
+        regressed = (len(h_samples) >= 2 and (
+            counterexamples > confirmations * 0.40
+            or (mean_delta is not None and mean_delta > 0.015)
+        ))
+        evidence_summary = {
+            "Kind": "AppSlot",
+            "Rule": slot,
+            "DiscoveryCount": len(samples),
+            "HoldoutCount": len(h_samples),
+            "HoldoutConfirmations": confirmations,
+            "HoldoutCounterexamples": counterexamples,
+            "HoldoutMeanWidthDistanceDelta": mean_delta,
+        }
+        if regressed:
+            evidence_summary["RejectionReason"] = "holdout-contradiction-or-distance-regression"
+            rejected.append(evidence_summary)
+        else:
+            accepted.append(evidence_summary)
+
+    # 2. Synthesize Pair rules (with OnlyWhenPaired=True default)
+    by_pair = defaultdict(list)
+    for ev in discovery:
+        if ev["Partner"] and ev["Order"] in (-1, 1) and ev["App"] != ev["Partner"]:
+            first_app, second_app = sorted((ev["App"], ev["Partner"]))
+            first_is_left = (ev["Order"] == -1) if ev["App"] == first_app else (ev["Order"] == 1)
+            by_pair[(first_app, second_app)].append((first_is_left, ev))
+
+    hold_by_pair = defaultdict(list)
+    for ev in holdout:
+        if ev["Partner"] and ev["Order"] in (-1, 1) and ev["App"] != ev["Partner"]:
+            first_app, second_app = sorted((ev["App"], ev["Partner"]))
+            first_is_left = (ev["Order"] == -1) if ev["App"] == first_app else (ev["Order"] == 1)
+            hold_by_pair[(first_app, second_app)].append((first_is_left, ev))
+
+    for (first_app, second_app), items in sorted(by_pair.items()):
+        if len(items) < min_evidence:
+            continue
+        left_votes = sum(1 for is_left, _ in items if is_left)
+        right_votes = len(items) - left_votes
+        if max(left_votes, right_votes) < len(items) * 0.80:
+            continue
+        first_side = "left" if left_votes >= right_votes else "right"
+        overlaps = sorted(ev["Overlap"] for _, ev in items if isinstance(ev.get("Overlap"), (int, float)) and 0 <= ev["Overlap"] <= 0.45)
+        first_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == first_app)
+        second_widths = sorted(ev["Width"] for _, ev in items if ev["App"] == second_app)
+        pair_rule = {
+            "FirstApp": first_app,
+            "SecondApp": second_app,
+            "FirstSide": first_side,
+            "OnlyWhenPaired": True,
+        }
+        if len(overlaps) >= min_evidence and (overlaps[-1] - overlaps[0]) <= 0.16:
+            pair_rule["Overlap"] = round(_quantile(overlaps, 0.50), 4)
+        fw_band = _band_dict(first_widths, (.18, .88))
+        sw_band = _band_dict(second_widths, (.18, .88))
+        if fw_band:
+            pair_rule["FirstWidthBand"] = fw_band
+        if sw_band:
+            pair_rule["SecondWidthBand"] = sw_band
+
+        h_items = hold_by_pair.get((first_app, second_app), [])
+        h_conf = sum(1 for is_left, _ in h_items if ("left" if is_left else "right") == first_side)
+        h_contra = len(h_items) - h_conf
+        summary = {
+            "Kind": "AppPairRule",
+            "Rule": pair_rule,
+            "DiscoveryCount": len(items),
+            "HoldoutCount": len(h_items),
+            "HoldoutConfirmations": h_conf,
+            "HoldoutCounterexamples": h_contra,
+        }
+        if len(h_items) >= 2 and h_contra > len(h_items) * 0.25:
+            summary["RejectionReason"] = "holdout-pair-side-contradiction"
+            rejected.append(summary)
+        else:
+            accepted.append(summary)
+
+    # 3. Synthesize Multi-Reference Scenes (Version 8 ReferenceApps) for 3+ window co-visibility
+    triad_counts = defaultdict(list)
+    for frm in disc_triads:
+        visible_refs = sorted({app for app, vis in frm["Refs"] if vis >= 0.18 and app != frm["ForegroundApp"]})
+        if len(visible_refs) >= 2:
+            key = (frm["ForegroundApp"], tuple(visible_refs[:4]))
+            triad_counts[key].append(frm)
+
+    for idx, ((fg_app, ref_apps), frames) in enumerate(sorted(triad_counts.items()), 1):
+        if len(frames) < min_evidence:
+            continue
+        matching_hold = [
+            f for f in hold_triads
+            if f["ForegroundApp"] == fg_app and set(ref_apps).issubset({app for app, _ in f["Refs"]})
+        ]
+        covered_in_hold = sum(
+            1 for f in matching_hold
+            if any(vis < 0.05 for app, vis in f["Refs"] if app in ref_apps)
+        )
+        scene = {
+            "Id": f"triad-{idx}-{fg_app[:6].lower()}",
+            "Trigger": "workspace",
+            "ForegroundApps": [fg_app],
+            "MinWindows": 3,
+            "MinVisible": 0.12,
+            "MaxVisibleLoss": 0.08,
+            "Intent": "keep-in-view",
+            "ReferenceApps": list(ref_apps),
+        }
+        summary = {
+            "Kind": "LayoutScene",
+            "Rule": scene,
+            "DiscoveryCount": len(frames),
+            "HoldoutCount": len(matching_hold),
+            "HoldoutConfirmations": len(matching_hold) - covered_in_hold,
+            "HoldoutCounterexamples": covered_in_hold,
+        }
+        if len(matching_hold) >= 2 and covered_in_hold > len(matching_hold) * 0.30:
+            summary["RejectionReason"] = "holdout-reference-occluded-by-user"
+            rejected.append(summary)
+        else:
+            accepted.append(summary)
+
+    compiled = {"Version": 8}
+    for field, kind in (("AppSlots", "AppSlot"), ("Pairs", "AppPairRule"), ("Scenes", "LayoutScene")):
+        ranked = sorted((e for e in accepted if e["Kind"] == kind),
+                        key=lambda e: (-e["HoldoutConfirmations"], -e["DiscoveryCount"]))
+        compiled[field] = [e["Rule"] for e in ranked[:64]]
+        for summary in ranked[64:]:
+            accepted.remove(summary)
+            rejected.append(dict(summary, RejectionReason="import-limit"))
+
+    while len(json.dumps(compiled, separators=(",", ":")).encode("utf-8")) >= 65536:
+        removed = min(accepted, key=lambda e: (e["HoldoutConfirmations"], e["DiscoveryCount"]))
+        field = {"AppSlot": "AppSlots", "AppPairRule": "Pairs", "LayoutScene": "Scenes"}[removed["Kind"]]
+        compiled[field].remove(removed["Rule"])
+        accepted.remove(removed)
+        rejected.append(dict(removed, RejectionReason="import-size-limit"))
+
+    return {
+        "ReportVersion": 1,
+        "Archives": archives,
+        "Split": {
+            "Mode": holdout_status,
+            "HoldoutFraction": holdout_fraction,
+            "MinEvidence": min_evidence,
+            "DiscoverySamples": len(discovery),
+            "HoldoutSamples": len(holdout),
+            "CutoffTime": cutoff_time.isoformat() if cutoff_time else None,
+        },
+        "CompiledRules": compiled,
+        "AcceptedCandidates": accepted,
+        "RejectedCandidates": rejected,
+    }
+
+
+def write_rules(path, rules):
+    path.write_text(json.dumps(rules, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
+
+
+def write_holdout(paths, cutoff, target):
+    if cutoff is None:
+        return
+    with ZipFile(target, "w", compression=ZIP_DEFLATED) as output:
+        for index, path in enumerate(paths):
+            with ZipFile(path) as source:
+                for item in source.infolist():
+                    stream = stream_of(Path(item.filename).name)
+                    if stream not in ("plans", "gestures", "adjustments", "interactions"):
+                        continue
+                    name = f"{stream}-{index}-{Path(item.filename).name}"
+                    with source.open(item) as reader, output.open(name, "w") as writer:
+                        for line in reader:
+                            if not line.strip():
+                                continue
+                            row = json.loads(line)
+                            if stream == "plans":
+                                request_time = (row.get("Before") or {}).get("Time")
+                                if not request_time or stamp(request_time) < cutoff:
+                                    continue
+                            writer.write(line.rstrip() + b"\n")
+
+
+def replay_proposal(paths, report, command):
+    def run(*args, output):
+        result = subprocess.run([*command, *map(str, args)], stdout=output, stderr=subprocess.PIPE, timeout=300)
+        if result.returncode:
+            reason = result.stderr.decode("utf-8", errors="replace").strip()
+            raise ValueError(f"Replay exited with status {result.returncode}: {reason}")
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        candidate, baseline = root / "candidate.json", root / "default.json"
+        write_rules(candidate, report["CompiledRules"])
+        write_rules(baseline, {"Version": 1})
+        run("--validate", candidate, output=subprocess.DEVNULL)
+        cutoff = report["Split"]["CutoffTime"]
+        if not cutoff:
+            return {"Status": "no-chronological-holdout"}
+        holdout = root / "holdout.zip"
+        write_holdout(paths, stamp(cutoff), holdout)
+        old_path, new_path = root / "default.jsonl", root / "candidate.jsonl"
+        for rules, target in ((baseline, old_path), (candidate, new_path)):
+            with target.open("wb") as output:
+                run(holdout, rules, "*", candidate, output=output)
+        comparison = compare(old_path, new_path)
+        rows = [row for session in comparison["Sessions"].values()
+                for view in session["Assumptions"].values() for row in view["Requests"]]
+        measurable = [r for r in rows if r.get("Truncated") is False and
+                      (r.get("ReferenceEvaluation", {}).get("Subjects") or
+                       any(r.get(axis + "ReleaseDistanceDelta") is not None for axis in ("Horizontal", "Vertical")))]
+        regression = any(r.get("Harm") or any(loss["LossLimitExceeded"] for loss in r.get("ReferenceVisibilityLosses", []))
+                         for r in rows)
+        for axis in ("Horizontal", "Vertical"):
+            distances = [r[axis + "ReleaseDistanceDelta"] for r in measurable if r[axis + "ReleaseDistanceDelta"] is not None]
+            if distances and sum(distances) / len(distances) > .015:
+                regression = True
+        status = ("unpaired" if not comparison["CompletePairing"] else "regression" if regression
+                  else "no-measurable-holdout-requests" if not measurable else "passed")
+        return {"Status": status, "MeasuredRows": len(measurable), "Comparison": comparison}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1345,15 +1949,28 @@ def main():
     check = commands.add_parser("compare", help="pair baseline and candidate LayoutModel replay stdout")
     check.add_argument("baseline")
     check.add_argument("candidate")
-    for command in (collect, check):
+    synth = commands.add_parser("propose", help="synthesize holdout-validated Version 8 CompiledLayoutRules from recording ZIPs")
+    synth.add_argument("archives", nargs="+")
+    synth.add_argument("--holdout-fraction", type=float, default=0.30, help="chronological holdout split fraction (default: 0.30)")
+    synth.add_argument("--min-evidence", type=int, default=3, help="minimum independent discovery observations per rule (default: 3)")
+    synth.add_argument("--rules-output", help="write ready-to-import compiled-rules.json to this file")
+    synth.add_argument("--replay-command", action="append", help="one argv item per option, e.g. --replay-command WinWindow.exe --replay-command=--replay")
+    for command in (collect, check, synth):
         command.add_argument("-o", "--output", help="write JSON to this file instead of stdout")
     args = parser.parse_args()
     try:
         if args.command == "probes":
             write_activity_probes(args.archives, args.output)
             return 0
-        result = (analyze(args.archives, args.baseline_replay, args.candidate_replay)
-                  if args.command == "analyze" else compare(args.baseline, args.candidate))
+        if args.command == "propose":
+            result = propose(args.archives, args.holdout_fraction, args.min_evidence)
+            result["ReplayValidation"] = (replay_proposal(args.archives, result, args.replay_command)
+                                          if args.replay_command else {"Status": "not-run"})
+            if args.rules_output and result["ReplayValidation"]["Status"] in ("passed", "not-run"):
+                write_rules(Path(args.rules_output), result["CompiledRules"])
+        else:
+            result = (analyze(args.archives, args.baseline_replay, args.candidate_replay)
+                      if args.command == "analyze" else compare(args.baseline, args.candidate))
         if args.output:
             with open(args.output, "w", encoding="utf-8") as writer:
                 json.dump(result, writer, ensure_ascii=False, indent=2, allow_nan=False)
@@ -1361,8 +1978,10 @@ def main():
         else:
             json.dump(result, sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
             sys.stdout.write("\n")
+        if args.command == "propose" and args.replay_command:
+            return 0 if result["ReplayValidation"]["Status"] == "passed" else 1
         return 0 if result.get("CompletePairing", True) else 1
-    except (OSError, ValueError, KeyError, BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, BadZipFile, subprocess.TimeoutExpired) as exc:
         parser.exit(2, f"{exc}\n")
 
 

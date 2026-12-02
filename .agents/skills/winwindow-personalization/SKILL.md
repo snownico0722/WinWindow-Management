@@ -14,6 +14,14 @@ python -c "from zipfile import ZipFile; z = ZipFile('Recorder.zip'); z.extract('
 python export/analyze_recording.py analyze Recorder.zip OlderRecorder.zip -o desktop-profile.json
 ```
 
+Use `propose` to generate Version 8 candidates from independent observations and a chronological holdout. Supply the packaged replay engine to validate candidate JSON and compare the held-out requests with the default settings. Each `--replay-command` supplies one argument to the engine.
+
+```text
+python export/analyze_recording.py propose Recorder.zip --replay-command WinWindow.exe --replay-command=--replay --rules-output compiled-rules.json -o rule-evidence.json
+```
+
+Run this locally before importing. Review the reported coverage, counterexamples and `ReplayValidation.Status`. An invocation without the engine marks its output `not-run`. Treat recorded layer returns as historical outcomes.
+
 For an older export without the script, run the current repository copy at `.agents/skills/winwindow-personalization/analyze_recording.py`. Archives can overlap because export reads a rolling store. The report skips duplicate rows, groups retained data by recording session and keeps monotonic ticks and window IDs local to that session. Use the observed first and last timestamps and the stream/version inventory to check coverage. Truncated, missing or expired streams leave questions unanswered. Diagnostic snapshots can contain titles and handles in their raw timeline. The report uses the structured layout decisions from those snapshots and excludes that raw timeline.
 
 - Read `Apps` for sampled app presence, event-based foreground time, pointer actions and observed exposure. `ActivityPresencePercent` uses the number of activity samples. `EventForegroundPercent` uses verified foreground time including window 0, the shell or untracked interfaces. `VisibleAtSamplePercent` uses samples with known exposure for that app, and the two mean exposure percentages describe the most visible sibling window in each sample. Sample percentages do not establish continuous visibility. Endpoint estimates use the largest recorded duration among sibling windows per sample and remain separate from event time. Pointer counts cover known windows only and omit partly overlapping intervals with inseparable counts.

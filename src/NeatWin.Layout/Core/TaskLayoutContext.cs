@@ -123,7 +123,8 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         WindowStateRules.FillsWorkArea(window.VisualRect, window.WorkArea, window.Dpi);
 
     internal bool HoldsTextView(WindowSnapshot window) => !ExplicitArrange && window.IsForeground &&
-        WindowHints?.Any(h => h.Handle == window.Handle && h.TextFocus) == true;
+        (WindowHints?.Any(h => h.Handle == window.Handle && h.TextFocus) == true ||
+         IsWorkspaceObservation && ReadingInput?.GetValueOrDefault(window.Handle)?.KeyboardActivity > 0);
 
     internal static RectI LimitReturn(RectI frame, RectI target, PlacementCorrection? recent, PlacementCorrection? repeated)
     {

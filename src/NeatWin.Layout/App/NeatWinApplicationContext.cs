@@ -59,7 +59,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
     private readonly TaskSurfaces _surfaces;
-    private SurfaceRule[]? _surfaceRules;
+    private CompiledLayoutRules _surfaceRuleSource;
     private bool _tidyRunning;
     private readonly ForegroundHistory _focus;
 
@@ -108,10 +108,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             () => AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode),
             (stage, detail) => _journal.Note(stage, detail: detail));
         _useImportedPlacement = _settingsStore.UseImportedPlacement;
-        _surfaceRules = _referenceStore.Rules.Read().SurfaceRules;
-        _surfaces = new TaskSurfaces { CaptureOverlay = _recorder.CaptureOverlay, IgnoreVisit = _focus.IgnoreLocalVisit, Role = w => _recorder.SemanticRole(w, default), ChatPurpose = NativeWindowActivity.ChatSurface, AppKey = _recorder.TryReadAppKey,
+        _surfaceRuleSource = _referenceStore.Rules.Read();
+        _surfaces = new TaskSurfaces { CaptureOverlay = _recorder.CaptureOverlay, IgnoreVisit = _focus.IgnoreLocalVisit, Role = w => _recorder.SemanticRole(w, default), ChatPurpose = NativeWindowActivity.ChatSurface, AppKey = w => _useImportedPlacement && _surfaceRuleSource.SurfaceRules is { Length: > 0 }
+                ? _recorder.RuleAppKey(w, _surfaceRuleSource) : _recorder.TryReadAppKey(w),
             ParentProcessId = WindowManager.ResolveParentProcessId,
-            Rules = () => _useImportedPlacement ? _surfaceRules : null,
+            Rules = () => _useImportedPlacement ? _surfaceRuleSource.SurfaceRules : null,
             ReadContextPress = () => _recorder.InputHistory.ContextAt(Environment.TickCount64),
             JustClicked = w => _focus.RecentlyClicked(w, Environment.TickCount64), Changed = _recorder.SurfaceChanged,
             ResetObserved = _recorder.ResetSurfaceObservations };
@@ -133,14 +134,26 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _pointerApproach.Clear();
             _workspaceMonitor.InputResumed(tick);
         };
-        _autoTidyManager.TaskInput += (target, pid, now, click) =>
+        _autoTidyManager.TaskInput += (target, pid, now, click, clientHandoffClick) =>
         {
             // 点击和滚动可以更新任务关系。桌面几何只由独立的空间变化或松手调度，持续操作同一窗口不能再次授权搬动它。
-            _focus.Interact(target, pid, now, click);
+            _focus.Interact(target, pid, now, click, clientHandoffClick);
             _workspaceMonitor.Timing.Interact(target, now);
             _recorder.RecordPointer(target, pid);
             _journal.ObserveFollowup(click ? "click" : "scroll", target, new { ProcessId = pid }, now);
         };
+        _autoTidyManager.ClipboardChanged += (source, pid, seq, now) =>
+        {
+            _focus.ClipboardChanged(source, pid, now);
+            _recorder.RecordHandoffSignal("clipboard-change", source, pid, now, $"seq={seq}");
+        };
+        _autoTidyManager.CrossWindowGesture += (source, pid, target, targetPid, point, now) =>
+        {
+            _focus.CrossWindowGesture(source, pid, target, targetPid, now);
+            _recorder.RecordHandoffSignal("cross-window-gesture", target, targetPid, now, $"from=0x{source:X};pid={pid}", point);
+        };
+        _autoTidyManager.KeyboardObserved += _recorder.KeyboardObserved;
+        _autoTidyManager.KeyboardObservationReset += _recorder.InputHistory.ResetKeyboardInput;
         _manualArrangeTimer.Tick += (_, _) => RunTidy();
         _placementShadowTimer.Tick += OnPlacementShadowTick;
         _placementShadowTimer.Start();
@@ -254,7 +267,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _referenceStore.ImportPlacementRules(path);
         ClearPlacementShadow();
         _settingsStore.UseImportedPlacement = _useImportedPlacement = true;
-        _surfaceRules = _referenceStore.Rules.Read().SurfaceRules;
+        _surfaceRuleSource = _referenceStore.Rules.Read();
         _surfaces.Reset();
         _taskSession.Invalidate();
     }
@@ -626,7 +639,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             {
                 _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
                 var rules = _referenceStore.Rules.Read();
-                _surfaceRules = rules.SurfaceRules;
+                _surfaceRuleSource = rules;
                 var activities = _recorder.LiveActivities(snapshot);
                 var focusObservedAt = DateTimeOffset.UtcNow;
                 var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention);
@@ -634,7 +647,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 liveHints = _journal.Feedback.Bind(snapshot, liveHints, Environment.TickCount64);
                 bool pairSmart = explicitSmart || workspaceObservation || trigger == "automatic-gesture";
                 var floors = _recorder.BindSizeFloors(snapshot);
-                var observedFocus = focus;
+                var observedFocus = focus.Evidence == "possible-data-handoff" ? new(focus.Main, 0, 0) : focus;
                 var front = snapshot.FirstOrDefault(w => w.IsForeground);
                 var reading = ForegroundReading.Read(front);
                 if ((workspaceObservation || trigger == "automatic-gesture") && reading.LastInput.HasValue) workspaceReading = reading;
@@ -707,6 +720,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 }
                 var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, focus, instanceUses) : [];
                 var placements = CompiledLayoutRules.ApplySlots(learned, slots);
+                var liveCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt);
+                var ruleCells = pairSmart && _useImportedPlacement ? _recorder.BindCellWeights(rules, snapshot, focus, instanceUses) : null;
                 // An interrupted opening may still expose the resident by adjusting it on
                 // its own side. Only an idle input queue authorizes moving the incoming frame.
                 bool firstPlacement = localOnly;
@@ -748,7 +763,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     Diagnostics = new(TraceCandidateAxes: _recorder.CanWriteDiagnostics || _recorder.SnapshotWantsGestures?.Invoke() == true),
                     ObservedChangeEvents = changeEvents, OmittedChanges = omittedChanges,
                     ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
-                    InteractionCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt),
+                    InteractionCells = CompiledLayoutRules.MergeCellWeights(ruleCells, liveCells),
                     OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
                     FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
                     StandardWorkspace = standardWorkspace,
@@ -761,8 +776,9 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                     VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
                         ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
                     Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null }, Activities = activities, InstanceUses = instanceUses,
-                    AppKeys = _useImportedPlacement && rules.Scenes is { Length: > 0 } ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
-                        .ToDictionary(w => w.Handle, w => _recorder.TryReadAppKey(w)) : null,
+                    AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
+                        rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
+                        .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
                     UseWorkingPairs = pairSmart,
                     RulePairs = pairs,
                     SizeFloors = floors,
@@ -776,7 +792,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 // Save the learned inputs separately so an offline rule edit can replace an old slot.
                 if (_referenceStore.Enabled)
                     taskContext = taskContext with { SolverRatings = _referenceStore.Placement.Ratings(), ShadowTime = focusObservedAt };
-                recordedContext = taskContext with { Placement = learned };
+                recordedContext = taskContext with { Placement = learned, InteractionCells = liveCells };
                 if (placements.Length > 0 || taskContext.SolverRatings is { Length: > 0 })
                 {
                     if (_recorder.CanWriteDiagnostics)

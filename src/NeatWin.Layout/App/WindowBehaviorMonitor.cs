@@ -30,6 +30,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 550 };
     private readonly Dictionary<uint, ProcessIdentity> _processes = [];
     private Dictionary<int, Observed> _previous = [];
+    private Guid _currentDesktopId;
+    private bool _desktopInterrupted;
+    private readonly Dictionary<Guid, Dictionary<int, Observed>> _desktopSnapshots = [];
     private readonly WindowBehaviorDiscovery _discovery = new();
     private readonly Dictionary<string, WindowBehaviorFit> _fits;
     private readonly Dictionary<string, WindowBehaviorRule> _candidates;
@@ -254,7 +257,30 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
             var tick = Environment.TickCount64;
             var now = DateTimeOffset.UtcNow;
-            var current = Capture();
+            var current = Capture(out var desktopId);
+            bool switchedDesktop = desktopId != Guid.Empty && desktopId != _currentDesktopId && (_currentDesktopId != Guid.Empty || _desktopInterrupted) ||
+                _previous.Values.Any(old => !current.ContainsKey(old.Behavior.Id) &&
+                    NativeMethods.GetWindowThreadProcessId(old.Window.Handle, out var livePid) != 0 &&
+                    livePid == old.Window.ProcessId && WindowManager.IsOnInactiveVirtualDesktop(old.Window.Handle));
+            if (switchedDesktop)
+            {
+                if (_currentDesktopId != Guid.Empty)
+                {
+                    if (_desktopSnapshots.Count >= 16 && !_desktopSnapshots.ContainsKey(_currentDesktopId))
+                        _desktopSnapshots.Remove(_desktopSnapshots.Keys.First());
+                    _desktopSnapshots[_currentDesktopId] = _previous;
+                }
+                _currentDesktopId = desktopId;
+                _desktopInterrupted = desktopId == Guid.Empty;
+                _previous = desktopId != Guid.Empty && _desktopSnapshots.TryGetValue(desktopId, out var saved) ? saved : current;
+                _discovery.Reset();
+                foreach (var entry in _entries) entry.Sequence.Reset();
+                if (_previous == current) return;
+            }
+            else if (desktopId != Guid.Empty && _currentDesktopId == Guid.Empty)
+            {
+                _currentDesktopId = desktopId;
+            }
             var foreground = current.Values.FirstOrDefault(w => w.Behavior.Foreground);
             var departures = new Dictionary<int, BehaviorDeparture>();
             foreach (var (id, old) in _previous)
@@ -262,6 +288,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 if (current.ContainsKey(id)) continue;
                 var hwnd = old.Window.Handle;
                 NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
+                if (pid == old.Window.ProcessId && WindowManager.IsOnInactiveVirtualDesktop(hwnd)) continue;
                 BehaviorDeparture? departure = pid != old.Window.ProcessId ? BehaviorDeparture.Closed :
                     NativeMethods.IsIconic(hwnd) ? BehaviorDeparture.Minimized :
                     !NativeMethods.IsWindowVisible(hwnd) ? BehaviorDeparture.Hidden : null;
@@ -360,9 +387,11 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             new(w.Behavior.Id, w.Behavior.App, w.Behavior.ProcessStartedUtc, type, cause, rule);
     }
 
-    private Dictionary<int, Observed> Capture()
+    private Dictionary<int, Observed> Capture(out Guid desktopId)
     {
-        var windows = _windows.CaptureCoalesced().Where(w => w.SurfaceState is not null && _recorder.IsLocalSurface?.Invoke(w) != true).ToArray();
+        var captured = _windows.CaptureCoalesced();
+        desktopId = WindowManager.ResolveActiveVirtualDesktopId(captured);
+        var windows = captured.Where(w => w.SurfaceState is not null && _recorder.IsLocalSurface?.Invoke(w) != true).ToArray();
         var active = windows.Select(window => window.ProcessId).ToHashSet();
         foreach (var pid in _processes.Keys.Where(pid => !active.Contains(pid)).ToArray())
             _processes.Remove(pid);
@@ -440,6 +469,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private void ResetObservation()
     {
         _previous.Clear();
+        _desktopSnapshots.Clear();
+        _currentDesktopId = Guid.Empty;
+        _desktopInterrupted = false;
         _processes.Clear();
         _lastDecisions.Clear();
         _discovery.Reset();

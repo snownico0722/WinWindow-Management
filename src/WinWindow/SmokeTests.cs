@@ -306,6 +306,7 @@ internal static class SmokeTests
             Assert(store.Preferences.Rules.Single().ClickThrough && store.Preferences.Rules.Single().Opacity == 0,
                 "remembered styles include zero opacity and click-through");
             Assert(store.ReadRecovery().Count == 1, "restorable snapshot is durable before mutations");
+            CheckLockedState(data, store.ReadRecovery().Single());
             await manager.ReleaseAsync(item);
             Assert(Native.IsTopmost(item.Hwnd) == originalPin && (Native.Style(item.Hwnd) & (Native.Layered | Native.Transparent)) == (originalStyle & (Native.Layered | Native.Transparent)), "release restores original style bits and pin state");
             Native.ShowWindowAsync(item.Hwnd, Native.Maximized); await Task.Delay(250);
@@ -796,6 +797,31 @@ internal static class SmokeTests
         }
         return exit;
     }
+    private static void CheckLockedState(string data, WindowSnapshot snapshot)
+    {
+        var store = new StateStore(Path.Combine(data, "locked-state"));
+        store.Preferences.Language = "zh-CN";
+        store.SavePreferences();
+        var settingsPath = Path.Combine(store.DirectoryPath, "settings.json");
+        StateStore blocked;
+        using (File.Open(settingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            blocked = new(store.DirectoryPath);
+        blocked.Preferences.Language = "en";
+        blocked.SavePreferences();
+        Assert(new StateStore(store.DirectoryPath).Preferences.Language == "zh-CN",
+            "a failed startup read cannot replace settings after a file lock releases");
+
+        store.WriteRecovery([snapshot]);
+        var recoveryPath = Path.Combine(store.DirectoryPath, "recovery.json");
+        using (File.Open(recoveryPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert(store.TryReadRecovery() == null, "a locked recovery journal is distinguished from an empty journal");
+        bool writeBlocked = false;
+        try { store.WriteRecovery([]); }
+        catch (IOException) { writeBlocked = true; }
+        Assert(writeBlocked && store.TryReadRecovery()?.Single().Identity == snapshot.Identity,
+            "recovery only resumes after the preserved journal is read successfully");
+    }
+
     private static StateStore ChildStore(string output, bool tray)
     {
         var store = new StateStore(Path.Combine(output, "desktop-" + Guid.NewGuid().ToString("N")));

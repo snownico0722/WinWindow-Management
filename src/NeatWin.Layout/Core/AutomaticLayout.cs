@@ -90,6 +90,9 @@ public sealed class AutomaticLayoutScheduler
     internal const int ReleaseRetryMilliseconds = 16;
     public const int MinimumIntervalMilliseconds = 1000;
     private WindowSnapshot[] _observed = [];
+    private Guid _currentVirtualDesktop;
+    private bool _virtualDesktopInterrupted;
+    private readonly Dictionary<Guid, WindowSnapshot[]> _desktopBaselines = [];
     private readonly Dictionary<nint, WindowSnapshot> _own = new();
     private readonly HashSet<nint> _manual = [];
     private long _ownUntil, _settleUntil, _notBefore, _lastChange;
@@ -151,8 +154,55 @@ public sealed class AutomaticLayoutScheduler
         _own.Clear(); _manual.Clear(); _pending = false; _foreground = _dragging = 0; _release = null;
         _cause = WorkspaceChangeCause.None; ClearChangeEvents();
         Surfaces.Reset();
+        _currentVirtualDesktop = Guid.Empty;
+        _desktopBaselines.Clear();
+        _virtualDesktopInterrupted = false;
         _observed = [];
         _observed = Normalize(snapshot); _notBefore = now; _lastChange = now; _settleUntil = now;
+    }
+
+    public bool SwitchVirtualDesktop(Guid desktopId, IReadOnlyList<WindowSnapshot> snapshot, long now, bool shellCloakTransition = false)
+    {
+        bool idChanged = desktopId != Guid.Empty && _currentVirtualDesktop != desktopId;
+        if (!idChanged && !shellCloakTransition) return false;
+        if (_currentVirtualDesktop != Guid.Empty)
+        {
+            if (_desktopBaselines.Count >= 16 && !_desktopBaselines.ContainsKey(_currentVirtualDesktop))
+                _desktopBaselines.Remove(_desktopBaselines.Keys.First());
+            _desktopBaselines[_currentVirtualDesktop] = _observed;
+        }
+        if (desktopId != Guid.Empty && _currentVirtualDesktop == Guid.Empty && !_virtualDesktopInterrupted)
+        {
+            // 首次绑定当前虚拟桌面 ID 时只登记基线，不算跨桌面切换。
+            _currentVirtualDesktop = desktopId;
+            if (!shellCloakTransition)
+            {
+                _desktopBaselines[desktopId] = _observed;
+                return false;
+            }
+        }
+        Cancel("virtual-desktop-switch", now);
+        _release = null; _dragging = 0; _manual.Clear(); _own.Clear();
+        _cause = WorkspaceChangeCause.None; ClearChangeEvents();
+        Surfaces.Reset();
+        _currentVirtualDesktop = desktopId;
+        _virtualDesktopInterrupted = desktopId == Guid.Empty;
+        if (desktopId != Guid.Empty && _desktopBaselines.TryGetValue(desktopId, out var saved))
+        {
+            _foreground = 0;
+            var current = Normalize(snapshot);
+            // Windows 可以在切桌面时改变激活窗和层序。先同步这两项，再比较成员和外框。
+            var ranks = current.ToDictionary(w => w.Handle, w => w.ZOrder);
+            _observed = saved.Select(w => w with { IsForeground = w.Handle == _foreground,
+                ZOrder = ranks.GetValueOrDefault(w.Handle, w.ZOrder) }).OrderBy(w => w.ZOrder).ToArray();
+        }
+        else
+        {
+            _observed = Normalize(snapshot);
+            if (desktopId != Guid.Empty) _desktopBaselines[desktopId] = _observed;
+            _notBefore = now; _lastChange = now; _settleUntil = now;
+        }
+        return true;
     }
 
     public void RequestCurrent(long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested) =>
@@ -436,7 +486,7 @@ public sealed class AutomaticLayoutScheduler
 internal static class LayoutDispatch
 {
     internal static string ModelVersion(TidyAlgorithmMode mode) =>
-        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.11";
+        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.12";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)

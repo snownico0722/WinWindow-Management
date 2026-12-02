@@ -138,7 +138,7 @@ public partial class MainWindow : Window
         if (_quitting || !_ready || !IsVisible || WindowState == WindowState.Minimized || _compact || WindowPage.Visibility != Visibility.Visible ||
             !item.IsAvailable || item.IsBusy || item.IsHidden || item.IsMinimized || item.IsIconCollapsed ||
             item.Identity is not { } identity ||
-            !Native.Matches(identity) || !Native.IsWindowVisible(identity.Hwnd) || Native.IsIconic(identity.Hwnd) ||
+            !Native.Matches(identity) || !Native.IsWindowVisible(identity.Hwnd) || Native.IsIconic(identity.Hwnd) || Native.IsCloaked(identity.Hwnd) ||
             !Native.TryGetFrameBounds(identity.Hwnd, out _))
         {
             HideHoverPreview(item);
@@ -900,8 +900,10 @@ public partial class MainWindow : Window
     {
         private readonly Window _window;
         private readonly Border _frame;
-        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(460) };
+        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
         private nint _hwnd;
+        private nint _target;
+        private long _expires;
         private bool _disposed;
 
         public nint Handle => _hwnd;
@@ -931,17 +933,22 @@ public partial class MainWindow : Window
                 _hwnd = new WindowInteropHelper(_window).Handle;
                 Native.ConfigureOverlay(_hwnd);
             };
-            _timer.Tick += (_, _) => Hide();
+            _timer.Tick += (_, _) =>
+            {
+                if (Environment.TickCount64 >= _expires || !Native.IsWindowVisible(_target) || Native.IsCloaked(_target))
+                    Hide();
+            };
         }
 
         public void Show(nint targetHwnd, bool transient)
         {
-            if (_disposed || targetHwnd == 0 || !Native.TryGetFrameBounds(targetHwnd, out var rect))
+            if (_disposed || targetHwnd == 0 || Native.IsCloaked(targetHwnd) || !Native.TryGetFrameBounds(targetHwnd, out var rect))
             {
                 Hide();
                 return;
             }
-            _timer.Stop();
+            _target = targetHwnd;
+            _expires = transient ? Environment.TickCount64 + 460 : long.MaxValue;
             if (_hwnd == 0) new WindowInteropHelper(_window).EnsureHandle();
             const int inset = 5;
             var bounds = new Native.Rect { Left = rect.Left - inset, Top = rect.Top - inset, Right = rect.Right + inset, Bottom = rect.Bottom + inset };
@@ -953,12 +960,13 @@ public partial class MainWindow : Window
             }
             if (!Native.GetWindowRect(_hwnd, out var current) || !bounds.Equals(current) || !Native.IsTopmost(_hwnd))
                 Native.PositionOutline(_hwnd, bounds);
-            if (transient) _timer.Start();
+            _timer.Start();
         }
 
         public void Hide()
         {
             _timer.Stop();
+            _target = 0;
             if (!_disposed && _window.IsVisible) _window.Hide();
         }
 

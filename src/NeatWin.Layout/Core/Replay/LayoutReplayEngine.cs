@@ -76,6 +76,19 @@ internal static class LayoutReplayEngine
         return rules?.IsValid() == true ? rules : throw new InvalidDataException("Invalid layout rules.");
     }
 
+    private static (WindowSnapshot window, string? AppKey)[] KeyedWindows(IReadOnlyList<WindowSnapshot> desktop,
+        LayoutRunObservation run, CompiledLayoutRules rules)
+    {
+        var keys = run.Before.Windows.ToDictionary(w => (nint)w.Id, w => w.AppKey);
+        var input = run.Input;
+        if (input?.WindowIds is { } ids && ids.Length == input.Desktop.Length && input.Context?.AppKeys is { } archived)
+            for (int i = 0; i < ids.Length; i++)
+                if (archived.TryGetValue(input.Desktop[i].Handle, out var alias) && alias != null &&
+                    rules.MentionsAppKey(alias) && (keys.GetValueOrDefault(ids[i]) is not { } current || !rules.MentionsAppKey(current)))
+                    keys[ids[i]] = alias;
+        return desktop.Select(w => (w, keys.GetValueOrDefault(w.Handle))).ToArray();
+    }
+
     private static void Replay(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, bool? continuation, bool searchPositions, TextWriter output)
     {
         var overrideRules = ReadRules(rulesPath);
@@ -139,11 +152,12 @@ internal static class LayoutReplayEngine
                         LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : ctx.LocalPlacementWindow,
                     };
                     var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
-                    var keyed = desktop.Zip(frame.Windows.OrderBy(w => w.ZOrder), (window, observed) => (window, observed.AppKey)).ToArray();
+                    var keyed = exact == null ? KeyedWindows(desktop, run, activeRules) : [];
                     var observedPair = ctx.GestureAnchor != 0 && ctx.AllowGestureAssist && ctx.GestureAnchor != ctx.Focus?.Main ? null : ctx.Focus;
                     var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses);
                     var mergedPrefs = CompiledLayoutRules.ApplySlots(ctx.Placement ?? [], slotPrefs);
-                    ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules, RulePairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses), Placement = mergedPrefs };
+                    ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules, RulePairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses), Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
+                        activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells) };
                     ctx = ctx with { WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx) };
                     var fullDesktop = run.FullDesktop ?? explicitRun;
                     var workingSet = fullDesktop ? analyzer.SelectForManualArrange(desktop, true) : analyzer.SelectVisibleWorkingSet(desktop, includeStackAccess: true);
@@ -219,7 +233,8 @@ internal static class LayoutReplayEngine
                             new { Id = DisplayId(before.Handle), Before = before.VisualRect, Rect = after.VisualRect }),
                         run.GestureTiming, run.ShadowReplay, ObservedReleaseDetails = edits.Releases.GetValueOrDefault((run.Session, run.RequestId))?
                             .OrderBy(g => g.Tick).Select(g => new { g.GestureId, g.WindowId, g.AutomationMarked, ElapsedMs = g.Prior!.ElapsedMs, g.Change }),
-                        RecordedManualFollowups = followups?.Count, RecordedUndoOfThisRequest =
+                        RecordedManualFollowups = followups?.Count,
+                        RecordedLayerReturns = edits.LayerReturns.GetValueOrDefault((run.Session, run.RequestId))?.Count, RecordedUndoOfThisRequest =
                             edits.Undone.Contains((run.Session, run.RequestId)) ? true : (bool?)null,
                         HorizontalReleaseDistance = horizontalDistance, VerticalReleaseDistance = verticalDistance, ProtectedRegionsPreserved = regionsPreserved,
                         Layers = plan.Layers.Select(l => l.FrontToBack.Select(w => DisplayId(w.Handle))),
@@ -239,6 +254,7 @@ internal static class LayoutReplayEngine
             ObservedGestureStarts = edits.Starts, ObservedReleases = edits.Starts.HasValue ? edits.CompletedReleases : (int?)null,
             AutomationMarkedReleases = edits.Starts.HasValue ? edits.MarkedReleases : (int?)null,
             DroppedGestureEvents = edits.Starts.HasValue ? edits.DroppedEvents : (int?)null,
+            RecordedLayerReturns = edits.LayerReturns.Values.Sum(returns => returns.Count),
             WithoutLinkedRequest = edits.Total.HasValue ? edits.Unlinked : (int?)null, ExplicitUndoRequests = edits.UndoCount, UndoWithKnownSource = edits.Undone.Count }));
         output.WriteLine($"Replayed {seen.Count} distinct requests ({correctedRuns} with post-arrange corrections, mean normalized horizontal release distance={(distanceSamples > 0 ? (totalReleaseDistance / distanceSamples).ToString("F4") : "n/a")}).");
     }
@@ -319,7 +335,7 @@ internal static class LayoutReplayEngine
                     LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : baseCtx.LocalPlacementWindow,
                 };
                 var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
-                var keyed = desktop.Zip(frame.Windows.OrderBy(w => w.ZOrder), (window, observed) => (window, observed.AppKey)).ToArray();
+                var keyed = KeyedWindows(desktop, run, activeRules);
                 var observedPair = ctx.GestureAnchor != 0 && ctx.AllowGestureAssist && ctx.GestureAnchor != ctx.Focus?.Main ? null : ctx.Focus;
                 var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses);
                 var mergedPrefs = CompiledLayoutRules.ApplySlots(ctx.Placement ?? [], slotPrefs);
@@ -329,6 +345,8 @@ internal static class LayoutReplayEngine
                     Rules = activeRules,
                     RulePairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses),
                     Placement = mergedPrefs,
+                    InteractionCells = CompiledLayoutRules.MergeCellWeights(
+                        activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells),
                     WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx),
                 };
                 // 历史的已确认布局取决于旧求解器。只用回放会话内推演的状态确认重复。
@@ -394,6 +412,7 @@ internal static class LayoutReplayEngine
                     Selected = plan.Groups.Select(g => g.Selected),
                     EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, h => (int)h) ?? [],
                     RecordedManualFollowups = edits.Linked.GetValueOrDefault((run.Session, run.RequestId))?.Count,
+                    RecordedLayerReturns = edits.LayerReturns.GetValueOrDefault((run.Session, run.RequestId))?.Count,
                 }));
             }
 
@@ -402,6 +421,7 @@ internal static class LayoutReplayEngine
                 SessionRolloutSummary = true,
                 Session = sessionGroup.Key,
                 TotalSteps = totalSteps,
+                RecordedLayerReturns = edits.LayerReturns.Where(e => e.Key.Item1 == sessionGroup.Key).Sum(e => e.Value.Count),
                 PropagatedWindowInstances = propagatedWindows,
                 SettledSkipSteps = settledSkips,
                 TotalMoves = totalMoves,
