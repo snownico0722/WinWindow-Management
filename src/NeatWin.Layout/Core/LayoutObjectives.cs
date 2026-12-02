@@ -55,19 +55,12 @@ internal static partial class IntentLayoutPlanner
                 (h.First == windows[i].Window.Handle && h.Second == windows[j].Window.Handle) ||
                 (h.Second == windows[i].Window.Handle && h.First == windows[j].Window.Handle));
             var dx = Math.Abs(CenterX(a) - CenterX(b)) / Math.Max(1, Math.Min(a.Width, b.Width));
-            var dy = Math.Abs(CenterY(a) - CenterY(b)) / Math.Max(1, Math.Min(a.Height, b.Height));
             var topDifference = Math.Abs(a.Top - b.Top) / (windows[i].Window.Dpi / 96.0);
             var column = dx < .3 && topDifference >= 20 && a.HorizontalOverlapRatio(b) >= .65;
-            var title = b with { Height = Math.Min(b.Height, (int)Math.Round(32 * windows[j].Window.Dpi / 96.0)) };
-            var titleExposed = a.Intersect(title).Area < title.Area * .75;
-            var deep = CoversHalfOfRear(a, b);
-            var offsetDeck = deep && dx < .28 && dy < .28 && titleExposed;
-            var parked = offsetDeck ? .85 : deep && dx < .28 ? .48 : .12;
-            var joint = offsetDeck ? .20 : deep ? .76 :
-                Math.Clamp(.35 + .50 * Math.Min(1, dx) + .12 * a.VerticalOverlapRatio(b), .35, .92);
-            if (column && dy > .55) { joint = .80; parked = .15; }
-            var source = "geometry-hypotheses";
-            var uncertainty = deep ? .55 : .40;
+            // 窗口的错位和遮挡描述当前摆法。没有任务证据时，并读和轮用都只保留相同的弱权重。
+            double joint = .35, parked = .35;
+            var source = "unknown-task";
+            var uncertainty = .60;
             var focus = context.Focus;
             bool activePair = focus is { Companion: not 0 } &&
                 (windows[i].Window.Handle == focus.Main && windows[j].Window.Handle == focus.Companion ||
@@ -89,9 +82,24 @@ internal static partial class IntentLayoutPlanner
                 source = focus.Evidence;
                 uncertainty = configured ? .10 : focus.Switches > 0 ? coVisible ? .24 : .38 : .40;
             }
+            else if (focus is { Main: not 0 } && context.Attention != null &&
+                (windows[i].Window.Handle == focus.Main || windows[j].Window.Handle == focus.Main))
+            {
+                // 已有一位主要搭档时，另一扇近期与主窗共同操作的窗口仍可承担参考作用。
+                var other = windows[i].Window.Handle == focus.Main ? windows[j] : windows[i];
+                if (context.Attention.GetValueOrDefault(other.Window.Handle) is { } recent)
+                {
+                    double shared = recent.Association * recent.Input;
+                    if (shared > joint)
+                    {
+                        joint = shared;
+                        source = "recent-associated-input";
+                    }
+                }
+            }
             var passive = context.WindowHints?.Any(h => h.PassiveVisual &&
                 (h.Handle == windows[i].Window.Handle || h.Handle == windows[j].Window.Handle)) == true;
-            if (passive && dx > .3) { joint = Math.Max(joint, .88); source += "+passive-visual"; uncertainty = .25; }
+            if (passive) { joint = Math.Max(joint, .88); source += "+passive-visual"; uncertainty = .25; }
             bool sceneReference = context.Scene is { IntentReference: not 0 } scene &&
                 (windows[i].Window.IsForeground && windows[j].Window.Handle == scene.IntentReference ||
                  windows[j].Window.IsForeground && windows[i].Window.Handle == scene.IntentReference);
@@ -156,11 +164,13 @@ internal static partial class IntentLayoutPlanner
                 (context.IsAutomaticLayout || context.Focus.Companion != 0);
             bool incidental = knownTask && !main && !peer && !w.IsForeground && !context.HasRecentInput(w.Handle) &&
                 visible.VisibleRatio < .08 && context.PairHints?.Any(h => h.First == w.Handle || h.Second == w.Handle) != true;
+            var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
+            if (hint?.UsefulWidthDip is > 0 and <= 4000 || hint?.UsefulHeightDip is > 0 and <= 3000)
+                read = Math.Max(read, profile.JointVisibilityWeight);
             double peerExposure = peer && context.PairPlanningEnabled && context.Focus?.Evidence != "handoff" &&
                 !alternate && context.Scene?.PrefersGlance(w.Handle, context) != true &&
                 context.Placement?.Any(p => p.Partner == w.Handle && p.RevealedCell >= 0) != true
                 ? windows.Length * 1.5 : 0;
-            var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             if (hint?.PassiveVisual == true || hint?.MediaCompanion == true)
             {
                 read = Math.Max(read, .55 * profile.JointVisibilityWeight);

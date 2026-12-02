@@ -14,8 +14,9 @@ public sealed class SmartStrengthTaskTests
             Window(2, new(250, 175, 780, 550)),
             Window(3, new(260, 200, 700, 510)),
         ];
-        var balanced = Arranged(windows, SmartTidyStrength.Balanced);
-        var assertive = Arranged(windows, SmartTidyStrength.Assertive);
+        var task = new TaskLayoutContext(ExplicitArrange: true, PairHints: [new(1, 2, TaskRelation.JointView)]);
+        var balanced = Arranged(windows, SmartTidyStrength.Balanced, task);
+        var assertive = Arranged(windows, SmartTidyStrength.Assertive, task);
 
         Assert.Equal(Size(windows[0]), Size(assertive[0]));
         Assert.True(Overlap(assertive) < Overlap(balanced));

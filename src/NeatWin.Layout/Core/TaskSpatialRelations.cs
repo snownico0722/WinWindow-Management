@@ -2,9 +2,7 @@ namespace NeatWin.Core;
 
 internal static partial class IntentLayoutPlanner
 {
-    // Search membership is broader than the old hard radius. Evidence fades to zero before
-    // membership disappears, so the boundary is not itself a new task label. These are
-    // engineering transition bands, not learned psychological probabilities.
+    // 已知关系决定哪些窗可以一起求解。缺乏共同使用证据时，邻近度只用于寻找可能影响彼此的几何候选。
     internal static double TaskAffinity(WindowSnapshot first, WindowSnapshot second, TaskLayoutContext context)
     {
         if (first.MonitorHandle != second.MonitorHandle || first.WorkArea != second.WorkArea) return 0;
@@ -16,6 +14,12 @@ internal static partial class IntentLayoutPlanner
         if (context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic &&
             ((h.First == first.Handle && h.Second == second.Handle) ||
              (h.First == second.Handle && h.Second == first.Handle))) == true) return 1;
+        if (context.PairPlanningEnabled && context.Focus is { Main: not 0 } focus &&
+            (first.Handle == focus.Main || second.Handle == focus.Main))
+        {
+            var other = first.Handle == focus.Main ? second : first;
+            if (context.Attention?.GetValueOrDefault(other.Handle) is { Weight: >= .35, SharedUse: >= .35 }) return 1;
+        }
         var a = first.VisualRect; var b = second.VisualRect;
         if (a.Intersect(b).Area > 0) return 1;
         var scale = Math.Max(1, Math.Min(first.Dpi, second.Dpi)) / 96.0;

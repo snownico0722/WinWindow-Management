@@ -76,36 +76,31 @@ internal static partial class IntentLayoutPlanner
             var primary = mainHandle == 0 ? rule.First : mainHandle;
             return context with { Focus = new(primary, primary == rule.First ? rule.Second : rule.First, 0, "configured-pair") };
         }
-        // Evidence of joint work combines recent interaction/transition history with
-        // simultaneous visibility and proximity. This also applies to stacked monitors or
-        // vertically arranged surfaces without assigning roles from application identity.
+        // 先看与当前主窗的实际往返。多个搭档都成立时保留歧义，避免较近的普通窗挤掉远处的搭档。
         if (main != null && context.Attention != null && context.Focus != null)
         {
-            var references = windows.Where(v => v.Window.Handle != mainHandle && v.Window.IsManageable &&
-                context.Attention.GetValueOrDefault(v.Window.Handle) is { } recent &&
-                IsReference(main, v, recent) &&
-                context.WindowHints?.Any(h => h.Handle == v.Window.Handle && h.Anchor) != true)
-                .Take(2).ToArray();
+            var candidates = windows.Where(v => v.Window.Handle != mainHandle && v.Window.IsManageable &&
+                v.VisibleArea > 0 && context.WindowHints?.Any(h => h.Handle == v.Window.Handle && h.Anchor) != true &&
+                context.Attention.GetValueOrDefault(v.Window.Handle) is { Weight: >= .35 }).ToArray();
+            var references = candidates.Where(v => context.Attention[v.Window.Handle].SharedUse >= .35).Take(2).ToArray();
+            if (references.Length == 0)
+                references = candidates.Where(v => IsVisibleReference(main, v, context.Attention[v.Window.Handle])).Take(2).ToArray();
             if (references.Length == 1)
                 return context with { Focus = new(mainHandle, references[0].Window.Handle, context.Focus.Switches, "visible-reference") };
         }
-        bool IsReference(VisibleWindow primary, VisibleWindow other, LayoutAttention recent)
+        bool IsVisibleReference(VisibleWindow primary, VisibleWindow other, LayoutAttention recent)
         {
-            if (recent.Weight < .35 || context.GestureAnchor != 0 &&
-                !context.HasRecentInput(other.Window.Handle) && recent.Association < .35) return false;
+            if (context.GestureAnchor != 0 && !context.HasRecentInput(other.Window.Handle)) return false;
             var a = primary.Window.VisualRect; var b = other.Window.VisualRect;
             double overlapRatio = a.Intersect(b).Area / (double)Math.Max(1, Math.Min(a.Area, b.Area));
-            double independentArea = 1 - overlapRatio;
-            double coVisible = Math.Min(primary.VisibleRatio, other.VisibleRatio) * independentArea;
-            double comparisonEvidence = Math.Max(recent.Association, Math.Max(recent.Input, recent.Dwell * recent.Recency));
-            // 修复二次方遮挡悖论：当刚活跃交互过的工作窗被新唤起的前台窗遮挡 45%~85% 时，高遮挡恰恰是急需并排解救的信号而非否定配对的理由。
-            // 松手只授权这次操作；仅停留也不足以授权移动邻窗。
+            double coVisible = Math.Min(primary.VisibleRatio, other.VisibleRatio) * (1 - overlapRatio);
+            double activity = Math.Max(recent.Input, recent.Dwell * recent.Recency);
+            // 两窗没有足够往返时，才用共同露出、距离与实际使用推测参照。刚被盖住的活跃窗也可能需要重新露出。
             bool freshlyOccludedActivePeer = context.IsWorkspaceObservation && context.GestureAnchor == 0 &&
-                // 刚被系统摆过的搭档，需要两窗的关联证据才能再次介入。
                 (recent.RecentSystemPlacement <= 0 || recent.Association >= .35) &&
                 recent.Weight >= .75 && recent.Input >= .50 &&
                 other.VisibleRatio is >= .15 and <= .52 && overlapRatio >= .40;
-            return freshlyOccludedActivePeer || coVisible * TaskAffinity(primary.Window, other.Window, context) * comparisonEvidence >= .35;
+            return freshlyOccludedActivePeer || coVisible * TaskAffinity(primary.Window, other.Window, context) * activity >= .35;
         }
         var passive = context.WindowHints?.Where(h => h.MediaCompanion && !h.Anchor && h.Handle != mainHandle &&
             members.Contains(h.Handle) && CanJoin(h.Handle)).Take(2).ToArray();
@@ -172,7 +167,8 @@ internal static partial class IntentLayoutPlanner
 
     private static bool TaskSafe(VisibleWindow[] windows, RectI[] original, Candidate candidate,
         RectI area, TidyOptions options, TaskLayoutContext context, WindowSnapshot[]? obstacles = null,
-        OcclusionMetrics.Exposure[]? beforeExposure = null, AttentionTarget[]? goals = null, WindowLayoutObjective[]? objectives = null)
+        OcclusionMetrics.Exposure[]? beforeExposure = null, AttentionTarget[]? goals = null, WindowLayoutObjective[]? objectives = null,
+        (int Width, int Height)[]? sizeFloors = null)
     {
         if (context.IsWorkspaceObservation && !context.ExplicitArrange && context.GestureAnchor == 0 &&
             context.Focus is { OpeningResidentLeft: null } orderedFocus && goals != null)
@@ -243,11 +239,8 @@ internal static partial class IntentLayoutPlanner
                  b.Top < area.Top || b.Bottom > area.Bottom))) return false;
             if (window.IsTopmost && b != a) return false;
             if ((!window.IsResizable || !context.Preferences.AllowUsefulResize) && (b.Width != a.Width || b.Height != a.Height)) return false;
-            var sizeFloor = context.MinimumSize(window.Handle);
-            if (window.IsResizable && ((sizeFloor.Width > 0 && b.Width < Math.Min(a.Width, sizeFloor.Width)) ||
-                (sizeFloor.Height > 0 && b.Height < Math.Min(a.Height, sizeFloor.Height)))) return false;
-            if (window.IsResizable && (b.Width < Math.Min(a.Width, Math.Min(options.MinimumWidth * window.Dpi / 96.0, area.Width)) ||
-                b.Height < Math.Min(a.Height, Math.Min(options.MinimumHeight * window.Dpi / 96.0, area.Height)))) return false;
+            var sizeFloor = sizeFloors?[i] ?? context.MinimumLayoutSize(window, options);
+            if (window.IsResizable && (b.Width < sizeFloor.Width || b.Height < sizeFloor.Height)) return false;
             // A near-maximized draft is not a measured readability requirement. Use the
             // finite content-scale prior for shrinking large drafts; fixed/native floors remain.
             var scale = window.Dpi / 96.0;
@@ -286,8 +279,7 @@ internal static partial class IntentLayoutPlanner
                     usefulWidth = Math.Min(usefulWidth, a.Width - viewport.Width + picture.Width);
                     usefulHeight = Math.Min(usefulHeight, a.Height - viewport.Height + picture.Height);
                 }
-                // 松手补正已经受拖动方向和吸附半径约束。保住原生最小尺寸和实际露出的内容，
-                // 普通整理的舒适宽度不能把几像素的缩放补正一并挡掉。
+                // 松手目标已经核对用户刚调整的轴。保住实际露出的内容，让已学到的宽高能在落点生效。
                 bool shrinksReadableArea = !gestureEndpoint && (b.Width + 3 < usefulWidth || b.Height + 3 < usefulHeight);
                 bool revealsSubstantialContent = before.CenterVisible < .85 && after.CenterVisible >= before.CenterVisible + .15 &&
                     after.Visible * b.Area > before.Visible * a.Area;

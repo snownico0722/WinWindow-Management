@@ -110,6 +110,8 @@ public sealed record LayoutAttention(double Recency, double Dwell, double Input,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RectI? RestoreFrame = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double RecentSystemPlacement = 0)
 {
+    // Association 来自与本轮主窗的直接切换。只在对方近期确实收到输入或持续使用时采用这条关系。
+    internal double SharedUse => Association * Math.Max(Input, Dwell * Recency);
     public double Weight => Foreground ? 1 : Math.Clamp(Recency * (.70 + .15 * Dwell) + .35 * Input, 0, 1);
 }
 

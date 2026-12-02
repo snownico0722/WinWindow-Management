@@ -574,16 +574,21 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                         opening.ResidentLeft ? "opening-resident-left" : "opening-resident-right");
                 }
                 if (trigger == "automatic-gesture" && focus.Main != foreground)
+                {
+                    // 往返关联以观测时的主窗为基准；松手换了主窗，只能沿用各窗自身的输入与停留。
                     focus = new(foreground, 0, 0, "manual-gesture");
+                    attention = attention.ToDictionary(p => p.Key, p => p.Value with { Association = 0 });
+                }
                 var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
                 var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
                 var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
                 var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
-                if (trigger == "automatic-gesture" && focus.Companion == 0)
+                if ((trigger == "automatic-gesture" || explicitSmart) && focus.Main != 0 && focus.Companion == 0)
                 {
                     // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
                     var pairEvidence = new TaskLayoutContext(Focus: focus, Attention: attention, WindowHints: liveHints,
-                        Placement: learned, RulePairs: pairs, UseWorkingPairs: true, GestureAnchor: foreground);
+                        Placement: learned, RulePairs: pairs, UseWorkingPairs: true, ExplicitArrange: explicitSmart,
+                        GestureAnchor: explicitSmart ? 0 : foreground);
                     var eligible = standardWorkspace ? VisibilityAnalyzer.SelectStandardWorkspace(visibleWorkingSet) : visibleWorkingSet;
                     var resolved = IntentLayoutPlanner.ResolveWorkingPair(eligible.ToArray(), pairEvidence).Focus!;
                     if (resolved.Companion != 0)

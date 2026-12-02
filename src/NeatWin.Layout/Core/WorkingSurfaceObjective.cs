@@ -53,6 +53,10 @@ public sealed record WorkingSurfaceObjective(int Width, int Height, double Value
             }).DefaultIfEmpty(1).Max();
             // 看得久的后台窗也有工作价值；一次点击或输入法消息不会改变它的面积预算。
             var signal = ctx.Attention?.GetValueOrDefault(w.Handle);
+            // 导航保留来源窗的返回入口。同时仍在使用的第三扇参考窗需要当前露出，尤其在小屏上三窗无法同时铺开时。
+            if (g.Role == AttentionRole.Reference && ctx.Focus?.Evidence == "handoff" && signal != null &&
+                relationships.Any(r => r.Source == "recent-associated-input" && r.Purpose == null))
+                simultaneous = Math.Max(simultaneous, signal.Association * signal.Input);
             double sustained = signal == null ? 0 : signal.Recency * (.65 * signal.Dwell + .35 * signal.Association);
             double value = (g.Role == AttentionRole.Main ? .85 : .55) + .45 * Math.Clamp(sustained, 0, 1)
                 + (h?.PassiveVisual == true ? .25 : 0);

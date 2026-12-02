@@ -9,10 +9,12 @@ internal static class GestureIntentChecks
             true, id - 1, 96, (uint)id);
         var analyzer = new VisibilityAnalyzer();
         var now = DateTimeOffset.UnixEpoch.AddDays(2);
-        var history = new[] { (Id: 1, Width: 1100, Height: 800), (Id: 2, Width: 1000, Height: 700) }
-            .SelectMany(w => Enumerable.Range(1, 8).Select(i => new LayoutHabit(now.AddHours(-i),
-                IntentEvidence.ContextFor(area), $"app-{w.Id}", $"app-{3 - w.Id}", .5, w.Width / (double)area.Width,
-                0, -1, false, Height: w.Height / (double)area.Height, Edited: HorizontalEdit.Width))).ToArray();
+        LayoutHabit[] SizeHistory((int Width, int Height) main, (int Width, int Height) peer) =>
+            new[] { main, peer }.SelectMany((size, i) => Enumerable.Range(1, 8).Select(sample =>
+                new LayoutHabit(now.AddHours(-sample), IntentEvidence.ContextFor(area), $"app-{i + 1}", $"app-{2 - i}",
+                    .5, size.Width / (double)area.Width, 0, -1, false, Height: size.Height / (double)area.Height,
+                    Edited: HorizontalEdit.Width))).ToArray();
+        var history = SizeHistory((1100, 800), (1000, 700));
         foreach (int x in new[] { 179, 181 })
         {
             WindowSnapshot[] desk = [Window(1, new(x, 140, 800, 500)), Window(2, new(1090, 300, 800, 500))];
@@ -51,6 +53,80 @@ internal static class GestureIntentChecks
             check(Solve(finalSize, LayoutRoute.Smart, SmartTidyStrength.Assertive)[0].Width == 800,
                 "a width edited this gesture takes precedence over the learned width");
         }
+        var focus = new LayoutFocus(1, 0, 0);
+        var active = new LayoutAttention(1, 1, .85, 0, true);
+        foreach (int dx in new[] { 223, 224, 225 })
+        {
+            WindowSnapshot[] desktop = [Window(1, new(300, 280, 800, 500)), Window(2, new(300 + dx, 170, 800, 500))];
+            var task = new TaskLayoutContext(Focus: focus, Attention: new Dictionary<nint, LayoutAttention> { [1] = active },
+                ExplicitArrange: true);
+            var plan = LayoutDispatch.Create(LayoutRoute.ManualAlgorithm, analyzer.SelectForManualArrange(desktop, true),
+                new(), null, desktop, task);
+            var relation = plan.Groups.Single().Task!.Relations.Single();
+            var frames = TaskLayoutSession.Project(desktop, plan);
+            check(relation.Joint == relation.Parked && frames[1].VisualRect == desktop[1].VisualRect &&
+                frames[0].VisualRect.Width > desktop[0].VisualRect.Width,
+                $"manual arrange preserves the unknown stack at {dx}px offset while making room for the active window");
+        }
+
+        foreach (int gap in new[] { 20, 400 })
+        {
+            WindowSnapshot[] desktop = [Window(1, new(40, 180, 650, 500)), Window(2, new(690 + gap, 200, 650, 500))];
+            var visible = analyzer.SelectVisibleWorkingSet(desktop).ToArray();
+            var associated = new LayoutAttention(.9, .85, .85, .9, false);
+            var signals = new Dictionary<nint, LayoutAttention> { [1] = active, [2] = associated };
+            var task = new TaskLayoutContext(Focus: focus, Attention: signals, UseWorkingPairs: true, GestureAnchor: 1,
+                RecentGesture: new(1, desktop[0].VisualRect with { X = 360 }, desktop[0].VisualRect,
+                    area, ManualGestureKind.Move, [], 400, 80));
+            check(IntentLayoutPlanner.TaskAffinity(desktop[0], desktop[1], task) == 1,
+                $"spatial grouping preserves direct task evidence across a {gap}px gap");
+            var pair = IntentLayoutPlanner.ResolveWorkingPair(visible, task);
+            var entries = desktop.Select(w => (w, (string?)$"app-{w.Handle}", w.Handle.ToString())).ToArray();
+            foreach (var (mainSize, peerSize) in new[] { ((960, 620), (810, 550)), ((540, 660), (920, 430)) })
+            {
+                var habits = SizeHistory(mainSize, peerSize);
+                var bound = PlacementPreferences.Bind(entries, pair.Focus!, habits, [], now);
+                var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, pair with { Placement = bound });
+                var frames = TaskLayoutSession.Project(desktop, plan);
+                var mainFrame = frames[0].VisualRect;
+                var peerFrame = frames[1].VisualRect;
+                check(pair.Focus?.Companion == 2 && bound.Length == 2 &&
+                    (mainFrame.Width, mainFrame.Height) == mainSize && (peerFrame.Width, peerFrame.Height) == peerSize,
+                    $"release follows the current pair's recorded sizes {mainSize} and {peerSize} across a {gap}px gap");
+            }
+
+            var third = Window(3, new(740, 750, 300, 260));
+            var three = analyzer.SelectVisibleWorkingSet([.. desktop, third]).ToArray();
+            signals[3] = associated;
+            check(IntentLayoutPlanner.ResolveWorkingPair(three, task).Focus?.Companion == 0,
+                $"two plausible partners at a {gap}px gap stay ambiguous");
+            signals[3] = associated with { Association = 0 };
+            check(IntentLayoutPlanner.ResolveWorkingPair(three, task).Focus?.Companion == 2,
+                $"a nearby independent window cannot displace the associated partner at a {gap}px gap");
+            signals[2] = new(0, 0, 0, 0, false);
+            check(IntentLayoutPlanner.ResolveWorkingPair(visible, task).Focus?.Companion == 0,
+                $"distance and size history alone cannot identify a partner at a {gap}px gap");
+        }
+
+        var small = Window(1, new(580, 180, 520, 360));
+        var preferred = new PlacementPreference(1, 0, .45, 280d / area.Width, 0, -1, .94, Height: 300d / area.Height,
+            PreferCenter: false, AxisConfidence: new(0, .94, .94, 0));
+        var release = new TaskLayoutContext(Focus: focus, GestureAnchor: 1, Placement: [preferred],
+            Attention: new Dictionary<nint, LayoutAttention> { [1] = active }, RecentGesture: new(1,
+                small.VisualRect with { X = 180 }, small.VisualRect, area, ManualGestureKind.Move, [], 355, 72));
+        foreach (var floors in new WindowSizeFloor[][] { [], [new(1, 180, 120)], [new(1, 340, 0)] })
+        {
+            var task = release with { SizeFloors = floors };
+            var plan = LayoutDispatch.Create(LayoutRoute.Smart, analyzer.SelectVisibleWorkingSet([small]), new(), null, [small], task);
+            var frame = TaskLayoutSession.Project([small], plan).Single().VisualRect;
+            check(frame.Width == Math.Max(280, floors.FirstOrDefault()?.MinWidth ?? 0) && frame.Height == 300,
+                "a compact learned size applies down to the observed per-axis limit");
+        }
+        var widthOnly = release with { Placement = [preferred with { Height = 160d / area.Height,
+            AxisConfidence = new(0, .94, .1, 0) }] };
+        check(widthOnly.MinimumLayoutSize(small, new()) == (280, 220) &&
+            (release with { Placement = [] }).MinimumLayoutSize(small, new()) == (320, 220),
+            "an unknown axis retains its own fallback independently of a trusted width");
         WindowSnapshot[] stacked = [Window(1, new(180, 140, 800, 500)), Window(2, new(790, 300, 800, 500))];
         var alternating = new TaskLayoutContext(Focus: new(1, 2, 8), UseWorkingPairs: true, GestureAnchor: 1,
             PairHints: [new(1, 2, TaskRelation.Alternating)], RecentGesture: new(1, stacked[0].VisualRect with { X = 710 },

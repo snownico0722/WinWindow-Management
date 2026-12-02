@@ -81,9 +81,12 @@ internal static partial class IntentLayoutPlanner
             if (area.IsEmpty) continue;
             var monitorHandles = all.Select(v => v.Window.Handle).ToHashSet();
             bool sharedTask = taskContext is { Attention: not null, ExplicitArrange: false };
-            foreach (var group in wholeDisplay || sharedTask ? [all] : Groups(all, taskContext))
+            // 手动整理先在全屏识别主窗搭档。较远的搭档能够同组，含糊的关系也不会在空间分组后变得唯一。
+            bool resolveBeforeGrouping = taskContext.ExplicitArrange && all.Any(v => v.Window.Handle == taskContext.Focus?.Main);
+            var monitorContext = resolveBeforeGrouping ? ResolveWorkingPair(all, taskContext) : taskContext;
+            foreach (var group in wholeDisplay || sharedTask ? [all] : Groups(all, monitorContext))
             {
-                var groupContext = ResolveWorkingPair(group, taskContext);
+                var groupContext = resolveBeforeGrouping ? monitorContext : ResolveWorkingPair(group, taskContext);
                 var scene = groupContext.Scene?.Monitor == monitor.Key ? groupContext.Scene : null;
                 if (scene?.Settings?.AllowResize is bool allow)
                     groupContext = groupContext with { Profile = groupContext.Preferences with { AllowUsefulResize = allow } };
@@ -115,11 +118,11 @@ internal static partial class IntentLayoutPlanner
                 var lastRank = group[^1].Window.ZOrder;
                 var blockers = obstacles.Where(w => !monitorHandles.Contains(w.Handle) && w.ZOrder < lastRank &&
                     (!w.IsTopmost || w.VisualRect.Intersect(area).Area >= area.Area * .15)).ToArray();
+                var sizeFloors = group.Select(v => groupContext.MinimumLayoutSize(v.Window, options)).ToArray();
                 var packingAreas = localOnly || group.Length < 2 ? [area] : RectRegion.FreeRectangles(area,
                         obstacles.Where(w => !handles.Contains(w.Owner) && (w.ZOrder < lastRank || monitorHandles.Contains(w.Handle) || anchors.Contains(w.Handle)))
                             .Select(w => w.VisualRect),
-                        group.Min(v => Math.Min(v.Window.VisualRect.Width, options.MinimumWidth)),
-                        group.Min(v => Math.Min(v.Window.VisualRect.Height, options.MinimumHeight)))
+                        sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles);
                 var stackSignal = StackSignal(group, original);
@@ -219,7 +222,7 @@ internal static partial class IntentLayoutPlanner
                     AddTaskCandidates(candidates, group, original, area, task, groupContext, hint.GapPixels);
                     if (wholeDisplay)
                         foreach (var packingArea in packingAreas)
-                            AddDisplayLayouts(candidates, group, original, packingArea, task, options, groupContext, hint.GapPixels, order);
+                            AddDisplayLayouts(candidates, group, original, packingArea, task, sizeFloors, groupContext, hint.GapPixels, order);
                 }
                 if (options.RescueOffscreenWindows) AddClippedEdgeRepairs(candidates, group, original, area, groupContext, goals, order);
                 AddAccessRepairs(candidates, group, original, beforeExposure, obstacles, area, hint.GapPixels, order);
@@ -409,7 +412,7 @@ internal static partial class IntentLayoutPlanner
                         ? "layer-preserve-foreground-or-occluded" : !naturalOrder &&
                         !WindowLayerSafety.CanReorder(candidate.Order.Select(i => group[i].Window).ToArray(), desktop ?? all.Select(v => v.Window).ToArray(),
                             Enumerable.Range(0, group.Length).ToDictionary(i => group[i].Window.Handle, i => candidate.Rects[i]))
-                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands) ? "geometry-budget" :
+                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands, sizeFloors) ? "geometry-budget" :
                         HitsOutsideGroup(settled, group, original, candidate.Rects) ? "other-group" :
                         blockers.Any(w => candidate.Rects.Select((r, i) => !w.IsLocalTo(group[i].Window) && r.Intersect(w.VisualRect).Area > original[i].Intersect(w.VisualRect).Area).Any(b => b)) ? "fixed-occluder" :
                         null;
