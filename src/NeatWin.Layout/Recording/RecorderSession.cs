@@ -720,7 +720,9 @@ internal sealed partial class RecorderSession : IDisposable
             _store.Placement.Key(ExecutableIdentity.LegacyIdentity(raw.ExecutablePath, raw.ClassName), create: false) is { } exact &&
             rules.MentionsAppKey(exact))
             return exact;
-        return _store.Placement.LegacyKeys(canonical).FirstOrDefault(rules.MentionsAppKey) ?? canonical;
+        // 多个旧版本同时命中规则时，只保留已核实的规范身份。
+        var aliases = _store.Placement.LegacyKeys(canonical).Where(rules.MentionsAppKey).Take(2).ToArray();
+        return aliases is [var alias] ? alias : canonical;
     }
 
     internal Dictionary<nint, double[]>? BindCellWeights(CompiledLayoutRules rules,

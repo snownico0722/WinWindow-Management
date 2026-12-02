@@ -144,7 +144,8 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
         if (disambiguator == null) return matched.Count == 1 ? matched[0] : null;
         return disambiguator switch
         {
-            "primary" => matched.Where(w => focus?.Main != 0 ? w.Handle == focus?.Main : w.IsForeground).Take(2).ToArray() is [var only] ? only : null,
+            "primary" => matched.Where(w => focus is { Main: not 0 } ? w.Handle == focus.Main : w.IsForeground)
+                .Take(2).ToArray() is [var only] ? only : null,
             "opener" => focus?.Navigation is { Length: > 0 } nav &&
                 matched.Where(w => nav.Any(h => h.Source == w.Handle) && nav[^1].Target != w.Handle).Take(2).ToArray() is [var src] ? src : null,
             "opened" => focus?.Navigation is { Length: > 0 } nav &&

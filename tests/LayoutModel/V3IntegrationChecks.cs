@@ -82,6 +82,7 @@ internal static class V3IntegrationChecks
               bound is [{ Window: 1, Width: .625, Height: not null }] && rules.BindCellWeights(twins, focus)?[1][15] > .80 &&
               rules.Bind(twins, focus: focus).Length == 1 &&
               rules.Bind(twins, focus: clipboard).Length == 0 &&
+              CompiledLayoutRules.Resolve(twins, MainKey, null, uses: null, disambiguator: "primary")?.Handle == 1 &&
               rules.BindSlots([(main, MainKey), (main with { Handle = 2 }, MainKey)], focus).Length == 0,
             "v8 bands preserve in-band geometry and bind confirmed pairs and heatmaps only to distinguishable twins");
         var sceneContext = ctx with { Focus = focus, Rules = rules,
