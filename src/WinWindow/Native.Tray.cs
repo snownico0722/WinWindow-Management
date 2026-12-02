@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows.Media;
 
 namespace WinWindow;
 
@@ -58,8 +57,6 @@ internal static partial class Native
     [DllImport("user32.dll")] private static extern bool SetMenuDefaultItem(nint menu, uint item, bool byPosition);
     [DllImport("user32.dll")]
     private static extern uint TrackPopupMenuEx(nint menu, uint flags, int x, int y, nint owner, nint parameters);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern nint LoadIconW(nint module, nint resource);
     [DllImport("user32.dll")]
     private static extern nint CreateIconFromResourceEx(byte[] bits, uint size, bool icon, uint version, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
@@ -107,8 +104,6 @@ internal static partial class Native
         byte[] image = reader.ReadBytes((int)length);
         return CreateIconFromResourceEx(image, (uint)image.Length, true, 0x00030000, width, height, 0);
     }
-
-    internal static ImageSource? StockIcon(int resource) => CopyIcon(LoadIconW(0, resource));
 
     internal static bool AddTrayIcon(nint window, nint icon)
     {
