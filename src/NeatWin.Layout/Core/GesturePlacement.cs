@@ -37,16 +37,13 @@ internal sealed record GesturePlacement(RectI Release, bool EditedWidth, bool Ed
             context.PairHints?.Any(p => p.Relation == TaskRelation.Alternating &&
                 (p.First == window.Handle && p.Second == peer || p.Second == window.Handle && p.First == peer)) == true ||
             context.Scene?.Lane != null;
-        // 单窗明显向中央工作区靠近可以补足阅读尺寸。已经适合轮流使用的叠放需要独立的尺寸证据。
-        double center = window.WorkArea.Left + window.WorkArea.Width / 2d;
-        double distance = Math.Abs(end.Left + end.Width / 2d - center);
-        bool readingMove = gesture.Kind == ManualGestureKind.Move && distance <= window.WorkArea.Width * .18 &&
-            Math.Abs(from.Left + from.Width / 2d - center) - distance >= window.WorkArea.Width * .10;
+        // 到达某个坐标只说明用户选择了落点。连续阅读来自本窗的实际滚动，尺寸也可由历史或用途独立给出。
+        bool reading = gesture.Kind == ManualGestureKind.Move && context.InstanceUses?.GetValueOrDefault(window.Handle) == "reading";
         bool workingPeer = peer != 0 && !alternate && visible.Any(v => v.Window.Handle == peer &&
             v.Window.MonitorHandle == window.MonitorHandle && v.Window.WorkArea == window.WorkArea && v.Window.IsManageable) &&
             context.WindowHints?.Any(h => h.Handle == peer && (h.PassiveVisual || h.MediaCompanion)) != true &&
             context.Scene?.PrefersGlance(peer, context) != true;
-        if (!sizeEvidence && !workingPeer && !(readingMove && !alternate)) return context with { ReleaseIntent = null };
+        if (!sizeEvidence && !workingPeer && !(reading && !alternate)) return context with { ReleaseIntent = null };
         return context with { ReleaseIntent = new(end, from.Width != end.Width, from.Height != end.Height,
             gesture.Kind != ManualGestureKind.Move && (workingPeer || preference is { PositionConfidence: >= .4 })) };
     }

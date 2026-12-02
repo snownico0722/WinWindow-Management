@@ -271,11 +271,11 @@ internal static partial class IntentLayoutPlanner
         if (main < 0) main = 0;
         var peer = Array.FindIndex(windows, w => w.Window.Handle == context.Focus?.Companion);
         var pref = context.Placement?.FirstOrDefault(p => p.Window == windows[main].Window.Handle);
-        if (peer < 0 && pref is { PreferCenter: true, Partner: not 0 })
+        if (peer < 0 && pref is { Partner: not 0 } && (pref.PreferCenter || pref.InnerOverlap.HasValue))
             peer = Array.FindIndex(windows, w => w.Window.Handle == pref.Partner);
         if (peer < 0)
         {
-            var mirror = context.Placement?.Where(p => p.Partner == windows[main].Window.Handle && p.PositionConfidence >= .4)
+            var mirror = context.Placement?.Where(p => p.Partner == windows[main].Window.Handle && Math.Max(p.PositionConfidence, p.OverlapConfidence) >= .4)
                 .OrderByDescending(p => p.Confidence).FirstOrDefault();
             if (mirror != null) peer = Array.FindIndex(windows, w => w.Window.Handle == mirror.Window);
         }
@@ -322,7 +322,7 @@ internal static partial class IntentLayoutPlanner
         if (windows.Length is < 2 or > 8) return;
         var profile = context.Preferences;
         // Pair/block proposals complete a rough relationship; no mandatory template.
-        if (windows.Length == 2 && !relations[0].SameColumn && (relations[0].Joint >= .5 ||
+        if (windows.Length == 2 && (relations[0].Joint >= .5 ||
             windows.Any(v => context.WindowHints?.Any(h => h.Handle == v.Window.Handle && h.UsefulWidthDip is > 0 and <= 4000) == true)))
         {
             var left = CenterX(original[0]) <= CenterX(original[1]) ? 0 : 1;

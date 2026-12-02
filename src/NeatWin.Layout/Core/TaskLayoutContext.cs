@@ -168,12 +168,13 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
             double vertical = preference.HeightConfidence * (1 - (correction.Height?.Cost(rect.Height, height) ?? 0));
             // 老记录的区域置信度继承位置证据。独立验证过的露出区域保留，回拖约束仍决定是否可以移动。
             double region = preference.RevealedCell < 0 ? 0 : preference.AxisConfidence?.Region ?? position;
-            double confidence = Math.Max(region, Math.Max(position, Math.Max(horizontal, vertical)));
+            double depth = preference.OverlapConfidence * (1 - (correction.X?.Cost(rect.X, x) ?? 0));
+            double confidence = Math.Max(depth, Math.Max(region, Math.Max(position, Math.Max(horizontal, vertical))));
             if (confidence >= .40)
-                revised.Add(preference with { Confidence = confidence, AxisConfidence = new(position, horizontal, vertical, region),
+                revised.Add(preference with { Confidence = confidence, AxisConfidence = new(position, horizontal, vertical, region, depth),
                     PreferCenter = position >= .40, PreferWidth = horizontal >= .40, Height = vertical >= .40 ? preference.Height : null,
-                    Partner = position >= .40 || region >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
-                    RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = position >= .40 ? preference.InnerOverlap : null });
+                    Partner = position >= .40 || region >= .40 || depth >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
+                    RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = depth >= .40 ? preference.InnerOverlap : null });
         }
         return this with { Placement = revised.ToArray() };
     }

@@ -614,7 +614,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 }
                 liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
                     window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
-                    reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile);
+                    reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile, instanceUses);
                 liveHints = _browser.Bind(snapshot, liveHints, firstPlacement ? front!.Handle : 0);
                 if (liveHints.Any(h => h.InitialTextPlacement)) initialReading = reading;
                 if (_useImportedPlacement && _lastRules != null && !ReferenceEquals(rules, _lastRules))

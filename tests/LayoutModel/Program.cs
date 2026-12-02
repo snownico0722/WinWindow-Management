@@ -25,6 +25,7 @@ ContinuingLayoutChecks.Run(Check);
 GeneralLayoutChecks.Run(Check);
 GesturePreviewChecks.Run(Check);
 GestureIntentChecks.Run(Check);
+AttentionBehaviorChecks.Run(Check);
 StandardWorkspaceChecks.Run(Check);
 SurfaceAndSolverV4Checks.Run(Check);
 var home = new RectI(560, 100, 810, 700);
@@ -285,7 +286,7 @@ Check(LayoutHabits.Observe(gesture with { Outcome = "automation" }) == null &&
     Check(widthOnly is { PreferWidth: true, PreferCenter: false, Width: > .299 and < .301 } &&
         recorded.ApplyToReplay(new()).Placement!.Single() is { PreferWidth: true, PreferCenter: false } &&
         Learned(resizes.Select((s, i) => s with { Width = i % 2 == 0 ? .30 : .80 })) == null &&
-        Learned(positionVotes.Select((s, i) => s with { Center = i % 2 == 0 ? .35 : .65 })) == null,
+        Learned(positionVotes.Select((s, i) => s with { Center = i % 2 == 0 ? .35 : .65 })) is { PreferCenter: false, PreferWidth: false, InnerOverlap: not null },
         "only a repeated selected axis becomes a preference; incompatible uses do not create a fictitious intermediate position or width");
     Check(Learned(positionVotes.Select(s => s with { Edited = null })) is { PreferCenter: true, PreferWidth: false } &&
         Learned(positionVotes.Select(s => s with { Corrected = false })) == Learned(positionVotes),
@@ -462,10 +463,10 @@ var threeWins = new[] { Window(1, home), Window(2, home with { X = 600 }), Windo
 Check(markov.Resolve(threeWins, 14_500) is { Main: 1, Companion: 2 },
     "transient Alt+Tab pass-throughs are collapsed and recent active pair wins");
 
-// 2. Bidirectional habit learning + >0.40 overlap clamping (no cliff drop to null).
+// 2. Bidirectional habit learning preserves the chosen overlap.
 var stationaryLeft = Window(1, new(0, 100, 1120, 780));
 var draggedRightBefore = Window(2, new(450, 100, 1120, 780));
-var draggedRightAfter = Window(2, new(800, 100, 1120, 780)); // ~28.6% overlap, later test 42% clamped to 40%
+var draggedRightAfter = Window(2, new(800, 100, 1120, 780));
 var biStart = Frame([stationaryLeft, draggedRightBefore]);
 var biEnd = Frame([stationaryLeft, draggedRightAfter]);
 var biGesture = new WindowAdjustmentObservation(now, "bi", 2, draggedRightBefore.VisualRect, draggedRightAfter.VisualRect,
@@ -477,9 +478,9 @@ var biSamples = Array.Empty<LayoutHabit>();
 for (int d = 1; d <= 4; d++)
     biSamples = LayoutHabits.Add(biSamples, biHabit with { Time = now.AddDays(d), InnerOverlap = .43 });
 var mirrorPref = LayoutHabits.Resolve(biSamples, stationaryLeft, "app-1", "app-2", 2, now.AddDays(5));
-var directClamped = LayoutHabits.Resolve(biSamples, draggedRightAfter, "app-2", "app-1", 1, now.AddDays(5));
-Check(mirrorPref is { Order: < -.9, InnerOverlap: .40 } && directClamped is { Order: > .9, InnerOverlap: .40 },
-    "mirror habit resolves stationary main side/width and clamps 43% overlap to 40% instead of dropping");
+var directDepth = LayoutHabits.Resolve(biSamples, draggedRightAfter, "app-2", "app-1", 1, now.AddDays(5));
+Check(mirrorPref is { Order: < -.9, InnerOverlap: .43 } && directDepth is { Order: > .9, InnerOverlap: .43 },
+    "both partners recover the same chosen overlap depth and opposite sides");
 
 // 3. Authorized high overlap (0.35..0.40) beats zero-overlap columns without slope inversion.
 var wideArea = new RectI(0, 0, 2560, 1380);

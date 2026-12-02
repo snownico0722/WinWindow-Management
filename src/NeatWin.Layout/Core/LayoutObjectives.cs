@@ -56,6 +56,7 @@ internal static partial class IntentLayoutPlanner
                 (h.Second == windows[i].Window.Handle && h.First == windows[j].Window.Handle));
             var dx = Math.Abs(CenterX(a) - CenterX(b)) / Math.Max(1, Math.Min(a.Width, b.Width));
             var topDifference = Math.Abs(a.Top - b.Top) / (windows[i].Window.Dpi / 96.0);
+            // 现有列只提供一个可选摆法，不排除并读候选，也不给对齐额外奖励。
             var column = dx < .3 && topDifference >= 20 && a.HorizontalOverlapRatio(b) >= .65;
             // 窗口的错位和遮挡描述当前摆法。没有任务证据时，并读和轮用都只保留相同的弱权重。
             double joint = .35, parked = .35;
@@ -79,6 +80,13 @@ internal static partial class IntentLayoutPlanner
                 // 往返说明两窗都重要。已有边缘叠放也支持“轮流使用”；不能用切换次数独自证明同时阅读。
                 if (purpose == null && focus.Switches >= 2)
                     parked = Math.Max(parked, Math.Min(.85, .25 + a.Intersect(b).Area / (double)Math.Max(1, Math.Min(a.Area, b.Area))));
+                if (focus.Evidence == "learned-working-pair" && purpose == null)
+                {
+                    // 历史位置只确定搭档。要增加同时阅读的权重，还要看到对方在本轮被共同使用。
+                    nint peerHandle = focus.Companion;
+                    joint = Math.Max(.35, context.Attention?.GetValueOrDefault(peerHandle)?.SharedUse ?? 0);
+                    parked = .35;
+                }
                 source = focus.Evidence;
                 uncertainty = configured ? .10 : focus.Switches > 0 ? coVisible ? .24 : .38 : .40;
             }

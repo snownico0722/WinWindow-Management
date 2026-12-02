@@ -53,7 +53,7 @@ internal static partial class IntentLayoutPlanner
         // A persistent placement prior needs fresh evidence to participate in this task.
         bool CanJoin(nint handle) => context.Attention == null ||
             handle == mainHandle || context.HasRecentInput(handle);
-        var learned = context.Placement?.Where(p => p.PositionConfidence >= .4 && p.Partner != 0 &&
+        var learned = context.Placement?.Where(p => Math.Max(p.PositionConfidence, p.OverlapConfidence) >= .4 && p.Partner != 0 &&
             (mainHandle == 0 || p.Window == mainHandle || p.Partner == mainHandle) &&
             CanJoin(p.Window) && CanJoin(p.Partner) &&
             windows.Any(w => w.Window.Handle == p.Window) && windows.Any(w => w.Window.Handle == p.Partner))
@@ -514,7 +514,7 @@ internal static partial class IntentLayoutPlanner
             var a = candidate.Rects[r.First]; var b = candidate.Rects[r.Second];
             var oa = original[r.First]; var ob = original[r.Second];
             var choice = PairPreferenceFor(windows[r.First].Window.Handle, windows[r.Second].Window.Handle, context);
-            if (choice != null) pairCost += PairPlacementCost(a, b, oa, ob, area, choice);
+            if (choice != null) pairCost += PairPlacementCost(a, b, oa.Width + ob.Width > area.Width, choice);
             // 启用并读时，深叠会盖住后窗实际正在看的部分。交替使用和监看已经由各自的内容、切回尺寸与入口计价。
             if (r.Purpose is not ("alternate" or "keep-in-view") && r.Joint > r.Parked &&
                 oa.Intersect(ob).Area >= .50 * Math.Max(oa.Area, ob.Area))
@@ -536,13 +536,18 @@ internal static partial class IntentLayoutPlanner
             var preserveHorizontalOrder = oa.Intersect(ob).Area < .50 * Math.Min(oa.Area, ob.Area);
             if ((choice?.Order ?? 0) == 0 && preserveHorizontalOrder && Math.Abs(dx) > .20 * Math.Min(oa.Width, ob.Width) &&
                 dx * (CenterX(a) - CenterX(b)) < 0) continuity += 1.8 * r.Affinity;
-            if (r.SameColumn)
-            {
-                continuity += Math.Max(0, Math.Abs(CenterX(a) - CenterX(b)) / Math.Max(1, Math.Min(a.Width, b.Width)) - .30) * 2 * r.Affinity;
-                if (Math.Abs(dy) > 20 * windows[r.First].Window.Dpi / 96.0 && dy * (CenterY(a) - CenterY(b)) < 0) continuity += 1.2 * r.Affinity;
-            }
             var oldDistance = Math.Sqrt(dx * dx + dy * dy);
             var newDistance = Math.Sqrt(Math.Pow(CenterX(a) - CenterX(b), 2) + Math.Pow(CenterY(a) - CenterY(b), 2));
+            // 缺少任务观察时，后窗标题露出而正文叠放，提供了一个原地切回的入口。
+            // 只为拆散已有入口计价；完全盖住的后窗没有这份收益。已有注意力目标时由实际任务计价。
+            if (goals == null && r.Source == "unknown-task" && choice?.Overlap == null)
+            {
+                int rear = windows[r.First].Window.ZOrder > windows[r.Second].Window.ZOrder ? r.First : r.Second;
+                var seen = beforeExposure[rear];
+                double accessibleStack = Math.Max(0, seen.AccessWidth / (double)Math.Max(1, original[rear].Width) - seen.Visible);
+                double span = Math.Max(1, Math.Min(Math.Min(oa.Width, ob.Width), Math.Min(oa.Height, ob.Height)));
+                continuity += profile.SpatialContinuityWeight * accessibleStack * Math.Max(0, newDistance - oldDistance) / span;
+            }
             // Proximity compatibility is task-dependent, not 'closer is always better'.
             var separation = newDistance / Math.Max(1, Math.Min(area.Width, area.Height));
             if (context.Calibration is { } calibration && calibration.Matches(area, windows[r.First].Window.Dpi))

@@ -264,22 +264,6 @@ internal static class AttentionLayout
                 return "single-window-already-comfortable";
             return null;
         }
-        // 单向切入已经清晰可见（>= 95%）的前台窗且伴随窗仍保留 >= 56% 可读露出时，在尚未形成高频互切（Switches < 4）前不推挤后台窗口。
-        if (group.Length == 2 && context.Focus is { Switches: < 4 } lightSwitch &&
-            (context.WorkspaceCause & activation) != 0 && (context.WorkspaceCause & ~activation) == 0 &&
-            context.VideoHint == null && context.Placement?.Any(p => p.Confidence >= .40) != true)
-        {
-            int fgIdx = Array.FindIndex(group, v => v.Window.IsForeground && v.Window.Handle == lightSwitch.Main);
-            if (fgIdx >= 0)
-            {
-                int peerIdx = 1 - fgIdx;
-                var fgRect = group[fgIdx].Window.VisualRect;
-                var peerRect = group[peerIdx].Window.VisualRect;
-                if (fgRect.Intersect(area) == fgRect && peerRect.Intersect(area) == peerRect &&
-                    exposed[fgIdx].Visible >= .95 && exposed[peerIdx].Visible >= .56)
-                    return "companion-already-sufficiently-visible";
-            }
-        }
         // 在两个居中窗之间切回一次，可能只是翻回刚才看的内容。两边都有输入，或多次切换且各自有停留，才有更强的并排使用证据。
         if (group.Length == 2 && context.Focus is { Evidence: "recent-switch-pair" } focus &&
             !(focus.Companion != 0 && (group.All(v => context.Attention?.GetValueOrDefault(v.Window.Handle)?.Input >= .35) ||
