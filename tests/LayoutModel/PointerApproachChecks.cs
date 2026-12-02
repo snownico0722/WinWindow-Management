@@ -114,9 +114,9 @@ internal static class PointerApproachChecks
             observed.BeforePress(1059, out var issued) is { Window: 2 } && issued == 1058,
             "the live guard starts on publication and only a strictly later press credits that publication");
         observed.Update(new(380, 250), 1070, desktop, 1075);
-        check(observed.BeforePress(1074, out _) == null &&
+        check(observed.BeforePress(1074, out issued) is { Tick: 1050 } && issued == 1058 &&
             observed.BeforePress(1076, out issued) is { Tick: 1070 } && issued == 1058,
-            "a timely same-target update preserves first publication; a late-delivered earlier press abstains");
+            "a delayed press uses the last publication before it while a timely update preserves first publication");
         observed.Update(new(380, 250), 1090, desktop, 1095);
         check(observed.BeforePress(1100, out issued) is { Tick: 1070 } && issued == 1058 &&
             observed.Current(1140) == null && observed.BeforePress(1140, out _) == null,
@@ -127,8 +127,11 @@ internal static class PointerApproachChecks
         check(observed.BeforePress(1182, out _) == null &&
             observed.BeforePress(1183, out issued) is { Window: 2, Tick: 1179 } && issued == 1182,
             "a new approach after an expired interval starts a fresh publication streak after enough samples");
+        observed.Update(new(411, 250), 1195, [front, cover, .. desktop.Skip(1)], 1198);
+        check(observed.BeforePress(1197, out _) is { Window: 2 } && observed.BeforePress(1199, out _) == null,
+            "a later revocation cannot erase an earlier valid forecast or revive it after revocation");
         observed.Clear();
-        check(observed.Current(1184) == null && observed.BeforePress(1184, out _) == null,
+        check(observed.Current(1200) == null && observed.BeforePress(1197, out _) == null,
             "clearing the observer invalidates both live layout protection and click accounting");
     }
 }

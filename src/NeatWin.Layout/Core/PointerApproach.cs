@@ -49,6 +49,8 @@ internal sealed class PointerApproach
     // 跨较长采样缺口不能可靠区分变速与消息线程阻塞。与滚动轨迹窗口分开限制。
     private const int MaxSampleGapMs = 65;
     private readonly PointerPathSample[] _path = new PointerPathSample[16];
+    private readonly Queue<Publication> _publications = new(16);
+    private readonly record struct Publication(long Tick, PointerAim? Aim, int ValidFor, long FirstIssued);
     private int _count;
     private PointerAim? _published;
     private long _publishedAt, _firstIssued;
@@ -60,6 +62,7 @@ internal sealed class PointerApproach
     {
         _count = 0;
         _published = null;
+        _publications.Clear();
     }
 
     internal void Update(PointI point, long sampleTick, IReadOnlyList<WindowSnapshot> desktop) =>
@@ -77,11 +80,12 @@ internal sealed class PointerApproach
         }
         bool duplicate = _count > 0 && point == _path[_count - 1].Point;
         if (duplicate && _published == null) return;
+        bool hadAim = _published != null;
         Sample(point, sampleTick);
         var aim = Predict(desktop, sampleTick);
         // 真实预测完成后才记发布时间。比较点按时间时不能把求解耗时算作提前量。
         long publishedTick = replayPublication ?? Environment.TickCount64;
-        if (publishedTick < sampleTick || _published != null && publishedTick < _publishedAt)
+        if (publishedTick < sampleTick || _publications.Count > 0 && publishedTick < _publishedAt)
         {
             Clear();
             return;
@@ -91,15 +95,23 @@ internal sealed class PointerApproach
         if (aim == null || publishedTick - aim.Tick > lifetime || duplicate && aim != _published)
         {
             _published = null;
+            if (hadAim) RememberPublication(publishedTick);
             return;
         }
         if (duplicate) return; // 重复查询可以撤销失效证据，但不能发出一张新预测或延长有效期。
         var previous = Current(publishedTick);
         if (previous == null || previous.Window != aim.Window || previous.ProcessId != aim.ProcessId)
             _firstIssued = publishedTick;
-        _publishedAt = publishedTick;
         _validFor = lifetime;
         _published = aim;
+        RememberPublication(publishedTick);
+    }
+
+    private void RememberPublication(long tick)
+    {
+        _publishedAt = tick;
+        if (_publications.Count == 16) _publications.Dequeue();
+        _publications.Enqueue(new(tick, _published, _validFor, _firstIssued));
     }
 
     internal long Expires(PointerAim aim) => aim.Tick + _validFor + 1;
@@ -109,10 +121,20 @@ internal sealed class PointerApproach
 
     internal PointerAim? BeforePress(long tick, out long? firstIssued)
     {
-        // 入队的按下事件可能晚于后续采样才派发。宁可缺测，也不回推一次未在点击前发布的预测。
-        var aim = tick > _publishedAt ? Current(tick) : null;
-        firstIssued = aim == null ? null : _firstIssued;
-        return aim;
+        // 回调晚到时读取按下前真实发布过的最后状态。撤销记录也参加查询，避免旧预测复活。
+        Publication? before = null;
+        foreach (var publication in _publications)
+        {
+            if (publication.Tick >= tick) break;
+            before = publication;
+        }
+        if (before is { Aim: { } aim } known && tick - aim.Tick <= known.ValidFor)
+        {
+            firstIssued = known.FirstIssued;
+            return aim;
+        }
+        firstIssued = null;
+        return null;
     }
 
     internal void Sample(PointI point, long tick)
@@ -122,7 +144,11 @@ internal sealed class PointerApproach
             var last = _path[_count - 1];
             if (tick < last.Tick) Clear();
             else if (point == last.Point) return; // 悬停不能续期，也不证明打算点击。
-            else if (tick == last.Tick || tick - last.Tick > MaxSampleGapMs) Clear();
+            else if (tick == last.Tick || tick - last.Tick > MaxSampleGapMs)
+            {
+                _count = 0;
+                _published = null;
+            }
         }
         if (_count == _path.Length)
         {

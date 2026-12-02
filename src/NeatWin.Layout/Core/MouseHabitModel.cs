@@ -66,7 +66,6 @@ internal sealed class MouseStroke
     private long _polled;
     internal bool Started => _samples.Count >= 2;
     internal PointerPathSample? First => Started ? _samples[0] : null;
-    internal PointerPathSample? Last => Started ? _samples[^1] : null;
     internal PointI? CursorAt(long tick) => _previous is { } last && tick - last.Tick is >= 0 and <= 65 ? last.Point : null;
     internal void Clear()
     {
@@ -107,22 +106,36 @@ internal sealed class MouseStroke
 
     internal (PointerPathSample[] Samples, double Travel, bool Compacted)? Before(long tick)
     {
-        int count = _samples.Count;
-        while (count > 0 && _samples[count - 1].Tick >= tick) count--;
+        int count = SampleCountAt(tick, beforePress: true);
         if (count < 2) return null;
         double length = _length;
         for (int i = _samples.Count - 1; i >= count; i--) length -= Distance(_samples[i - 1].Point, _samples[i].Point);
         return (_samples.GetRange(0, count).ToArray(), length, _compactions != 0);
     }
 
-    internal MouseMotionFeatures? Features(long now, uint dpi, double nearTarget)
+    private int SampleCountAt(long tick, bool beforePress)
     {
-        if (Last is not { } last || now < last.Tick || now - _polled > 65 || now - last.Tick > QuietMs * 2) return null;
-        int start = _samples.Count - 1;
+        int count = _samples.Count;
+        while (count > 0)
+        {
+            long sampled = _samples[count - 1].Tick;
+            if (sampled < tick || !beforePress && sampled == tick) break;
+            count--;
+        }
+        return count;
+    }
+
+    internal MouseMotionFeatures? Features(long now, uint dpi, double nearTarget, bool beforePress = false)
+    {
+        // 点击回调可能晚于定时采样。特征和录制轨迹使用同一个按下前缀。
+        int lastIndex = SampleCountAt(now, beforePress) - 1;
+        if (lastIndex < 2 || now - _polled > 65) return null;
+        var last = _samples[lastIndex];
+        if (now - last.Tick > QuietMs * 2) return null;
+        int start = lastIndex;
         // On settling, retain the last measured approach so the idle signal can decay it.
         while (start > 0 && last.Tick - _samples[start - 1].Tick <= FeatureWindowMs &&
             _samples[start].Tick - _samples[start - 1].Tick <= 65) start--;
-        int lastIndex = _samples.Count - 1;
         if (lastIndex - start < 2) return null;
         double scale = Math.Max(96u, dpi) / 96d;
         double travel = 0, previousSpeed = 0, terminalSpeed = 0;

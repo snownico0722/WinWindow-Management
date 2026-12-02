@@ -28,6 +28,28 @@ internal static class MouseHabitChecks
         check(near.Reach is >= 0 && moved.Reach > near.Reach,
             "learned radii softly price actual reach to exposed zones");
 
+        var left = new RectI(150, 110, 740, 620);
+        var right = new RectI(740, 140, 680, 600);
+        WindowSnapshot[] pair =
+        [
+            new(1, left, left, work, 1, default, true, true, true, 0, 96, 41),
+            new(2, right, right, work, 1, default, true, false, true, 1, 96, 42),
+        ];
+        var view = new VisibilityAnalyzer().SelectForManualArrange(pair, true);
+        TaskLayoutContext alternating = new(Focus: new(1, 2, 3, "recent-switch-pair"), UseWorkingPairs: true,
+            PairHints: [new(1, 2, TaskRelation.Alternating)])
+        { IsWorkspaceObservation = true, MousePoint = new(235, 345) };
+        IntentLayoutPlan Run(TaskLayoutContext context) => LayoutDispatch.Create(LayoutRoute.Smart, view, new(), null, pair, context);
+        var shortRadius = new MouseHabitProfile(100, 420);
+        var longRadius = new MouseHabitProfile(900, 1250);
+        var shortGroup = Run(alternating with { MouseProfile = shortRadius }).Groups.Single();
+        double KeepSwitching(LayoutGroupTrace group) => group.Candidates.Single(c => c.Kind == "keep").Breakdown!.Switching;
+        check(shortGroup.Task?.Relations.Single() is { Joint: 0, Integrated: 0, Parked: > 0 } &&
+            KeepSwitching(shortGroup) > KeepSwitching(Run(alternating with { MouseProfile = longRadius }).Groups.Single()) &&
+            KeepSwitching(Run(alternating).Groups.Single()) ==
+            KeepSwitching(Run(alternating with { MouseProfile = shortRadius, MousePoint = null }).Groups.Single()),
+            "an actual alternating pair pays for learned return distance while a missing source point retains the old cost");
+
         var stroke = new MouseStroke();
         for (int i = 0; i <= 32; i++) stroke.Observe(new(22 + 7 * i, 240), 1000 + 16 * i);
         var evidence = stroke.Before(1520);
@@ -36,6 +58,14 @@ internal static class MouseHabitChecks
         stroke.Observe(new(268, 240), 1610);
         check(stroke.Features(1610, 96, 0) == null && stroke.Before(1620)?.Samples[0].Tick == 1000,
             "a sampling gap censors real-time velocity without deleting the start of the observed stroke");
+        var queuedClick = new MouseStroke();
+        for (int i = 0; i < 3; i++) queuedClick.Observe(new(200 + 18 * i, 290 + 7 * i), 2000 + 16 * i);
+        var before = queuedClick.Features(2048, 96, .74, beforePress: true);
+        queuedClick.Observe(new(370, 410), 2048);
+        queuedClick.Observe(new(427, 415), 2064);
+        check(before is { NearTarget: .74 } && queuedClick.Features(2048, 96, .74, beforePress: true) == before &&
+            queuedClick.Before(2048)?.Samples.Length == 3 && queuedClick.Features(2048, 96, .74) != before,
+            "late click features use the same physical pre-press samples as the recorded path");
 
         var current = new WindowSnapshot(1, frame, frame, work, 1, default, true, true, true, 0, 96, 41);
         var ctx = new TaskLayoutContext { IsWorkspaceObservation = true, MousePhase = hold, MouseProfile = profile,

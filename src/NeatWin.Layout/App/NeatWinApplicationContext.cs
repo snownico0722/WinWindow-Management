@@ -161,7 +161,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         {
             var aim = _pointerApproach.BeforePress(tick, out var issued);
             _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued,
-                _mouseStroke, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin, ReadMouseMotion(tick, _pointerDesktop.Desktop));
+                _mouseStroke, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin,
+                ReadMouseMotion(tick, _pointerDesktop.Desktop, beforePress: true));
             _workspaceMonitor.InputResumed(tick);
         };
         _autoTidyManager.TaskInput += (target, pid, now, click) =>
@@ -256,12 +257,13 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         return live.Count != 0 ? (live, _workspaceMonitor.ObservedDesktopTick) : _recorder.ObservePointerDesktop();
     }
 
-    private MouseMotionFeatures? ReadMouseMotion(long tick, IReadOnlyList<WindowSnapshot> desktop)
+    private MouseMotionFeatures? ReadMouseMotion(long tick, IReadOnlyList<WindowSnapshot> desktop, bool beforePress = false)
     {
         if (!AutomaticLayoutPolicy.UsesMouseTiming(_automaticMode) && !_recorder.TracksPointerStrokes) return null;
         var dpi = _mouseOrigin?.Dpi ?? desktop.FirstOrDefault(w => w.IsForeground)?.Dpi ?? 96;
         double near = 0;
-        if (_pointerApproach.Current(tick) is { } aim && PointerAim.Hit(desktop, aim.Point) is { } target &&
+        var forecast = beforePress ? _pointerApproach.BeforePress(tick, out _) : _pointerApproach.Current(tick);
+        if (forecast is { } aim && PointerAim.Hit(desktop, aim.Point) is { } target &&
             target.Handle == aim.Window && target.ProcessId == aim.ProcessId)
         {
             near = 1;
@@ -272,7 +274,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 if (zone >= 0) near = .4 + .6 * weights[zone] / weights.Max();
             }
         }
-        return _mouseStroke.Features(tick, dpi, near)
+        return _mouseStroke.Features(tick, dpi, near, beforePress)
             ?? (_settledMotion is { } done && tick - done.Tick is >= 0 and <= MouseStroke.QuietMs ? done.Features : null);
     }
 

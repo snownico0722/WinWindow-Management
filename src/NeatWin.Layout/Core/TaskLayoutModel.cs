@@ -572,7 +572,10 @@ internal static partial class IntentLayoutPlanner
             double? reach = mouseReach == null ? null :
                 r.First == mouseSource ? mouseReach[r.Second] :
                 r.Second == mouseSource ? mouseReach[r.First] : null;
-            switching += pointerWeight * (reach is double personalReach ? .4 * separation + .6 * personalReach : separation);
+            // 轮换和待返回的窗口也需要点回来。有已观测的落点路径时才给这段距离计价。
+            switching += reach is double personalReach
+                ? pointerWeight * (.4 * separation + .6 * personalReach) + .12 * r.Parked * personalReach
+                : pointerWeight * separation;
             continuity += r.Parked * .85 * Math.Max(0, (newDistance - oldDistance) / Math.Max(1, Math.Min(oa.Width, ob.Width)));
             uncertainty += r.Uncertainty * .04 * Math.Abs(newDistance - oldDistance) / Math.Max(1, Math.Min(area.Width, area.Height));
         }
