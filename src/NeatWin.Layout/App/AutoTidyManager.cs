@@ -625,7 +625,7 @@ internal sealed class AutoTidyManager : IDisposable
     private static RectI GetWorkArea(nint hwnd)
     {
         var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MonitorDefaultToNearest);
-        var info = new NativeMethods.MonitorInfo { Size = Marshal.SizeOf<NativeMethods.MonitorInfo>() };
+        var info = new NativeMethods.MonitorInfo();
         if (monitor != nint.Zero && NativeMethods.GetMonitorInfo(monitor, ref info))
         {
             return RectI.FromEdges(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);

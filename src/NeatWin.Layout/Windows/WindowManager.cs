@@ -81,6 +81,15 @@ public sealed partial class WindowManager
     public IReadOnlyList<WindowSnapshot> Capture()
     {
         var result = new List<WindowSnapshot>();
+        var monitorAreas = new Dictionary<nint, (RectI Bounds, RectI Work)>();
+        var processNames = new Dictionary<uint, string?>();
+        var parentNames = new Dictionary<uint, string?>();
+        // 同一次枚举内共享屏幕和进程的静态信息。每次取现场仍重新读取，各窗口的外框、层序和状态始终单独查询。
+        string? ProcessName(uint pid)
+        {
+            if (!processNames.TryGetValue(pid, out var name)) processNames[pid] = name = ResolveProcessName(pid);
+            return name;
+        }
         var foreground = NativeMethods.GetForegroundWindow();
         var shell = NativeMethods.GetShellWindow();
         var ownProcessId = (uint)Environment.ProcessId;
@@ -132,13 +141,6 @@ public sealed partial class WindowManager
                 return true;
             }
 
-            var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MonitorDefaultToNearest);
-            var monitorInfo = new NativeMethods.MonitorInfo { Size = Marshal.SizeOf<NativeMethods.MonitorInfo>() };
-            if (monitor == nint.Zero || !NativeMethods.GetMonitorInfo(monitor, ref monitorInfo))
-            {
-                return true;
-            }
-
             var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlStyle).ToInt64();
             var exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlExStyle).ToInt64();
             bool isLayered = (exStyle & NativeMethods.WsExLayered) != 0;
@@ -148,6 +150,15 @@ public sealed partial class WindowManager
                  (flags & 2) != 0 && alpha == 0))
             {
                 return true;
+            }
+
+            var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MonitorDefaultToNearest);
+            if (monitor == 0) return true;
+            if (!monitorAreas.TryGetValue(monitor, out var area))
+            {
+                var info = new NativeMethods.MonitorInfo();
+                if (!NativeMethods.GetMonitorInfo(monitor, ref info)) return true;
+                monitorAreas[monitor] = area = (ToRectI(info.Monitor), ToRectI(info.Work));
             }
 
             var maximized = IsMaximized(hwnd);
@@ -160,9 +171,9 @@ public sealed partial class WindowManager
             var clickThrough = (exStyle & NativeMethods.WsExTransparent) != 0;
             var hasCaption = (style & NativeMethods.WsCaption) == NativeMethods.WsCaption;
             var hasMaximizeBox = (style & NativeMethods.WsMaximizeBox) != 0;
-            var workArea = ToRectI(monitorInfo.Work);
+            var workArea = area.Work;
             var dpi = Math.Max(96u, NativeMethods.GetDpiForWindow(hwnd));
-            string? processName = ResolveProcessName(processId);
+            string? processName = ProcessName(processId);
             bool hasTitleText = NativeMethods.GetWindowTextLength(hwnd) > 0;
 
             // Tier 0A & Tier 0B：在采集入口剥除 18×18 事件靶、输入法浮条、浏览器无标题状态栏与瞬态贴靠栏/启动器浮层，
@@ -174,8 +185,11 @@ public sealed partial class WindowManager
             bool possibleCapture = excludedSurface && WindowClassification.IsCaptureToolProcess(processName);
             if (excludedSurface && !possibleCapture) return true;
 
-            uint parentPid = ResolveParentProcessId(processId);
-            string? parentProcessName = parentPid != 0 && parentPid != processId ? ResolveProcessName(parentPid) : null;
+            if (!parentNames.TryGetValue(processId, out var parentProcessName))
+            {
+                uint parentPid = ResolveParentProcessId(processId);
+                parentNames[processId] = parentProcessName = parentPid != 0 && parentPid != processId ? ProcessName(parentPid) : null;
+            }
             bool isChatFamily = WindowClassification.Identify(processName, className) == WindowUseRole.Chat ||
                 WindowClassification.IsCrossProcessChatHelper(processName, parentProcessName);
             SurfacePurpose chatPurpose = SurfacePurpose.Unknown;
@@ -190,7 +204,7 @@ public sealed partial class WindowManager
             bool exemptPopup = hung || ownedMenu || SurfaceAutonomy.IsExemptFloatingPopup(processName, className, isResizable,
                 hasMaximizeBox, exStyle, visualRect, dpi, chatPurpose, parentProcessName);
             bool nearFullGame = SurfaceAutonomy.IsProtectedNearFullscreenSurface(processName, visualRect, workArea);
-            var fullScreen = visualRect == ToRectI(monitorInfo.Monitor);
+            var fullScreen = visualRect == area.Bounds;
             var isManageable = NativeMethods.IsWindowEnabled(hwnd) && !isTopmost && !clickThrough && !fullScreen &&
                 !maximized &&
                 !nearFullGame &&

@@ -104,13 +104,16 @@ internal static class SolverPortfolioChecks
         void Submit() => session.Submitted("round",[first,second],new([],[],[new([1,2],"keep",0,[],Portfolio:p)]),1000);
         var target = r with { X=250 };
         ManualWindowGesture gesture = new(1,r,target,work,ManualGestureKind.Move,[],200,0,2000) { ProcessId=1001 };
+        int preparationCalls = 0;
         SolverFeedback? Read(ManualWindowGesture g, WindowSnapshot other, long now = 2000) =>
-            session.Observe(g,[first with { VisualRect=g.EndRect },other],now,time);
+            session.Observe(g, [first with { VisualRect = g.EndRect }, other], now, time,
+                desktop => { preparationCalls++; return desktop; });
         Submit();
         var sample = Read(gesture,second);
         check(sample is { Kept: true, Edits: [{ Axis: "X" }] } && sample.Votes["right"] > 0 &&
             sample.Votes["right"] == sample.Votes["same-right"] && sample.Votes["left"] < 0 && !sample.Votes.ContainsKey("blocked") &&
             Read(gesture,second) == null, "a manual move after keep labels only the observed axis once and compares feasible alternatives");
+        check(preparationCalls == 1, "only a release with attributable solver feedback prepares a feedback desktop");
         Submit();
         check(Read(gesture with { Kind=ManualGestureKind.Resize, EndRect=r with { X=-140, Width=650 } },second) is { Edits: [{Axis:"Width"}] },
             "resizing by the left border credits width and leaves side preference unknown");

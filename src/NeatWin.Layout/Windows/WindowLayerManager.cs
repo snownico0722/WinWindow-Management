@@ -45,15 +45,18 @@ public sealed partial class WindowManager
         var current = Capture();
         var needed = plan.Moves.Select(m => m.Window).Concat(plan.Layers.SelectMany(l => l.FrontToBack))
             .GroupBy(w => w.Handle).Select(g => g.First()).ToArray();
-        bool NewInputAfterRelease(IReadOnlyList<WindowSnapshot> desktop)
+        bool NewInputAfterRelease(IReadOnlyList<WindowSnapshot> desktop, ForegroundReading? reading = null)
         {
             if (gestureWindow == 0 || workspaceReading is not { } start) return false;
-            var live = ForegroundReading.Read(desktop.FirstOrDefault(w => w.IsForeground));
+            var live = reading ?? ForegroundReading.Read(desktop.FirstOrDefault(w => w.IsForeground));
             return live.Root != start.Root || live.Focus != start.Focus || live.LastInput != start.LastInput || live.Caret && !start.Caret;
         }
         // 求解和松手预览可以早于最近一次回拖。提交整组前再核对，避免只执行旧方案的一半。
-        if (InteractionChanged(automaticForeground) || NewInputAfterRelease(current) ||
-            allowsMove != null && plan.Moves.Any(m => !allowsMove(m)))
+        if (InteractionChanged(automaticForeground))
+            return Stop("input-changed", "检测到新的手动调整，未覆盖窗口位置。", true);
+        ForegroundReading? releaseReading = gestureWindow != 0 && workspaceReading.HasValue
+            ? ForegroundReading.Read(current.FirstOrDefault(w => w.IsForeground)) : null;
+        if (NewInputAfterRelease(current, releaseReading) || allowsMove != null && plan.Moves.Any(m => !allowsMove(m)))
             return Stop("input-changed", "检测到新的手动调整，未覆盖窗口位置。", true);
         // 即使方案只动搭档，主窗的松手位置仍是这轮任务预测的依据。
         if ((gestureWindow != 0 || plan.IsDividerGesture) && context?.RecentGesture is { } release &&
@@ -66,10 +69,10 @@ public sealed partial class WindowManager
 
         // A click can enter an edit field in the same foreground HWND during a solve.
         // Read the input queue again immediately before sending the automatic layout.
-        nint ProtectedInputRoot(IReadOnlyList<WindowSnapshot> desktop)
+        nint ProtectedInputRoot(IReadOnlyList<WindowSnapshot> desktop, ForegroundReading? reading = null)
         {
             if (context is not { ExplicitArrange: false } || needed.Length == 0 || !automaticForeground.HasValue) return 0;
-            var live = ForegroundReading.Read(desktop.FirstOrDefault(w => w.IsForeground));
+            var live = reading ?? ForegroundReading.Read(desktop.FirstOrDefault(w => w.IsForeground));
             if (initialReading is { } initial)
                 return initial.AllowsInitialPlacement(live) ? 0 : automaticForeground.Value;
             // 后台求解时用户又开始操作，普通浏览器未必暴露系统插入点。只保护当前视图，仍允许邻窗自己改善。
@@ -77,7 +80,7 @@ public sealed partial class WindowManager
                 return automaticForeground.Value;
             return live.Caret ? live.Root : 0;
         }
-        var caret = ProtectedInputRoot(current);
+        var caret = ProtectedInputRoot(current, releaseReading);
         var working = layoutView?.Invoke(current) ?? current;
         if (context != null && (!IntentLayoutPlanner.TextViewAcceptsPlan(working, plan, context, caret) ||
             plan.Layers.Count > 0 && !IntentLayoutPlanner.TextViewAcceptsPlan(working, plan with { Moves = [] }, context, caret)))
@@ -94,23 +97,33 @@ public sealed partial class WindowManager
         long layerStart = Stopwatch.GetTimestamp();
         var layerSubmissions = new List<LayerSubmission>();
         var geometryGuards = new Dictionary<nint, string>();
-        var targetRects = plan.Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        var notes = ApplyLayers(plan.Layers, targetRects, automaticForeground, layerSubmissions).ToList();
-        var afterLayers = plan.Layers.Count == 0 ? current : Capture();
-        var failed = plan.Layers.Where(l => !WindowLayerSafety.CanReorder(l.FrontToBack, afterLayers, targetRects) || !WindowLayerSafety.MatchesOrder(l, afterLayers)).ToArray();
-        var failedHandles = failed.SelectMany(l => l.FrontToBack.Select(w => w.Handle)).ToHashSet();
-        var accepted = plan with
+        var accepted = plan;
+        var afterLayers = current;
+        var notes = new List<string>();
+        bool layersFailed = false;
+        // 纯几何调整无需建立层级提交表。涉及堆叠时仍核验实际层序，再处理依赖它的几何。
+        if (plan.Layers.Count != 0)
         {
-            Moves = plan.Moves.Where(m => !failedHandles.Contains(m.Window.Handle)).ToArray(),
-            Layers = plan.Layers.Except(failed).ToArray(),
-        };
+            var targetRects = plan.Moves.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
+            notes.AddRange(ApplyLayers(plan.Layers, targetRects, automaticForeground, layerSubmissions));
+            afterLayers = Capture();
+            var failed = plan.Layers.Where(l =>
+                !WindowLayerSafety.CanReorder(l.FrontToBack, afterLayers, targetRects) || !WindowLayerSafety.MatchesOrder(l, afterLayers)).ToArray();
+            layersFailed = failed.Length != 0;
+            var failedHandles = failed.SelectMany(l => l.FrontToBack.Select(w => w.Handle)).ToHashSet();
+            accepted = plan with
+            {
+                Moves = plan.Moves.Where(m => !failedHandles.Contains(m.Window.Handle)).ToArray(),
+                Layers = plan.Layers.Except(failed).ToArray(),
+            };
+            foreach (var handle in failedHandles) geometryGuards[handle] = "dependent-layer-failed";
+            if (layersFailed) notes.Add("指定层级未实现，未套用依赖该层级的窗口位置。");
+        }
         double layersMs = Stopwatch.GetElapsedTime(layerStart).TotalMilliseconds;
-        foreach (var handle in failedHandles) geometryGuards[handle] = "dependent-layer-failed";
-        if (failed.Length != 0) notes.Add("指定层级未实现，未套用依赖该层级的窗口位置。");
         var afterCaret = plan.Layers.Count > 0 || initialReading.HasValue || workspaceReading.HasValue ? ProtectedInputRoot(afterLayers) : caret;
         var afterWorking = ReferenceEquals(afterLayers, current) ? working : layoutView?.Invoke(afterLayers) ?? afterLayers;
         bool readingChanged = false;
-        if (context != null && (failed.Length > 0 || afterCaret != caret) &&
+        if (context != null && (layersFailed || afterCaret != caret) &&
             !IntentLayoutPlanner.TextViewAcceptsPlan(afterWorking, accepted with { Layers = [] }, context, afterCaret))
         {
             foreach (var move in accepted.Moves) geometryGuards[move.Window.Handle] = "reading-protected";
@@ -118,7 +131,7 @@ public sealed partial class WindowManager
             readingChanged = afterCaret != 0 && afterCaret != caret;
             notes.Add("层级变化后已保留当前文字窗口的阅读位置。");
         }
-        if (failed.Length > 0 && accepted.Scene?.Allows(afterWorking, accepted with { Layers = [] }) == false)
+        if (layersFailed && accepted.Scene?.Allows(afterWorking, accepted with { Layers = [] }) == false)
         {
             foreach (var move in accepted.Moves) geometryGuards[move.Window.Handle] = "reference-protected";
             accepted = accepted with { Moves = [] };

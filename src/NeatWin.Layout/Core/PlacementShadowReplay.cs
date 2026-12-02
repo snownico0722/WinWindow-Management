@@ -118,7 +118,8 @@ internal sealed class PlacementShadowReplay
             frame.Desktop.Length <= 32 ? new(frame, applied.Moves.ToArray(), TaskLayoutSession.Project(frame.Desktop, applied).ToArray(), now, requestId) : null;
     }
 
-    internal void Observe(ManualWindowGesture gesture, WindowSnapshot moved, IReadOnlyList<WindowSnapshot> desktop, long now)
+    internal void Observe(ManualWindowGesture gesture, WindowSnapshot moved, IReadOnlyList<WindowSnapshot> desktop, long now,
+        Func<WindowSnapshot, bool>? includeNeighbor = null)
     {
         // 后续用户动作可以立即撤销本轮规则。这里只使证据失效，不从自己的输出补样本。
         _rules = _rules.Where(r => !Contradicts(r.Axis, gesture)).ToArray();
@@ -132,6 +133,8 @@ internal sealed class PlacementShadowReplay
         long started = (gesture.ReleasedTick ?? now) - gesture.DurationMilliseconds;
         if (started < submission.Tick || !WindowStateRules.Matches(move.Window, moved, gesture.EndRect) ||
             !WindowStateRules.Near(gesture.StartRect, move.TargetVisualRect)) return;
+        // 邻窗归因需要完整现场，只有手势确实发生在上一轮提交之后才筛选这些窗口。
+        if (includeNeighbor != null) desktop = desktop.Where(includeNeighbor).ToArray();
         var scope = Scope.Capture(moved, submission.Frame.Context.Focus, submission.Projected, move.Window.VisualRect, move.TargetVisualRect);
         if (!scope.Matches(desktop, submission.Frame.Context.Focus) ||
             scope.Neighbors.Any(old => !WindowStateRules.Near(old.VisualRect, desktop.First(w => w.Handle == old.Handle).VisualRect))) return;

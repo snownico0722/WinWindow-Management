@@ -1611,7 +1611,7 @@ internal static class SmokeTests
         Native.ShowWindowAsync(chosen.Hwnd, Native.Restore);
         await WaitAsync("fixture returns to a movable window",
             () => Native.GetPlacement(chosen.Hwnd).ShowCmd == Native.Normal);
-        var screen = new Native.MonitorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<Native.MonitorInfo>() };
+        var screen = new Native.MonitorInfo();
         Assert(Native.GetMonitorInfo(Native.MonitorFromWindow(chosen.Hwnd, 2), ref screen), "read the fixture work area");
         const uint noZOrder = 4;
         int x = screen.Work.Left + 40, y = screen.Work.Top + 60;

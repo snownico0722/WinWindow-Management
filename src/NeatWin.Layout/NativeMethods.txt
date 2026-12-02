@@ -1,0 +1,16 @@
+GetAncestor
+GetAsyncKeyState
+GetCursorPos
+GetForegroundWindow
+GetMonitorInfoW
+GetWindow
+GetWindowRect
+GetWindowThreadProcessId
+IsIconic
+IsWindow
+IsWindowVisible
+MonitorFromWindow
+PostMessage
+RegisterHotKey
+SetWindowPos
+UnregisterHotKey

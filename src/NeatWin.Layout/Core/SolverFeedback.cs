@@ -42,7 +42,8 @@ internal sealed class SolverFeedbackSession
         return new(r[0], r[1], r[2], r[3]);
     }
 
-    internal SolverFeedback? Observe(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> live, long now, DateTimeOffset time)
+    internal SolverFeedback? Observe(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> live, long now, DateTimeOffset time,
+        Func<IReadOnlyList<WindowSnapshot>, IReadOnlyList<WindowSnapshot>>? prepare = null)
     {
         var round = _round;
         Clear(); // 新的人工操作终结上一个任务的归因窗口，包括无法明确归因的松手。
@@ -50,8 +51,11 @@ internal sealed class SolverFeedbackSession
             (gesture.ReleasedTick ?? now) - gesture.DurationMilliseconds < round.Tick) return null;
         var g = round.Groups.FirstOrDefault(g => g.Handles.Contains(gesture.WindowHandle));
         var old = round.Projected.FirstOrDefault(w => w.Handle == gesture.WindowHandle);
+        if (g?.Portfolio == null || old == null) return null;
+        // 没有可归因的旧方案时，松手可直接进入整理，不重建供反馈比较的桌面视图。
+        live = prepare?.Invoke(live) ?? live;
         var end = live.FirstOrDefault(w => w.Handle == gesture.WindowHandle);
-        if (g?.Portfolio == null || old == null || end == null || !end.IsForeground || end.ProcessId != gesture.ProcessId ||
+        if (end == null || !end.IsForeground || end.ProcessId != gesture.ProcessId ||
             !WindowStateRules.Matches(old, end, gesture.EndRect) || !WindowStateRules.Near(old.VisualRect, gesture.StartRect) ||
             gesture.WorkArea != old.WorkArea) return null;
         // 置顶窗和常驻查看器仍保留身份、几何和相对层序检查。

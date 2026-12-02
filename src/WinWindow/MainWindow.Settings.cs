@@ -144,7 +144,7 @@ public partial class MainWindow
 
     private ViewingCalibration CalibrateDisplay()
     {
-        var monitor = new Native.MonitorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<Native.MonitorInfo>() };
+        var monitor = new Native.MonitorInfo();
         _ = Native.GetMonitorInfo(Native.MonitorFromWindow(_hwnd, 2), ref monitor);
         var work = monitor.Work;
         var dpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
