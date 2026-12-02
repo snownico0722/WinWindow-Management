@@ -11,6 +11,28 @@ internal sealed record DesktopInteraction(string Session, long Sequence, long Ti
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RecordedPointerPrediction? PointerPrediction { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RecordedPointerMotion? PointerMotion { get; init; }
+}
+
+internal readonly record struct PointerPathSample(PointI Point, long Tick);
+internal sealed record RecordedPointerMotion(PointerPathSample[] Samples, RecordedPointerGeometry? Geometry);
+internal sealed record RecordedPointerGeometry(long ObservedTick, RectI Frame, RectI WorkArea, uint Dpi, RectI[] Occluders)
+{
+    internal static RecordedPointerGeometry? AtPoint(IReadOnlyList<WindowSnapshot> desktop, long? observedTick,
+        nint handle, uint pid, PointI point, long eventTick)
+    {
+        // 只采用事件之前的近时桌面观测。命中不一致或观测缺失时，保留坐标并让区域保持未知。
+        if (observedTick is not long observed || eventTick - observed is < 0 or > PointerAim.LifetimeMs ||
+            PointerAim.Hit(desktop, point) is not { } target || target.Handle != handle || target.ProcessId != pid)
+            return null;
+
+        var frame = target.VisualRect.Intersect(target.WorkArea);
+        return new(observed, target.VisualRect, target.WorkArea, target.Dpi,
+            desktop.Where(w => w.ZOrder < target.ZOrder)
+                .Select(w => w.VisualRect.Intersect(w.WorkArea).Intersect(frame)).Where(r => !r.IsEmpty).ToArray());
+    }
 }
 
 // 实际命中的物理根窗与按下坐标沿用事件外层字段。没有真实根窗时保留样本，但不能评判对错。

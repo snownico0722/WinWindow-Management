@@ -20,6 +20,44 @@ def percent(part, whole):
     return round(100 * part / whole, 2) if whole else None
 
 
+def percentiles(values):
+    values = sorted(values)
+    if not values:
+        return None
+    return {"Count": len(values), "P50": values[(len(values) - 1) // 2],
+            "P95": values[((len(values) - 1) * 95 + 99) // 100]}
+
+
+def pointer_report(events):
+    outcomes, paths = Counter(), Counter()
+    sample_gaps, leads = [], []
+    deferrals = 0
+    for event in events:
+        kind = event["Kind"]
+        deferrals += kind == "pointer-layout-deferred"
+        prediction = event.get("PointerPrediction") or {}
+        if kind == "pointer-prediction" and prediction.get("Outcome"):
+            outcome = prediction["Outcome"]
+            outcomes[outcome] += 1
+            lead = prediction.get("LeadMs")
+            if outcome == "hit" and isinstance(lead, int) and lead > 0:
+                leads.append(lead)
+        motion = event.get("PointerMotion")
+        if not motion:
+            continue
+        paths[kind] += 1
+        if motion.get("Geometry"):
+            paths[kind + "-with-geometry"] += 1
+        ticks = [s["Tick"] for s in motion.get("Samples", []) if isinstance(s.get("Tick"), int)
+                 and s["Tick"] < event["Tick"]]
+        sample_gaps.extend(b - a for a, b in zip(ticks, ticks[1:]) if b > a)
+    guesses = outcomes["hit"] + outcomes["miss"]
+    return {"Outcomes": dict(outcomes), "Paths": dict(paths), "Deferrals": deferrals,
+            "CoveredLabeledPercent": percent(guesses, guesses + outcomes["abstained"]),
+            "CorrectGuessesPercent": percent(outcomes["hit"], guesses),
+            "HitLeadMs": percentiles(leads), "MotionSampleGapMs": percentiles(sample_gaps)}
+
+
 def rect(value):
     if value and all(key in value for key in ("X", "Y", "Width", "Height")):
         return [value[k] for k in ("X", "Y", "Width", "Height")]
@@ -201,6 +239,7 @@ class Recording:
                                    "Outcome": row.get("Outcome"), "ActualObserved": has_actual,
                                    "LayoutId": row.get("LayoutId"), "Attempt": row.get("Attempt"), "Timing": row.get("Timing"),
                                    "NativeTiming": {key: row.get(key) for key in ("PreflightMs", "LayersMs", "GeometryMs")},
+                                   "GestureTiming": row.get("GestureTiming"),
                                    "Execution": row.get("Execution"), "SubmitGuard": row.get("SubmitGuard"),
                                    "CapturedSolverInput": bool(row.get("Input")),
                                    "FullDesktop": row.get("FullDesktop"), "Truncated": before.get("Truncated"),
@@ -302,6 +341,7 @@ class Recording:
                 "SurfaceActions": field_counts(self.surfaces.values(), "Action"),
                 "SurfaceEvents": surface_events,
                 "InteractionKinds": field_counts(self.interactions.values(), "Kind"),
+                "PointerApproach": pointer_report(self.interactions.values()),
                 "Interactions": sorted(self.interactions.values(), key=lambda e: (e["Tick"], e["Sequence"])),
                 "DroppedDiskInteractions": self.dropped_interactions}
 
@@ -319,14 +359,14 @@ class Recording:
             for key, value in {**(plan.get("Timing") or {}), **(plan.get("NativeTiming") or {})}.items():
                 if isinstance(value, (int, float)):
                     timing[key].append(value)
+            for key in ("ReleaseToFirstGeometrySubmitMs", "ReleaseToGestureWindowSubmitMs"):
+                value = (plan.get("GestureTiming") or {}).get(key)
+                if isinstance(value, (int, float)) and value >= 0:
+                    timing[key].append(value)
         follow_starts = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
                          if event["Stage"] == "followup-started"}
         follow_ends = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
                        if event["Stage"] == "followup-ended"}
-        def percentiles(values):
-            values = sorted(values)
-            return {"Count": len(values), "P50": values[(len(values) - 1) // 2],
-                    "P95": values[((len(values) - 1) * 95 + 99) // 100]}
         timing_samples = [event["Detail"] for event in self.lifecycle if event["Stage"] == "timing-sample"
                           and isinstance(event.get("Detail"), dict)]
         horizons = {}

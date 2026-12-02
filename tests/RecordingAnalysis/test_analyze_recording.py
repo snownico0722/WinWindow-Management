@@ -14,6 +14,25 @@ spec.loader.exec_module(analysis)
 
 
 class RecordingAnalysisTests(unittest.TestCase):
+    def test_pointer_report_keeps_settled_paths_out_of_click_outcomes(self):
+        recording = analysis.Recording()
+        samples = [{"Tick": 10}, {"Tick": 26}, {"Tick": 52}]
+        for event in [
+            {"Sequence": 1, "Tick": 70, "Kind": "pointer-prediction",
+             "PointerPrediction": {"Outcome": "hit", "LeadMs": 10},
+             "PointerMotion": {"Samples": samples, "Geometry": {"Dpi": 96}}},
+            {"Sequence": 2, "Tick": 210, "Kind": "pointer-settled", "PointerMotion": {"Samples": samples}},
+            {"Sequence": 3, "Tick": 400, "Kind": "pointer-prediction", "PointerPrediction": {"Outcome": "abstained"}},
+            {"Sequence": 4, "Tick": 500, "Kind": "pointer-layout-deferred"},
+        ]:
+            recording.add("interactions", event)
+        report = recording.report()["PointerApproach"]
+        self.assertEqual(report["Outcomes"], {"hit": 1, "abstained": 1})
+        self.assertEqual(report["Paths"], {"pointer-prediction": 1, "pointer-prediction-with-geometry": 1, "pointer-settled": 1})
+        self.assertEqual(report["CoveredLabeledPercent"], 50)
+        self.assertEqual(report["MotionSampleGapMs"], {"Count": 4, "P50": 16, "P95": 26})
+        self.assertEqual(report["Deferrals"], 1)
+
     def test_lifecycle_does_not_treat_missing_verification_as_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "recording.zip"
@@ -24,16 +43,20 @@ class RecordingAnalysisTests(unittest.TestCase):
                         "Trigger": "automatic-workspace", "Targets": [{"Id": 1}], "Timing": {"SolveMs": 2.75},
                         "Outcome": "requested-not-yet-verified"}
             missing = {**proposed, "Outcome": "verification-overflow"}
+            release = {**proposed, "RequestId": "release", "LayoutId": None, "Trigger": "automatic-gesture",
+                       "GestureTiming": {"ReleaseToFirstGeometrySubmitMs": 15, "ReleaseToGestureWindowSubmitMs": None}}
             with ZipFile(path, "w") as archive:
                 archive.writestr("layout-lifecycle.jsonl", "\n".join(map(json.dumps, [dispatch, sample])))
-                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [proposed, missing])))
+                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [proposed, missing, release])))
                 archive.writestr("layout-coverage.json", json.dumps({"Diagnostics": {"QueueDropped": 1}}))
             report = analysis.analyze([path])
         session = report["Sessions"]["s"]
         self.assertEqual(session["Plans"]["r"]["Outcome"], "verification-overflow")
-        self.assertEqual(session["LayoutCoverage"]["MissingActual"], 1)
+        self.assertEqual(session["LayoutCoverage"]["MissingActual"], 2)
         self.assertEqual(session["LayoutCoverage"]["DispatchedWithoutPlan"], 0)
         self.assertEqual(session["LayoutCoverage"]["TimingMs"]["SolveMs"]["P95"], 2.75)
+        self.assertEqual(session["LayoutCoverage"]["TimingMs"]["ReleaseToFirstGeometrySubmitMs"]["P95"], 15)
+        self.assertNotIn("ReleaseToGestureWindowSubmitMs", session["LayoutCoverage"]["TimingMs"])
         self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Shared"]["InsideWait"], 0)
         self.assertEqual(session["LayoutCoverage"]["TimingPolicyReplay"]["Personal"]["InsideWait"], 1)
         self.assertEqual(report["Archives"][0]["LayoutCoverageManifest"]["Diagnostics"]["QueueDropped"], 1)

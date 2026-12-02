@@ -44,9 +44,11 @@ internal sealed record PointerAim(nint Window, uint ProcessId, PointI Point, lon
 // 只对下一次工作区提交提供短时反证。采样与布局线程串行，既不读原生窗口也不自行触发整理。
 internal sealed class PointerApproach
 {
-    private const int PathMs = 120;
+    private const int PathMs = 160;
     private const int ForecastMs = 65;
-    private readonly (PointI Point, long Tick)[] _path = new (PointI, long)[8];
+    // 跨较长采样缺口不能可靠区分变速与消息线程阻塞。与滚动轨迹窗口分开限制。
+    private const int MaxSampleGapMs = 65;
+    private readonly PointerPathSample[] _path = new PointerPathSample[16];
     private int _count;
     private PointerAim? _published;
     private long _publishedAt, _firstIssued;
@@ -118,14 +120,24 @@ internal sealed class PointerApproach
             var last = _path[_count - 1];
             if (tick < last.Tick) Clear();
             else if (point == last.Point) return; // 悬停不能续期，也不证明打算点击。
-            else if (tick == last.Tick || tick - last.Tick > PathMs) Clear();
+            else if (tick == last.Tick || tick - last.Tick > MaxSampleGapMs) Clear();
         }
         if (_count == _path.Length)
         {
             _count--;
             Array.Copy(_path, 1, _path, 0, _count);
         }
-        _path[_count++] = (point, tick);
+        _path[_count++] = new(point, tick);
+    }
+
+    internal PointerPathSample[]? PathBefore(long tick)
+    {
+        int end = _count;
+        while (end > 0 && _path[end - 1].Tick >= tick) end--;
+        if (end < 3) return null;
+        int start = 0;
+        while (_path[end - 1].Tick - _path[start].Tick > PathMs) start++;
+        return end - start >= 3 ? _path.AsSpan(start, end - start).ToArray() : null;
     }
 
     internal PointerAim? Predict(IReadOnlyList<WindowSnapshot> desktop, long tick)
@@ -151,51 +163,98 @@ internal sealed class PointerApproach
         // 少量像素的抖动、单次跳点、飞速越过桌面都不能授权保护。参数是短距离指向的经验初值。
         if (elapsed < 16 || distance < 16 * scale) return null;
         double speed = distance / elapsed;
-        if (speed < .12 * scale || speed > 2.4 * scale) return null;
+        if (speed < .12 * scale) return null;
         double ux = dx / distance, uy = dy / distance;
+        bool straight = true;
         int segments = 0;
+        double priorSpeed = 0, lastSpeed = 0, lastX = 0, lastY = 0, turn = 1;
+        PointI terminalStart = first.Point;
         for (int i = start + 1; i < _count; i++)
         {
             double sx = (double)_path[i].Point.X - _path[i - 1].Point.X;
             double sy = (double)_path[i].Point.Y - _path[i - 1].Point.Y;
             double length = Math.Sqrt(sx * sx + sy * sy);
             if (length < 2 * scale) continue;
-            if (sx * ux + sy * uy < .85 * length) return null;
+            straight &= sx * ux + sy * uy >= .85 * length;
+            turn = segments == 0 ? 1 : (sx * lastX + sy * lastY) / length;
+            (lastX, lastY) = (sx / length, sy / length);
+            (priorSpeed, lastSpeed) = (lastSpeed, length / (_path[i].Tick - _path[i - 1].Tick));
+            terminalStart = _path[i - 1].Point;
             segments++;
         }
         if (segments < 2) return null;
 
-        var current = PointerAim.Hit(desktop, last.Point);
-        bool arrived = current != null && current.Handle != source?.Handle;
-        if (!arrived && age > ForecastMs) return null;
-        // 只取射线将要碰到的第一块可见窗口。原窗口遮住的那段轨迹先略过；
-        // 一个固定窗若挡在前面，不能穿过它推断更远的后台目标。
-        double limit = distance + (arrived ? 0 : Math.Min(80 * scale, 90 * speed));
+        // 直达继续提供证据。弯曲路线要有明确减速且末段仍向前，急转或回扫不可靠。
+        bool braking = lastSpeed <= .8 * priorSpeed;
+        if (!straight && (!braking || turn < .5)) return null;
+        if (PointerAim.Hit(desktop, last.Point) is { } current && current.Handle != source?.Handle)
+        {
+            if (!IsTarget(current, foreground) || !RecentlyEntered(current, source, desktop, start, scale))
+                return null;
+            // 仍在明显加速，按当前速度很快就会越过时，不保留已经穿过的窗口。
+            if (lastSpeed > priorSpeed * 1.25 &&
+                RaySpan(current.VisualRect.Intersect(current.WorkArea), last.Point, lastX, lastY, out _, out var remaining) &&
+                remaining < lastSpeed * ForecastMs) return null;
+            return new(current.Handle, current.ProcessId, last.Point, last.Tick);
+        }
+        if (age > ForecastMs) return null;
+        // 弯曲接近用末段方向。减速时缩短预测距离，避免把快要停在窗口前的轨迹投进窗口。
+        // 保留屏幕上的实际第一命中，不穿过浮层预测更深处的目标。
+        var origin = first.Point;
+        if (!straight)
+        {
+            origin = terminalStart;
+            (ux, uy) = (lastX, lastY);
+            distance = Math.Max(0, (last.Point.X - (double)origin.X) * ux + (last.Point.Y - (double)origin.Y) * uy);
+        }
+        double limit = distance + Math.Min(80 * scale, braking ? ForecastMs * lastSpeed : 90 * speed);
         double sourceExit = 0;
         if (source != null)
-            RaySpan(source.VisualRect.Intersect(source.WorkArea), first.Point, ux, uy, out _, out sourceExit);
+            RaySpan(source.VisualRect.Intersect(source.WorkArea), origin, ux, uy, out _, out sourceExit);
         double entry = double.PositiveInfinity, exit = 0;
         WindowSnapshot? target = null;
         for (int i = 0; i < desktop.Count; i++)
         {
             var w = desktop[i];
             if (w.Handle == source?.Handle || w.MonitorHandle != foreground.MonitorHandle ||
-                !RaySpan(w.VisualRect.Intersect(w.WorkArea), first.Point, ux, uy, out var near, out var far)) continue;
+                !RaySpan(w.VisualRect.Intersect(w.WorkArea), origin, ux, uy, out var near, out var far)) continue;
             if (source != null && w.ZOrder > source.ZOrder) near = Math.Max(near, sourceExit);
             if (near > limit || near >= far || near > entry || near == entry && target != null && target.ZOrder <= w.ZOrder) continue;
             (target, entry, exit) = (w, near, far);
         }
-        if (target == null || target.IsForeground || !target.IsManageable || target.IsTopmost || target.NativeUtility ||
-            target.IsTransientMenu || target.WorkArea != foreground.WorkArea) return null;
+        if (target == null || !IsTarget(target, foreground) || entry < distance || exit - entry < 4 * scale ||
+            lastSpeed > priorSpeed * 1.25 && exit - entry < lastSpeed * ForecastMs) return null;
 
-        // 已到达时只认刚跨过入口的实际指针。避免把横穿整扇窗或长期停放解释成一次待点击。
-        if (arrived && (current!.Handle != target.Handle || distance - entry > 32 * scale)) return null;
-        if (!arrived && (entry < distance || exit - entry < 4 * scale)) return null;
         double inset = entry + Math.Min(6 * scale, (exit - entry) * .5);
-        var point = arrived ? last.Point : new PointI((int)Math.Round(first.Point.X + ux * inset),
-            (int)Math.Round(first.Point.Y + uy * inset));
+        var point = new PointI((int)Math.Round(origin.X + ux * inset), (int)Math.Round(origin.Y + uy * inset));
         return PointerAim.Hit(desktop, point)?.Handle == target.Handle
             ? new(target.Handle, target.ProcessId, point, last.Tick) : null;
+    }
+
+    private static bool IsTarget(WindowSnapshot target, WindowSnapshot foreground) =>
+        !target.IsForeground && target.IsManageable && !target.IsTopmost && !target.NativeUtility &&
+        !target.IsTransientMenu && target.MonitorHandle == foreground.MonitorHandle && target.WorkArea == foreground.WorkArea;
+
+    private bool RecentlyEntered(WindowSnapshot target, WindowSnapshot? source,
+        IReadOnlyList<WindowSnapshot> desktop, int start, double scale)
+    {
+        double traveled = 0;
+        for (int i = _count - 2; i >= start && traveled <= 32 * scale; i--)
+        {
+            var point = _path[i].Point;
+            double dx = (double)_path[i + 1].Point.X - point.X, dy = (double)_path[i + 1].Point.Y - point.Y;
+            double length = Math.Sqrt(dx * dx + dy * dy);
+            var previous = PointerAim.Hit(desktop, point);
+            if (previous?.Handle == target.Handle) { traveled += length; continue; }
+            if (previous != null && previous.Handle != source?.Handle) return false;
+            if (!RaySpan(target.VisualRect.Intersect(target.WorkArea), point, dx / length, dy / length, out var entry, out _))
+                return false;
+            // 被来源窗盖住的部分不是入口。以实际经过的折线路径计距离。
+            if (previous != null && previous.ZOrder < target.ZOrder && RaySpan(previous.VisualRect.Intersect(previous.WorkArea), point,
+                dx / length, dy / length, out _, out var exit)) entry = Math.Max(entry, exit);
+            return traveled + Math.Max(0, length - entry) <= 32 * scale;
+        }
+        return false;
     }
 
     private static bool RaySpan(RectI rect, PointI origin, double ux, double uy, out double near, out double far)

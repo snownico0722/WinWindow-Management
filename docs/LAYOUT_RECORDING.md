@@ -230,6 +230,10 @@ Smart v2.4 的普通候选可在 `Breakdown.Interruption` 查看已经计入总�
 
 在快照的 `interactions-snapshot.jsonl` 或长期记录的 `interactions-*.jsonl` 中筛选 `Kind = "pointer-prediction"`。每条对应一次被观测的物理鼠标左键按下。外层 `Tick`、`Point`、`Handle`、`ProcessId` 来自按下事件。窗口身份取当时命中控件所属的根窗。内层 `PointerPrediction` 仅使用按下之前已发布且仍有效的预测。长期记录暂停时，已开启的快照追溯和正在采集的快照仍可保留事件。
 
+新版外层 `Frame` 是在消息派发时核对 PID、且包含原始按点的外框。可选的 `PointerMotion.Samples` 保存最多最近 160 毫秒内发生位移的坐标及实际时刻，点击样本仅保留物理按下前的点。可选的 `Geometry` 保留此前近时工作区观测中的可见外框、工作区、DPI 和盖在上方的裁剪矩形。窗口或坐标命中不一致、几何观测太旧时，该字段留空。
+
+移动段停稳并在观察窗内未收到左键按下时，另记 `pointer-settled`。它记录最后的移动段，`Point` 是末端坐标，外框来自末端采样前的可用观测。该类别包含悬停和经过一段时间才点击等情况，按未观测到点击统计。分析输出的 `PointerApproach` 按会话汇总样本覆盖、几何覆盖、命中及提前量。`MotionSampleGapMs` 衡量发生位移的相邻样本间隔，定时器请求间隔为 16 毫秒。
+
 提交前因落点冲突而推迟布局时，另记一条 `pointer-layout-deferred`，保留决定时刻、预测窗口的句柄和 PID 及预计落点。可按会话、时刻和窗口身份与后续按下对照。这条记录只证明整理曾推迟，点击覆盖率和准确率均以实际按下为准。
 
 | `Outcome` | 含义 |

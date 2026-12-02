@@ -43,7 +43,17 @@ internal sealed class WorkspaceAutoTidyMonitor : NativeWindow, IDisposable
     internal bool WatchingWorkspace => _hooks.Count != 0;
     internal AutomaticLayoutMode Mode => _scheduler.Mode;
     // 指针采样只读消息线程上最近一次实测的外框和层序；缺少现场时等待正常观察。
-    internal IReadOnlyList<WindowSnapshot> ObservedDesktop { get; private set; } = [];
+    private IReadOnlyList<WindowSnapshot> _observedDesktop = [];
+    internal IReadOnlyList<WindowSnapshot> ObservedDesktop
+    {
+        get => _observedDesktop;
+        private set
+        {
+            _observedDesktop = value;
+            ObservedDesktopTick = value.Count == 0 ? null : Environment.TickCount64;
+        }
+    }
+    internal long? ObservedDesktopTick { get; private set; }
 
     internal WorkspaceAutoTidyMonitor(Func<bool, IReadOnlyList<WindowSnapshot>> capture, Func<bool> busy, ForegroundHistory focus, TaskSurfaces surfaces,
         Func<WindowSnapshot, string, long?>? recordChange = null, Func<bool>? personalize = null,

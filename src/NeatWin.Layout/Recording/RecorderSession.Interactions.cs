@@ -33,12 +33,37 @@ internal sealed partial class RecorderSession
             WheelDelta: pointer.Delta, Hit: H(pointer.Hit), Identity: _activity.RawIdentity(pointer.Target, pointer.TargetPid, false)));
     }
 
-    internal void RecordPointerPrediction(PointerAim? aim, nint actual, uint pid, PointI point, long tick, long? issuedTick)
+    internal void RecordPointerPrediction(PointerAim? aim, nint actual, uint pid, PointI point, long tick, long? issuedTick,
+        PointerApproach motion, IReadOnlyList<WindowSnapshot> desktop, long? observedTick)
     {
         if (!TraceInput) return;
+        var geometry = RecordedPointerGeometry.AtPoint(desktop, observedTick, actual, pid, point, tick);
+        // 钩子只交付实际命中和坐标。读外框留在派发端，只在启用记录时做，并保留其独立时间语义。
+        RectI? outer = actual != 0 && pid != 0 && NativeMethods.GetWindowThreadProcessId(actual, out uint livePid) != 0 &&
+            livePid == pid && WindowManager.TryGetRect(actual, out var frame) && PointerAim.Contains(frame, point)
+            ? frame : null;
         PublishInteraction(new DesktopInteraction(_session, ++_sequence, tick, "pointer-prediction",
-            EventWindowId(actual, pid), pid, H(actual), Point: point)
-            { PointerPrediction = RecordedPointerPrediction.AtPress(aim, actual, pid, tick, issuedTick) });
+            EventWindowId(actual, pid), pid, H(actual), Frame: outer, Point: point)
+        {
+            PointerPrediction = RecordedPointerPrediction.AtPress(aim, actual, pid, tick, issuedTick),
+            PointerMotion = motion.PathBefore(tick) is { } samples &&
+                tick - samples[^1].Tick <= PointerAim.LifetimeMs ? new(samples, geometry) : null,
+        });
+    }
+
+    internal void RecordPointerSettled(PointerApproach motion, long tick, IReadOnlyList<WindowSnapshot> desktop, long? observedTick)
+    {
+        if (!TraceInput || motion.PathBefore(tick) is not { } samples) return;
+        var last = samples[^1];
+        var target = PointerAim.Hit(desktop, last.Point);
+        var geometry = target == null ? null : RecordedPointerGeometry.AtPoint(desktop, observedTick,
+            target.Handle, target.ProcessId, last.Point, last.Tick);
+        if (geometry == null) target = null;
+        var handle = target?.Handle ?? 0;
+        var pid = target?.ProcessId ?? 0;
+        PublishInteraction(new DesktopInteraction(_session, ++_sequence, tick, "pointer-settled",
+            EventWindowId(handle, pid), pid, H(handle), Frame: geometry?.Frame, Point: last.Point)
+            { PointerMotion = new(samples, geometry) });
     }
 
     internal void RecordPointerDeferral(PointerAim aim)

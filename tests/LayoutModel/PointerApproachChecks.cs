@@ -51,6 +51,47 @@ internal static class PointerApproachChecks
             Track(new(345, 225), new(345, 250), new(370, 250)).Predict(desktop, 1050) == null,
             "stationary input and an abrupt turn provide no target prediction");
         check(motion.Predict(desktop, 1150) == null, "the forecast expires if the pointer stops short of the target");
+
+        var curved = new PointerApproach();
+        curved.Sample(new(320, 120), 1000);
+        curved.Sample(new(340, 170), 1018);
+        curved.Sample(new(365, 197), 1042);
+        curved.Sample(new(380, 202), 1064);
+        check(curved.Predict(desktop, 1064) is { Window: 2, Point: { X: >= 400, Y: >= 202 and < 220 } },
+            "a braking curve follows its terminal heading to the exposed destination");
+        check(curved.Predict([cover, .. desktop], 1064) == null,
+            "a braking curve cannot forecast through a window above its destination");
+        curved.Sample(new(407, 211), 1128);
+        check(curved.Predict(desktop, 1128) is { Window: 2, Point.X: 407 },
+            "after crossing an exposed edge a curved approach protects the actual pointer point");
+        check(curved.PathBefore(1064) is [{ Tick: 1000 }, { Tick: 1018 }, { Tick: 1042 }],
+            "motion evidence excludes samples at or after the physical press");
+        curved.Sample(new(419, 219), 1200);
+        check(curved.Predict(desktop, 1200) == null && curved.PathBefore(1201) == null,
+            "a missing run of samples cannot provide acceleration or a continuous recorded path");
+
+        var direct = new PointerApproach();
+        direct.Sample(new(230, 255), 1000);
+        direct.Sample(new(310, 255), 1019);
+        direct.Sample(new(378, 255), 1034);
+        check(direct.Predict(desktop, 1034) is { Window: 2 }, "a fast direct approach can still protect a reachable destination");
+
+        var acceleration = new PointerApproach();
+        acceleration.Sample(new(350, 275), 1000);
+        acceleration.Sample(new(370, 275), 1025);
+        acceleration.Sample(new(420, 275), 1040);
+        check(acceleration.Predict([front, Window(4, 400, 88)], 1040) == null &&
+            acceleration.Predict(desktop, 1040) is { Window: 2 },
+            "acceleration loses a narrow fly-through while keeping a directly reachable stretch of a larger window");
+
+        var click = new PointI(420, 250);
+        var geometry = RecordedPointerGeometry.AtPoint(desktop, 1000, 2, target.ProcessId, click, 1040);
+        check(geometry is { ObservedTick: 1000, Occluders: [var hidden] } && hidden == new RectI(200, 0, 200, 600) &&
+            RecordedPointerGeometry.AtPoint(desktop, 1041, 2, target.ProcessId, click, 1040) == null &&
+            RecordedPointerGeometry.AtPoint(desktop, 800, 2, target.ProcessId, click, 1040) == null &&
+            RecordedPointerGeometry.AtPoint(desktop, 1000, 2, target.ProcessId, new(390, 250), 1040) == null,
+            "clicked geometry preserves foreground occlusion only for fresh pre-click observations with a matching hit");
+
         motion = Track(new(320, 250), new(345, 250), new(370, 250));
         motion.Sample(new(405, 250), 1085);
         check(motion.Predict(desktop, 1185) is { Window: 2, Point.X: 405 },
@@ -77,11 +118,14 @@ internal static class PointerApproachChecks
         check(observed.BeforePress(1100, out issued) is { Tick: 1070 } && issued == 1058 &&
             observed.Current(1140) == null && observed.BeforePress(1140, out _) == null,
             "duplicate coordinates cannot refresh published motion or extend a pre-entry prediction");
-        observed.Update(new(395, 250), 1145, desktop, 1148);
-        check(observed.BeforePress(1150, out issued) is { Window: 2, Tick: 1145 } && issued == 1148,
-            "predicting the same target after an expired interval starts a new publication streak");
+        observed.Update(new(381, 250), 1145, desktop, 1148);
+        observed.Update(new(390, 250), 1162, desktop, 1164);
+        observed.Update(new(401, 250), 1179, desktop, 1182);
+        check(observed.BeforePress(1182, out _) == null &&
+            observed.BeforePress(1183, out issued) is { Window: 2, Tick: 1179 } && issued == 1182,
+            "a new approach after an expired interval starts a fresh publication streak after enough samples");
         observed.Clear();
-        check(observed.Current(1151) == null && observed.BeforePress(1151, out _) == null,
+        check(observed.Current(1184) == null && observed.BeforePress(1184, out _) == null,
             "clearing the observer invalidates both live layout protection and click accounting");
     }
 }

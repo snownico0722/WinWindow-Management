@@ -54,6 +54,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private readonly TaskLayoutSession _taskSession = new();
     private readonly GesturePreviewCache _gesturePreview = new();
     private readonly PointerApproach _pointerApproach = new();
+    private (IReadOnlyList<WindowSnapshot> Desktop, long? Tick) _pointerDesktop = ([], null);
     private bool _useTimingPersonalization;
     private TaskPreferences _taskPreferences;
     private AutomaticLayoutMode _automaticMode;
@@ -124,13 +125,21 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _savedTimingRevision = _workspaceMonitor.Timing.Revision;
         _autoTidyManager.PointerObserved += _recorder.PointerObserved;
         _autoTidyManager.PointerMoved += (point, tick) =>
-            _pointerApproach.Update(point, tick, _workspaceMonitor.ObservedDesktop);
-        _autoTidyManager.PointerApproachReset += _pointerApproach.Clear;
+        {
+            _pointerDesktop = (_workspaceMonitor.ObservedDesktop, _workspaceMonitor.ObservedDesktopTick);
+            _pointerApproach.Update(point, tick, _pointerDesktop.Desktop);
+        };
+        _autoTidyManager.PointerApproachReset += ClearPointerApproach;
+        _autoTidyManager.PointerSettled += tick =>
+        {
+            _recorder.RecordPointerSettled(_pointerApproach, tick, _pointerDesktop.Desktop, _pointerDesktop.Tick);
+            ClearPointerApproach();
+        };
         _autoTidyManager.PointerPressed += (window, pid, point, tick) =>
         {
             var aim = _pointerApproach.BeforePress(tick, out var issued);
-            _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued);
-            _pointerApproach.Clear();
+            _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued,
+                _pointerApproach, _pointerDesktop.Desktop, _pointerDesktop.Tick);
             _workspaceMonitor.InputResumed(tick);
         };
         _autoTidyManager.TaskInput += (target, pid, now, click) =>
@@ -217,6 +226,12 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _recorder.StatusChanged += OnRecorderStatusChanged;
 
 
+    }
+
+    private void ClearPointerApproach()
+    {
+        _pointerApproach.Clear();
+        _pointerDesktop = ([], null);
     }
 
     protected override void Dispose(bool disposing)
