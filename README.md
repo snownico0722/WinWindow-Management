@@ -93,13 +93,13 @@ dotnet run --no-build -c Release --project src/WinWindow -- --self-test TestResu
 
 打包原生组件需要 CMake 3.24 或更高版本，以及 Visual Studio 的「使用 C++ 的桌面开发」、x86/x64 工具和 Windows SDK。构建直接使用仓库内的 NoFocusLoss 与 MinHook 源码。运行 `./scripts/package.ps1 -TestNative` 可以分别验证 32 位和 64 位测试窗口的失焦消息、焦点查询、后台鼠标及卸载恢复行为。
 
-默认打包命令在 `artifacts/` 生成标准版 EXE。使用 `./scripts/package.ps1 -IncludeRuntime` 时同时生成自包含版 EXE。打包脚本与 GitHub Actions 工作流均不生成 ZIP 压缩包或压缩制品。正式发版时，工作流会在测试通过后上传 EXE，并在发行说明中链接第三方许可说明。手动运行 Actions 时，也可以填写已有 Release Tag 来更新对应版本的下载附件。
+默认打包命令在 `artifacts/` 生成标准版 EXE。使用 `./scripts/package.ps1 -IncludeRuntime` 时同时生成自包含版 EXE。打包脚本与 GitHub Actions 工作流均不生成 ZIP 压缩包或压缩制品。正式发版时，工作流构建并上传 EXE，并在发行说明中链接第三方许可说明。发版提交默认运行测试。手动运行 Actions 时，也可以填写已有 Release Tag 来更新对应版本的下载附件。
 
 自动测试使用真实 WinForms/WPF 目标及完整主程序，验证原生状态、行内操作、收起/恢复、悬浮胶囊、失焦退让、单实例唤醒、阻塞目标下的退出及恢复日志，并输出实际界面截图。
 
 ## 边界与结构
 
-当前版本为 3.0.0。强制最小化只执行一次有限流程，必要时隐藏，不持续压后台，不注入。最小化/隐藏不保证游戏继续渲染或挂机。跨权限与混合 DPI 人工验收见 [MANUAL_TESTS.md](docs/MANUAL_TESTS.md)。
+当前版本为 3.1.0。强制最小化只执行一次有限流程，必要时隐藏，不持续压后台，不注入。最小化/隐藏不保证游戏继续渲染或挂机。跨权限与混合 DPI 人工验收见 [MANUAL_TESTS.md](docs/MANUAL_TESTS.md)。
 
 `Native` 封装 Win32 与图标缓存；`WindowManager` 管理操作与恢复；`WindowRow` 维护单行卡片交互与编辑状态；`DesktopIntegration` 管理托盘、快捷键和唤醒；`StateStore` 负责持久化。外部窗口修改不在 UI 线程同步等待。
 

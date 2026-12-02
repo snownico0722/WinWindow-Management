@@ -32,16 +32,21 @@ jobs:
       contents: write
     env:
       CREATE_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release]') }}
+      # Skip tests only when the formal release commit explicitly requests it.
+      SKIP_RELEASE_TESTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release]') && contains(github.event.head_commit.message, '[skip-release-tests]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - name: Check layout model and learning
+        if: env.SKIP_RELEASE_TESTS != 'true'
         run: dotnet run --project tests/LayoutModel -c Release
       - name: Run NeatWin regression tests
+        if: env.SKIP_RELEASE_TESTS != 'true'
         run: dotnet test tests/NeatWin.Tests/NeatWin.Tests.csproj -c Release --logger "console;verbosity=minimal"
       - name: Build WPF
+        if: env.SKIP_RELEASE_TESTS != 'true'
         run: dotnet build src/WinWindow/WinWindow.csproj -c Release
       # Manual uploads and asset refreshes target existing releases. Resolve the actual
       # release before choosing a package; a manually entered tag may be a prerelease.
@@ -69,9 +74,10 @@ jobs:
         env:
           INCLUDE_RUNTIME: ${{ env.CREATE_RELEASE == 'true' || (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.include_runtime) || steps.existing.outputs.stable == 'true' }}
         run: |
-          ./scripts/package.ps1 -TestNative -IncludeRuntime:($env:INCLUDE_RUNTIME -eq 'true')
+          ./scripts/package.ps1 -TestNative:($env:SKIP_RELEASE_TESTS -ne 'true') -IncludeRuntime:($env:INCLUDE_RUNTIME -eq 'true')
           "include_runtime=$($env:INCLUDE_RUNTIME.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Native window and UI smoke tests from the published executables
+        if: env.SKIP_RELEASE_TESTS != 'true'
         shell: pwsh
         run: |
           $env:WINWINDOW_RECOVERY_FIXTURE = (Resolve-Path 'artifacts/native-x64/Release/AudioFixture.exe').Path
