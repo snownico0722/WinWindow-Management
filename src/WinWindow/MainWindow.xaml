@@ -305,15 +305,15 @@
             </WrapPanel>
             <TextBlock Text="{DynamicResource Text.LayoutStrength}" ToolTip="{DynamicResource Text.LayoutStrengthHint}" Style="{StaticResource SectionTitle}" Margin="0,12,0,6"/>
             <WrapPanel x:Name="StrengthChoices" Margin="0,0,0,6">
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Gentle}" Tag="Gentle" Click="LayoutPreference_Click"/>
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Balanced}" Tag="Balanced" Click="LayoutPreference_Click"/>
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Assertive}" Tag="Assertive" Click="LayoutPreference_Click"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Gentle}" Tag="Gentle" Checked="LayoutChoice_Checked"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Balanced}" Tag="Balanced" Checked="LayoutChoice_Checked"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Assertive}" Tag="Assertive" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
             <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click"/>
             <CheckBox x:Name="VideoBars" Content="{DynamicResource Text.VideoBars}" Click="LayoutPreference_Click"/>
             <WrapPanel x:Name="VideoChoices" Margin="0,0,0,6">
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Click="LayoutPreference_Click"/>
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Click="LayoutPreference_Click"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Checked="LayoutChoice_Checked"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
             <CheckBox x:Name="RescueWindows" Content="{DynamicResource Text.RescueOffscreen}" Click="LayoutPreference_Click"/>
             <Button Content="{DynamicResource Text.ResetLayout}" Click="ResetLayout_Click" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,8,0,0"/>

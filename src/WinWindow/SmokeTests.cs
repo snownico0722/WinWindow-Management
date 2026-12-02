@@ -608,10 +608,19 @@ internal static class SmokeTests
             var layoutPage = (ScrollViewer)shell.FindName("LayoutSection");
             await WaitAsync("integrated layout settings loaded", () => layoutPage.IsVisible && layoutPage.IsEnabled && ((CheckBox)shell.FindName("VerticalFill")).IsChecked.HasValue);
             var strength = ((Panel)shell.FindName("StrengthChoices")).Children.OfType<RadioButton>().Single(x => (string)x.Tag == "Assertive");
-            strength.IsChecked = true;
-            strength.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var selectStrength = (ISelectionItemProvider)new RadioButtonAutomationPeer(strength).GetPattern(PatternInterface.SelectionItem)!;
+            selectStrength.Select();
             var layoutSettings = new NeatWin.App.SettingsStore(Path.Combine(store.DirectoryPath, "Layout", "settings.json"));
-            await WaitAsync("layout edit persists through unified UI", () => layoutSettings.LoadTidyOptions().SmartStrength == NeatWin.Core.SmartTidyStrength.Assertive);
+            try
+            {
+                await WaitAsync("layout edit persists through unified UI", () =>
+                    strength.IsChecked == true && layoutSettings.LoadTidyOptions().SmartStrength == SmartTidyStrength.Assertive);
+            }
+            catch (TimeoutException ex)
+            {
+                var status = ((TextBlock)shell.FindName("StatusText")).Text;
+                throw new TimeoutException($"{ex.Message}; selected={strength.IsChecked}, saved={layoutSettings.LoadTidyOptions().SmartStrength}, status={status}", ex);
+            }
             shell.UpdateLayout(); Capture(shell, Path.Combine(output, "settings-layout.png"));
             Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion &&
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");

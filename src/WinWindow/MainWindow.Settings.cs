@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     private LayoutPreferences? _layoutPreferences;
     private Task? _layoutLoad;
-    private bool _displayingMode;
+    private bool _displayingMode, _displayingLayoutChoices;
     private long _layoutEdit;
 
     private void Language_Changed(object sender, RoutedEventArgs e)
@@ -88,8 +88,13 @@ public partial class MainWindow
         var o = value.Options;
         var b = value.Behavior;
         var p = value.Task.Profile;
-        Choose(StrengthChoices, o.SmartStrength);
-        Choose(VideoChoices, b.VideoBlackBarTendency);
+        _displayingLayoutChoices = true;
+        try
+        {
+            Choose(StrengthChoices, o.SmartStrength);
+            Choose(VideoChoices, b.VideoBlackBarTendency);
+        }
+        finally { _displayingLayoutChoices = false; }
         VerticalFill.IsChecked = b.PreferReversibleVerticalFill;
         VideoBars.IsChecked = b.RemoveVideoBlackBars;
         RescueWindows.IsChecked = o.RescueOffscreenWindows;
@@ -144,42 +149,40 @@ public partial class MainWindow
         return new(new RectI(work.X, work.Y, work.Width, work.Height), dpi, 600, 600);
     }
 
+    private async void LayoutChoice_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_displayingLayoutChoices || _layoutPreferences is not { } v ||
+            sender is not RadioButton { Tag: string tag, IsChecked: true } radio) return;
+        var next = radio.GroupName switch
+        {
+            nameof(StrengthChoices) => v with { Options = v.Options with { SmartStrength = Enum.Parse<SmartTidyStrength>(tag) } },
+            nameof(VideoChoices) => v with { Behavior = v.Behavior with { VideoBlackBarTendency = Enum.Parse<VideoBlackBarTendency>(tag) } },
+            _ => v
+        };
+        await SaveLayoutPreferencesAsync(next);
+    }
+
     private async void LayoutPreference_Click(object sender, RoutedEventArgs e)
     {
-        if (_layoutPreferences is not { } v) return;
+        if (_layoutPreferences is not { } v || sender is not CheckBox box) return;
         var task = v.Task;
         var profile = task.Profile;
-        LayoutPreferences next;
-        if (sender is RadioButton radio)
+        bool on = box.IsChecked == true;
+        var next = box.Name switch
         {
-            var tag = (string)radio.Tag;
-            next = radio.GroupName switch
-            {
-                nameof(StrengthChoices) => v with { Options = v.Options with { SmartStrength = Enum.Parse<SmartTidyStrength>(tag) } },
-                nameof(VideoChoices) => v with { Behavior = v.Behavior with { VideoBlackBarTendency = Enum.Parse<VideoBlackBarTendency>(tag) } },
-                _ => v
-            };
-        }
-        else if (sender is CheckBox box)
-        {
-            bool on = box.IsChecked == true;
-            next = box.Name switch
-            {
-                nameof(VerticalFill) => v with { Behavior = v.Behavior with { PreferReversibleVerticalFill = on } },
-                nameof(VideoBars) => v with { Behavior = v.Behavior with { RemoveVideoBlackBars = on } },
-                nameof(RescueWindows) => v with { Options = v.Options with { RescueOffscreenWindows = on } },
-                nameof(UsefulResize) => v with { Task = task with { Profile = profile with { AllowUsefulResize = on } } },
-                nameof(ProtectEdges) => v with { Task = task with { Profile = profile with { ProtectWindowEdges = on } } },
-                nameof(AllowBleed) => v with { Task = task with { Profile = profile with { AllowPeripheralBleed = on } } },
-                nameof(Calibrate) => v with { Task = task with { Calibration = on ? CalibrateDisplay() : null } },
-                nameof(VisualSampling) => v with { VisualSampling = on },
-                nameof(ReferenceEnabled) => v with { UseReference = on },
-                nameof(ImportedPlacementEnabled) => v with { UseImportedPlacement = on },
-                _ => v
-            };
-            if (box == Calibrate && on) PhysicalWidth.Text = ViewDistance.Text = "600";
-        }
-        else return;
+            nameof(VerticalFill) => v with { Behavior = v.Behavior with { PreferReversibleVerticalFill = on } },
+            nameof(VideoBars) => v with { Behavior = v.Behavior with { RemoveVideoBlackBars = on } },
+            nameof(RescueWindows) => v with { Options = v.Options with { RescueOffscreenWindows = on } },
+            nameof(UsefulResize) => v with { Task = task with { Profile = profile with { AllowUsefulResize = on } } },
+            nameof(ProtectEdges) => v with { Task = task with { Profile = profile with { ProtectWindowEdges = on } } },
+            nameof(AllowBleed) => v with { Task = task with { Profile = profile with { AllowPeripheralBleed = on } } },
+            nameof(Calibrate) => v with { Task = task with { Calibration = on ? CalibrateDisplay() : null } },
+            nameof(VisualSampling) => v with { VisualSampling = on },
+            nameof(ReferenceEnabled) => v with { UseReference = on },
+            nameof(ImportedPlacementEnabled) => v with { UseImportedPlacement = on },
+            _ => v
+        };
+        if (box == Calibrate && on) PhysicalWidth.Text = ViewDistance.Text = "600";
         await SaveLayoutPreferencesAsync(next);
     }
 
