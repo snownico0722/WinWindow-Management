@@ -348,7 +348,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
     {
         if (value.Options != _tidyOptions || value.Behavior != _smartBehaviorOptions)
         {
-            _settingsStore.SaveLayoutOptions(value.Options, value.Behavior);
+            if (!_settingsStore.SaveLayoutOptions(value.Options, value.Behavior))
+                throw new IOException("Unable to read the existing layout settings.");
             _tidyOptions = value.Options;
             _smartBehaviorOptions = value.Behavior;
             if (!_smartBehaviorOptions.RemoveVideoBlackBars) _videoBlackBarDetector.Reset();

@@ -29,6 +29,24 @@ public sealed class StoreReadFailureTests : IDisposable
     }
 
     [Fact]
+    public void LayoutSettingsCanBeSavedWhileACompatibleReaderHoldsThePreviousVersion()
+    {
+        var path = Path.Combine(_dir, "布局设置.json");
+        const string original = """{"SmartStrength":1,"RecordingEnabled":true}""";
+        File.WriteAllText(path, original);
+        var store = new SettingsStore(path);
+
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var previous = new StreamReader(stream);
+        Assert.True(store.SaveLayoutOptions(new(SmartStrength: SmartTidyStrength.Assertive), new()));
+
+        Assert.Equal(original, previous.ReadToEnd());
+        var reloaded = new SettingsStore(path);
+        Assert.Equal(SmartTidyStrength.Assertive, reloaded.LoadTidyOptions().SmartStrength);
+        Assert.True(reloaded.RecordingEnabled);
+    }
+
+    [Fact]
     public void FailedHistoryReadIsNotCachedOrUsedAsWriteBaseline()
     {
         var store = new PlacementHistoryStore(_dir);
