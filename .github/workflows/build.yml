@@ -113,10 +113,18 @@ jobs:
             const tag = createRelease ? `v${version}` : process.env.RELEASE_TAG;
             if (!tag) throw new Error('No release tag was resolved.');
 
+            const noticesPath = 'docs/THIRD_PARTY_NOTICES.md';
+            if (!fs.existsSync(noticesPath)) throw new Error('The consolidated third-party notices are missing.');
+            const noticesLink = `[第三方许可说明](https://github.com/${owner}/${repo}/blob/${context.sha}/${noticesPath})`;
+            function releaseNotes(body) {
+              const existing = /\[第三方许可说明\]\(https:\/\/github\.com\/[^)]+\/docs\/THIRD_PARTY_NOTICES\.md\)/;
+              const text = body
+                .replaceAll('WinWindow-win-x64.zip', 'WinWindow-win-x64.exe')
+                .replaceAll('WinWindow-win-x64-self-contained.zip', 'WinWindow-win-x64-self-contained.exe');
+              return existing.test(text) ? text.replace(existing, noticesLink) : `${text.trimEnd()}\n\n${noticesLink}\n`;
+            }
             const files = [
               { name: 'WinWindow-win-x64.exe', path: 'artifacts/WinWindow-win-x64.exe', contentType: 'application/octet-stream' },
-              { name: 'NoFocusLoss-LICENSE.txt', path: 'artifacts/NoFocusLoss-LICENSE.txt', contentType: 'text/plain' },
-              { name: 'MinHook-LICENSE.txt', path: 'artifacts/MinHook-LICENSE.txt', contentType: 'text/plain' },
             ];
             if (process.env.INCLUDE_RUNTIME_ASSET === 'true') {
               files.push({
@@ -128,7 +136,7 @@ jobs:
 
             let release;
             if (createRelease) {
-              const body = fs.readFileSync(`docs/releases/${tag}.md`, 'utf8');
+              const body = releaseNotes(fs.readFileSync(`docs/releases/${tag}.md`, 'utf8'));
               const tagRef = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })
                 .then(r => r.data, error => { if (error.status !== 404) throw error; return null; });
               const taggedCommit = tagRef?.object.type === 'tag'
@@ -178,21 +186,20 @@ jobs:
               core.info(`Uploaded ${file.name} (${data.length} bytes)`);
             }
 
-            // Only remove legacy ZIP downloads after every replacement upload succeeds.
-            for (const legacyName of ['WinWindow-win-x64.zip', 'WinWindow-win-x64-self-contained.zip']) {
+            const body = release.body || '';
+            const updatedBody = releaseNotes(body);
+            if (updatedBody !== body) {
+              await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, body: updatedBody });
+            }
+
+            // Keep the license link available before removing the previously attached notices.
+            for (const legacyName of ['WinWindow-win-x64.zip', 'WinWindow-win-x64-self-contained.zip',
+              'NoFocusLoss-LICENSE.txt', 'MinHook-LICENSE.txt']) {
               const legacy = release.assets.find(asset => asset.name === legacyName);
               if (legacy) {
                 await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: legacy.id });
                 core.info(`Removed legacy asset ${legacyName}`);
               }
-            }
-
-            const body = release.body || '';
-            const updatedBody = body
-              .replaceAll('WinWindow-win-x64.zip', 'WinWindow-win-x64.exe')
-              .replaceAll('WinWindow-win-x64-self-contained.zip', 'WinWindow-win-x64-self-contained.exe');
-            if (updatedBody !== body) {
-              await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, body: updatedBody });
             }
             if (createRelease) {
               await github.rest.repos.updateRelease({ owner, repo, release_id: release.id,

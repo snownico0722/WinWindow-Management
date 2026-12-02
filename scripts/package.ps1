@@ -46,17 +46,15 @@ try {
     # that look like current release downloads.
     Get-ChildItem $output -Filter 'WinWindow-*.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force
     Get-ChildItem $output -Filter 'WinWindow-win-x64*.exe' -File -ErrorAction SilentlyContinue | Remove-Item -Force
-    Get-ChildItem $output -Filter '*-LICENSE.txt' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+    foreach ($legacyLicense in @('NoFocusLoss-LICENSE.txt', 'MinHook-LICENSE.txt')) {
+        Remove-Item (Join-Path $output $legacyLicense) -Force -ErrorAction SilentlyContinue
+    }
 
     New-Item -ItemType Directory -Path $nativeResources -Force | Out-Null
     Build-NoFocusLoss 'Win32' 'NoFocusLoss.dll'
     Build-NoFocusLoss 'x64' 'NoFocusLoss64.dll'
     Publish-Application $false
     if ($IncludeRuntime) { Publish-Application $true }
-
-    # Keep the upstream notices beside the downloadable executable assets.
-    Copy-Item (Join-Path $root 'native/NoFocusLoss/LICENSE.txt') (Join-Path $output 'NoFocusLoss-LICENSE.txt')
-    Copy-Item (Join-Path $root 'native/NoFocusLoss/MinHook-LICENSE.txt') (Join-Path $output 'MinHook-LICENSE.txt')
 }
 finally {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
