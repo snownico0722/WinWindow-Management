@@ -88,7 +88,6 @@ public partial class MainWindow
         var o = value.Options;
         var b = value.Behavior;
         var p = value.Task.Profile;
-        Choose(AlgorithmChoices, o.AlgorithmMode);
         Choose(StrengthChoices, o.SmartStrength);
         Choose(VideoChoices, b.VideoBlackBarTendency);
         VerticalFill.IsChecked = b.PreferReversibleVerticalFill;
@@ -100,12 +99,6 @@ public partial class MainWindow
         ReferenceEnabled.IsChecked = value.UseReference;
         ImportedPlacementEnabled.IsChecked = value.UseImportedPlacement;
         VisualSampling.IsChecked = value.VisualSampling;
-        NeighborSnap.Text = o.NeighborSnapDistance.ToString();
-        AlignSnap.Text = o.AlignmentSnapDistance.ToString();
-        ScreenSnap.Text = o.ScreenSnapDistance.ToString();
-        EdgeAdjust.Text = o.MaximumEdgeAdjustment.ToString();
-        ResizeRatio.Text = Math.Round(o.MaximumSizeChangeRatio * 100).ToString();
-        PassCount.Text = o.Passes.ToString();
         BleedAmount.Text = p.MaximumBleedDip.ToString("0");
         ComfortWidth.Text = p.ComfortableWidthDip.ToString("0");
         ComfortHeight.Text = p.ComfortableHeightDip.ToString("0");
@@ -118,11 +111,8 @@ public partial class MainWindow
 
     private void UpdateLayoutFields(LayoutPreferences value)
     {
-        LayoutModelNumber.Text = LayoutDispatch.ModelVersion(value.Options.AlgorithmMode);
+        LayoutModelNumber.Text = LayoutDispatch.ModelVersion;
         LearningModelNumber.Text = PlacementPreferences.ModelVersion;
-        bool smart = value.Options.AlgorithmMode == TidyAlgorithmMode.Smart;
-        SmartOptions.Visibility = smart ? Visibility.Visible : Visibility.Collapsed;
-        ClassicOptions.Visibility = smart ? Visibility.Collapsed : Visibility.Visible;
         VideoChoices.Visibility = value.Behavior.RemoveVideoBlackBars ? Visibility.Visible : Visibility.Collapsed;
         BleedAmount.IsEnabled = value.Task.Profile.AllowPeripheralBleed;
         CalibrationFields.Visibility = value.Task.Calibration is null ? Visibility.Collapsed : Visibility.Visible;
@@ -132,24 +122,8 @@ public partial class MainWindow
     private void DisplayMode(AutomaticLayoutMode mode)
     {
         _displayingMode = true;
-        try
-        {
-            Choose(FooterModes, AutomaticLayoutPolicy.VisibleChoice(mode));
-            FooterLight.SetResourceReference(ToolTipProperty, mode switch
-            {
-                AutomaticLayoutMode.LightAssist => "Text.LegacyLightHint",
-                AutomaticLayoutMode.FullAssist => "Text.LegacyFullHint",
-                _ => "Text.StandardHint",
-            });
-        }
+        try { Choose(FooterModes, mode); }
         finally { _displayingMode = false; }
-    }
-
-    private async void FooterLight_Click(object sender, RoutedEventArgs e)
-    {
-        if (_ready && !_quitting && _layoutPreferences is
-            { Mode: AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.FullAssist } legacy)
-            await SaveLayoutPreferencesAsync(legacy with { Mode = AutomaticLayoutMode.Standard });
     }
 
     private async void FooterMode_Checked(object sender, RoutedEventArgs e)
@@ -181,7 +155,6 @@ public partial class MainWindow
             var tag = (string)radio.Tag;
             next = radio.GroupName switch
             {
-                nameof(AlgorithmChoices) => v with { Options = v.Options with { AlgorithmMode = Enum.Parse<TidyAlgorithmMode>(tag) } },
                 nameof(StrengthChoices) => v with { Options = v.Options with { SmartStrength = Enum.Parse<SmartTidyStrength>(tag) } },
                 nameof(VideoChoices) => v with { Behavior = v.Behavior with { VideoBlackBarTendency = Enum.Parse<VideoBlackBarTendency>(tag) } },
                 _ => v
@@ -227,17 +200,10 @@ public partial class MainWindow
             ShowStatus(UiText.Format("IntegerRange", limits[0], limits[1]));
             return;
         }
-        var o = v.Options;
         var t = v.Task;
         var p = t.Profile;
         var next = box.Name switch
         {
-            nameof(NeighborSnap) => v with { Options = o with { NeighborSnapDistance = n } },
-            nameof(AlignSnap) => v with { Options = o with { AlignmentSnapDistance = n } },
-            nameof(ScreenSnap) => v with { Options = o with { ScreenSnapDistance = n } },
-            nameof(EdgeAdjust) => v with { Options = o with { MaximumEdgeAdjustment = n } },
-            nameof(ResizeRatio) => v with { Options = o with { MaximumSizeChangeRatio = n / 100.0 } },
-            nameof(PassCount) => v with { Options = o with { Passes = n } },
             nameof(BleedAmount) => v with { Task = t with { Profile = p with { MaximumBleedDip = n } } },
             nameof(ComfortWidth) => v with { Task = t with { Profile = p with { ComfortableWidthDip = n } } },
             nameof(ComfortHeight) => v with { Task = t with { Profile = p with { ComfortableHeightDip = n } } },
@@ -276,6 +242,8 @@ public partial class MainWindow
     {
         _behaviorSettings = settings;
         LearnBehaviorSwitch.IsChecked = settings.Learn;
+        AutoEnableBehaviorSwitch.IsChecked = settings.AutoEnableNewRules;
+        AutoEnableBehaviorSwitch.IsEnabled = settings.Learn;
         BehaviorRulesPanel.Children.Clear();
         if (settings.Rules.Length == 0)
         {
@@ -308,18 +276,17 @@ public partial class MainWindow
             };
             caption.SetResourceReference(TextBlock.StyleProperty, "MutedText");
             BehaviorRulesPanel.Children.Add(caption);
-            if (item.Fit.Observations > 0 || item.Fit.Reopens > 0)
+            double seconds = item.Fit.DelayFor(rule) / 1000.0;
+            var fitText = new TextBlock
             {
-                var fitText = new TextBlock
-                {
-                    Text = item.Fit.Suppressed ? UiText.Get("BehaviorPausedAfterReopen")
-                        : UiText.Format("BehaviorFit", item.Fit.Observations, item.Fit.DelayFor(rule) / 1000.0),
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 0, 0, 8),
-                };
-                fitText.SetResourceReference(TextBlock.StyleProperty, "MutedText");
-                BehaviorRulesPanel.Children.Add(fitText);
-            }
+                Text = item.Fit.Suppressed ? UiText.Get("BehaviorPausedAfterReopen")
+                    : item.Fit.Observations > 0 ? UiText.Format("BehaviorFit", item.Fit.Observations, seconds)
+                    : UiText.Format("BehaviorWait", seconds),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            fitText.SetResourceReference(TextBlock.StyleProperty, "MutedText");
+            BehaviorRulesPanel.Children.Add(fitText);
         }
     }
 
@@ -349,6 +316,12 @@ public partial class MainWindow
     {
         var enabled = LearnBehaviorSwitch.IsChecked == true;
         await ApplyBehaviorAsync(() => EnsureLayout().SetBehaviorLearningAsync(enabled));
+    }
+
+    private async void AutoEnableBehavior_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = AutoEnableBehaviorSwitch.IsChecked == true;
+        await ApplyBehaviorAsync(() => EnsureLayout().SetAutoEnableBehaviorAsync(enabled));
     }
 
     private async void BehaviorRule_Click(object sender, RoutedEventArgs e)

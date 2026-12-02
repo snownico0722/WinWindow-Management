@@ -24,8 +24,6 @@ internal sealed class SettingsStore
         WriteStoredSettings(settings);
     }
 
-    internal bool LoadAutoTidyEnabled() => LoadAutomaticLayoutMode() != AutomaticLayoutMode.Off;
-
     internal TidyOptions LoadTidyOptions()
     {
         var stored = LoadStoredSettings();
@@ -33,22 +31,8 @@ internal sealed class SettingsStore
 
         return defaults with
         {
-            AlgorithmMode = ReadEnum(stored.AlgorithmMode, defaults.AlgorithmMode),
             SmartStrength = ReadEnum(stored.SmartStrength, defaults.SmartStrength),
-            SmartHitTendency = SmartHitTendency.Balanced,
-            SmartSizeTendency = SmartSizeTendency.Balanced,
-            PreserveLayoutWeight = Math.Clamp(stored.PreserveLayoutWeight ?? defaults.PreserveLayoutWeight, 0.10, 5.0),
-            ResizeResistanceWeight = Math.Clamp(stored.ResizeResistanceWeight ?? defaults.ResizeResistanceWeight, 0.0, 5.0),
-            OrderlinessWeight = Math.Clamp(stored.OrderlinessWeight ?? defaults.OrderlinessWeight, 0.10, 5.0),
-            SpaceUsageWeight = Math.Clamp(stored.SpaceUsageWeight ?? defaults.SpaceUsageWeight, 0.0, 5.0),
-            SmartIterations = Math.Clamp(stored.SmartIterations ?? defaults.SmartIterations, 4, 128),
-            NeighborSnapDistance = Math.Clamp(stored.NeighborSnapDistance ?? defaults.NeighborSnapDistance, 0, 240),
-            AlignmentSnapDistance = Math.Clamp(stored.AlignmentSnapDistance ?? defaults.AlignmentSnapDistance, 0, 120),
-            ScreenSnapDistance = Math.Clamp(stored.ScreenSnapDistance ?? defaults.ScreenSnapDistance, 0, 240),
-            MaximumEdgeAdjustment = Math.Clamp(stored.MaximumEdgeAdjustment ?? defaults.MaximumEdgeAdjustment, 0, 480),
-            MaximumSizeChangeRatio = Math.Clamp(stored.MaximumSizeChangeRatio ?? defaults.MaximumSizeChangeRatio, 0, 0.50),
             RescueOffscreenWindows = stored.RescueOffscreenWindows ?? defaults.RescueOffscreenWindows,
-            Passes = Math.Clamp(stored.Passes ?? defaults.Passes, 1, 5),
         };
     }
 
@@ -59,7 +43,6 @@ internal sealed class SettingsStore
         return defaults with
         {
             PreferReversibleVerticalFill = stored.PreferReversibleVerticalFill ?? defaults.PreferReversibleVerticalFill,
-            OverlapAvoidance = SmartOverlapAvoidance.Balanced,
             RemoveVideoBlackBars = stored.RemoveVideoBlackBars ?? defaults.RemoveVideoBlackBars,
             VideoBlackBarTendency = ReadEnum(stored.VideoBlackBarTendency, defaults.VideoBlackBarTendency),
         };
@@ -67,11 +50,12 @@ internal sealed class SettingsStore
 
     internal BehaviorConfiguration LoadBehaviorConfiguration() => LoadStoredSettings().Behavior ?? new();
 
-    internal void SaveBehaviorConfiguration(BehaviorConfiguration behavior)
+    internal bool SaveBehaviorConfiguration(BehaviorConfiguration behavior)
     {
-        if (ReadStoredSettings() is not { } settings) return;
+        if (ReadStoredSettings() is not { } settings) return false;
         settings.Behavior = behavior;
         WriteStoredSettings(settings);
+        return true;
     }
 
     internal bool UseImportedPlacement
@@ -97,30 +81,12 @@ internal sealed class SettingsStore
         }
     }
 
-    internal void SaveAutoTidyEnabled(bool enabled) =>
-        SaveAutomaticLayoutMode(enabled ? AutomaticLayoutMode.LightAssist : AutomaticLayoutMode.Off);
-
     internal void SaveLayoutOptions(TidyOptions options, SmartBehaviorOptions behavior)
     {
         if (ReadStoredSettings() is not { } settings) return;
-        settings.AlgorithmMode = (int)options.AlgorithmMode;
         settings.SmartStrength = (int)options.SmartStrength;
-        settings.SmartHitTendency = (int)SmartHitTendency.Balanced;
-        settings.SmartSizeTendency = (int)SmartSizeTendency.Balanced;
-        settings.PreserveLayoutWeight = options.PreserveLayoutWeight;
-        settings.ResizeResistanceWeight = options.ResizeResistanceWeight;
-        settings.OrderlinessWeight = options.OrderlinessWeight;
-        settings.SpaceUsageWeight = options.SpaceUsageWeight;
-        settings.SmartIterations = options.SmartIterations;
-        settings.NeighborSnapDistance = options.NeighborSnapDistance;
-        settings.AlignmentSnapDistance = options.AlignmentSnapDistance;
-        settings.ScreenSnapDistance = options.ScreenSnapDistance;
-        settings.MaximumEdgeAdjustment = options.MaximumEdgeAdjustment;
-        settings.MaximumSizeChangeRatio = options.MaximumSizeChangeRatio;
         settings.RescueOffscreenWindows = options.RescueOffscreenWindows;
-        settings.Passes = options.Passes;
         settings.PreferReversibleVerticalFill = behavior.PreferReversibleVerticalFill;
-        settings.SmartOverlapAvoidance = (int)SmartOverlapAvoidance.Balanced;
         settings.RemoveVideoBlackBars = behavior.RemoveVideoBlackBars;
         settings.VideoBlackBarTendency = (int)behavior.VideoBlackBarTendency;
         WriteStoredSettings(settings);
@@ -172,27 +138,12 @@ internal sealed class SettingsStore
         public bool? AutoTidyEnabled { get; set; }
         public int? AutomaticLayoutMode { get; set; }
 
-        public int? AlgorithmMode { get; set; }
         public int? SmartStrength { get; set; }
-        public int? SmartHitTendency { get; set; }
-        public int? SmartSizeTendency { get; set; }
-        public int? SmartOverlapAvoidance { get; set; }
         public bool? PreferReversibleVerticalFill { get; set; }
         public bool? RemoveVideoBlackBars { get; set; }
         public int? VideoBlackBarTendency { get; set; }
 
-        public double? PreserveLayoutWeight { get; set; }
-        public double? ResizeResistanceWeight { get; set; }
-        public double? OrderlinessWeight { get; set; }
-        public double? SpaceUsageWeight { get; set; }
-        public int? SmartIterations { get; set; }
-        public int? NeighborSnapDistance { get; set; }
-        public int? AlignmentSnapDistance { get; set; }
-        public int? ScreenSnapDistance { get; set; }
-        public int? MaximumEdgeAdjustment { get; set; }
-        public double? MaximumSizeChangeRatio { get; set; }
         public bool? RescueOffscreenWindows { get; set; }
-        public int? Passes { get; set; }
 
         internal static StoredSettings CreateDefault() => new() { AutoTidyEnabled = false };
     }

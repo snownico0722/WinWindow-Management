@@ -136,8 +136,8 @@ internal static class DesktopSnapshot
                     }
                     using (var writer = Writer(zip, "timeline.jsonl"))
                     {
-                        writer.WriteLine(JsonSerializer.Serialize(new { Version = 2, SmartLayoutModel = LayoutDispatch.ModelVersion(TidyAlgorithmMode.Smart),
-                            ClassicLayoutModel = LayoutDispatch.ModelVersion(TidyAlgorithmMode.Classic), LearningModel = PlacementPreferences.ModelVersion,
+                        writer.WriteLine(JsonSerializer.Serialize(new { Version = 2, SmartLayoutModel = LayoutDispatch.ModelVersion,
+                            LearningModel = PlacementPreferences.ModelVersion,
                             Start = start, StartTick = startTick, PreviousForeground = Handle(previousForeground), Mode = mode, Displays = displays,
                             LookbackEnabled = lookbackEnabled, LookbackMilliseconds = DesktopSnapshotHistory.LookbackMilliseconds,
                             LookbackCollectionMilliseconds = lookbackCollectionMs, WindowHistorySpanMilliseconds = windowHistorySpanMs,

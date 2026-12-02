@@ -57,7 +57,7 @@ public sealed class GestureInterruptionTests
         var moved = editor with { VisualRect = end };
         Assert.True(frame.Matches(release, [moved], editor.Handle, 860));
         var scheduler = new AutomaticLayoutScheduler();
-        scheduler.Reset(AutomaticLayoutMode.FullAssist, [editor], 20);
+        scheduler.Reset(AutomaticLayoutMode.Standard, [editor], 20);
         scheduler.GestureStarted(editor.Handle);
         scheduler.GestureCompleted(release, 851);
         Assert.Null(scheduler.Observe([moved], 860, busy: true));
@@ -74,7 +74,7 @@ public sealed class GestureInterruptionTests
         var a = Window(13, 13001, true);
         var moved = a with { VisualRect = a.VisualRect with { X = a.VisualRect.X + 80 } };
         var scheduler = new AutomaticLayoutScheduler();
-        scheduler.Reset(AutomaticLayoutMode.FullAssist, [a], 20);
+        scheduler.Reset(AutomaticLayoutMode.Standard, [a], 20);
         scheduler.GestureStarted(a.Handle);
         var release = Drag(a, moved.VisualRect) with { ProcessId = a.ProcessId, ReleasedTick = 850 };
         scheduler.GestureCompleted(release, 860);
@@ -114,7 +114,7 @@ public sealed class GestureInterruptionTests
 
     [Theory]
     [InlineData(AutomaticLayoutMode.AutoFullAssist)]
-    [InlineData(AutomaticLayoutMode.FullAssist)]
+    [InlineData(AutomaticLayoutMode.Standard)]
     public void AChildTakingFocusAfterReleaseCannotInheritTheParentsFastGesturePass(AutomaticLayoutMode mode)
     {
         var a = Window(13, 13001, true);
@@ -144,7 +144,7 @@ public sealed class GestureInterruptionTests
     {
         var a = Window(13, 13001, true);
         var scheduler = new AutomaticLayoutScheduler();
-        scheduler.Reset(AutomaticLayoutMode.FullAssist, [a], 100);
+        scheduler.Reset(AutomaticLayoutMode.Standard, [a], 100);
         scheduler.GestureStarted(a.Handle);
         var moved = a with { VisualRect = a.VisualRect with { Width = 960 } };
         scheduler.GestureCompleted(Drag(a, moved.VisualRect, ManualGestureKind.Resize), 800);

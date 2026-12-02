@@ -17,13 +17,11 @@
   <data name="EdgeBleed" xml:space="preserve"><value>边缘空间交换</value></data>
   <data name="EdgeRow" xml:space="preserve"><value>叠边并排</value></data>
   <data name="Grid" xml:space="preserve"><value>多行排布</value></data>
-  <data name="InsufficientSpace" xml:space="preserve"><value>可平铺空间不足，保留原状</value></data>
   <data name="KeepColumns" xml:space="preserve"><value>保留列关系重排</value></data>
   <data name="LayerIncomplete" xml:space="preserve"><value>层级调用未全部成功，已在安全条件允许时恢复原顺序。</value></data>
   <data name="LayerPlacementFailed" xml:space="preserve"><value>指定层级未实现，未套用依赖该层级的窗口位置。</value></data>
   <data name="LayerSkipped" xml:space="preserve"><value>层级未执行：窗口状态改变或被其他窗口隔开。</value></data>
   <data name="LayerVerified" xml:space="preserve"><value>组内层级已核对，未设置永久置顶。</value></data>
-  <data name="LayoutKept" xml:space="preserve"><value>已检查 {0} 个可整理窗口，按当前偏好保留现有布局。</value></data>
   <data name="LayoutRequested" xml:space="preserve"><value>{0}：已请求调整 {1} 个窗口、{2} 组层级。 {3}</value></data>
   <data name="LayoutStopped" xml:space="preserve"><value>桌面整理已停止：{0}</value></data>
   <data name="LocalAdjust" xml:space="preserve"><value>局部微调</value></data>
@@ -51,7 +49,6 @@
   <data name="Rows" xml:space="preserve"><value>上下排布</value></data>
   <data name="SharedEdge" xml:space="preserve"><value>共同观看贴边</value></data>
   <data name="Stack" xml:space="preserve"><value>成组叠放</value></data>
-  <data name="Tiled" xml:space="preserve"><value>完整平铺</value></data>
   <data name="Unavailable" xml:space="preserve"><value>不可用</value></data>
   <data name="UndoFailed" xml:space="preserve"><value>撤销失败：{0}</value></data>
   <data name="UndoRequested" xml:space="preserve"><value>已请求还原 {0} 个窗口；跳过 {1} 个已再次调整、关闭或状态改变的窗口。</value></data>

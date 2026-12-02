@@ -153,33 +153,4 @@ internal static partial class IntentLayoutPlanner
         }
         return pairs == 0 ? 0 : Math.Min(0.8, votes / (double)pairs);
     }
-
-    internal static bool RefinementPreservesExposure(IReadOnlyList<VisibleWindow> visible,
-        IReadOnlyList<TidyMove> before, IReadOnlyList<TidyMove> after, IReadOnlyList<WindowLayerOrder> layers)
-    {
-        var old = before.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        var next = after.ToDictionary(m => m.Window.Handle, m => m.TargetVisualRect);
-        foreach (var monitor in visible.GroupBy(v => v.Window.MonitorHandle))
-        {
-            var ordered = monitor.OrderBy(v => v.Window.ZOrder).Select(v => v.Window).ToList();
-            foreach (var layer in layers)
-            {
-                var handles = layer.FrontToBack.Select(w => w.Handle).ToHashSet();
-                var slots = ordered.Select((w, i) => (w, i)).Where(p => handles.Contains(p.w.Handle)).Select(p => p.i).ToArray();
-                if (slots.Length == layer.FrontToBack.Length)
-                    for (var i = 0; i < slots.Length; i++) ordered[slots[i]] = layer.FrontToBack[i];
-            }
-            var frontOld = new List<RectI>(); var frontNext = new List<RectI>();
-            foreach (var w in ordered)
-            {
-                var a = old.GetValueOrDefault(w.Handle, w.VisualRect);
-                var b = next.GetValueOrDefault(w.Handle, w.VisualRect);
-                var ea = OcclusionMetrics.Measure(a, frontOld, w.Dpi);
-                var eb = OcclusionMetrics.Measure(b, frontNext, w.Dpi);
-                if (eb.CenterVisible + 0.02 < ea.CenterVisible || eb.Visible + 0.03 < ea.Visible) return false;
-                frontOld.Add(a); frontNext.Add(b);
-            }
-        }
-        return true;
-    }
 }

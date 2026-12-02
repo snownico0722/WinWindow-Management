@@ -22,11 +22,16 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
         return new(route, options, reference, desktop.ToArray(), visible.Select(v => new RecordedWorkingWindow(
             indexes[v.Window.Handle], v.VisibleArea, v.LargestVisibleFragmentArea, v.VisibleRatio,
             v.Window == desktop[indexes[v.Window.Handle]] ? null : v.Window)).ToArray(), context, BuildVersion,
-            LayoutDispatch.ModelVersion(options.AlgorithmMode));
+            LayoutDispatch.ModelVersion);
     }
 
     internal IReadOnlyList<VisibleWindow> Visible() => WorkingSet.Select(w => new VisibleWindow(
         w.Window ?? Desktop[w.Index], w.VisibleArea, w.LargestFragment, w.VisibleRatio)).ToArray();
+
+    // The app retired the old single-window and full-tiling routes. Replay uses the
+    // current solver, with the recorded single-window constraint still in Context.
+    private static LayoutRoute CurrentRoute(LayoutRoute route) =>
+        (int)route is 1 or 3 ? LayoutRoute.Smart : route;
 
     internal sealed class Converter : JsonConverter<RecordedLayoutInput>
     {
@@ -74,7 +79,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
         // 单独序列化载荷避免转换器递归，并使旧的 plans 记录可按原格式读取。
         public override RecordedLayoutInput? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
             JsonSerializer.Deserialize<Payload>(ref reader, Options) is { } p
-                ? new(p.Route, p.Options, p.Reference, p.Desktop, p.WorkingSet, p.Context, p.Build, p.Model)
+                ? new(CurrentRoute(p.Route), p.Options, p.Reference, p.Desktop, p.WorkingSet, p.Context, p.Build, p.Model)
                     { WindowIds = p.WindowIds, BrowserEvidence = p.BrowserEvidence } : null;
 
         public override void Write(Utf8JsonWriter writer, RecordedLayoutInput value, JsonSerializerOptions options) =>

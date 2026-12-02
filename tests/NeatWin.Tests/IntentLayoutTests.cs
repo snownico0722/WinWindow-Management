@@ -110,14 +110,6 @@ public sealed class IntentLayoutTests
         foreach (var target in Arrange(windows)) { Assert.False(target.IsEmpty); Assert.Equal(target.Area, target.Intersect(area).Area); }
     }
 
-    [Fact]
-    public void ClassicStillUsesTheOriginalEngine()
-    {
-        var windows = new[] { V(W(1, new(8, 10, 700, 800))) };
-        var options = new TidyOptions(AlgorithmMode: TidyAlgorithmMode.Classic);
-        Assert.Equal(new TidyEngine().CreatePlan(windows, options), IntentLayoutPlanner.CreatePlan(windows, options));
-    }
-
     private static RectI[] Arrange(WindowSnapshot[] windows, IntentReferenceDocument? reference = null)
     {
         var moves = IntentLayoutPlanner.CreatePlan(windows.Select(V).ToArray(), new TidyOptions(), reference)

@@ -16,15 +16,13 @@ public sealed class AutomaticLayoutTests
 
     [Theory]
     [InlineData(0, 1, null)] [InlineData(0, 2, null)]
-    [InlineData(1, 1, LayoutRoute.LightAssist)] [InlineData(1, 2, null)]
-    [InlineData(2, 1, LayoutRoute.Smart)] [InlineData(2, 2, null)]
     [InlineData(3, 1, LayoutRoute.Smart)] [InlineData(3, 2, LayoutRoute.Smart)]
     [InlineData(5, 1, LayoutRoute.Smart)] [InlineData(5, 2, null)] [InlineData(5, 3, LayoutRoute.LocalOpening)]
-    public void PublicModesAndLegacyValuesHaveDistinctTriggerContracts(int mode, int trigger, LayoutRoute? route) =>
+    public void CurrentModesHaveDistinctTriggerContracts(int mode, int trigger, LayoutRoute? route) =>
         Assert.Equal(route, AutomaticLayoutPolicy.Route((AutomaticLayoutMode)mode, (LayoutTrigger)trigger));
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)] [InlineData(5)]
+    [InlineData(0)] [InlineData(3)] [InlineData(5)]
     public void ManualButtonIsAlwaysAvailable(int mode) =>
         Assert.Equal(LayoutRoute.ManualAlgorithm,
             AutomaticLayoutPolicy.Route((AutomaticLayoutMode)mode, LayoutTrigger.Manual));
@@ -32,8 +30,6 @@ public sealed class AutomaticLayoutTests
     [Theory]
     [InlineData(AutomaticLayoutMode.Off, false)]
     [InlineData(AutomaticLayoutMode.Standard, false)]
-    [InlineData(AutomaticLayoutMode.LightAssist, false)]
-    [InlineData(AutomaticLayoutMode.FullAssist, false)]
     [InlineData(AutomaticLayoutMode.AutoFullAssist, true)]
     public void OnlyFullGrantsAutomaticDismissal(AutomaticLayoutMode mode, bool permitted) =>
         Assert.Equal(permitted, AutomaticLayoutPolicy.AllowsAutomaticDismissal(mode));
@@ -115,9 +111,9 @@ public sealed class AutomaticLayoutTests
     }
 
     [Fact]
-    public void FullAssistDoesNotTreatAnUnrelatedProgrammaticMoveAsAUserGesture()
+    public void StandardDoesNotTreatAnUnrelatedProgrammaticMoveAsAUserGesture()
     {
-        var a = W(1); var s = Scheduler(AutomaticLayoutMode.FullAssist, a);
+        var a = W(1); var s = Scheduler(AutomaticLayoutMode.Standard, a);
         var after = a with { VisualRect = a.VisualRect with { X = 300 } };
         Assert.Null(s.Observe([after], 100, false)); Assert.Null(s.Observe([after], 1000, false));
         var gesture = Gesture(after); s.GestureStarted(a.Handle); s.GestureCompleted(gesture, 1200);
@@ -127,7 +123,7 @@ public sealed class AutomaticLayoutTests
     }
 
     [Theory]
-    [InlineData(AutomaticLayoutMode.FullAssist)]
+    [InlineData(AutomaticLayoutMode.Standard)]
     [InlineData(AutomaticLayoutMode.AutoFullAssist)]
     public void FirstSafeObservationAfterTheNativeEndExecutesOnceEvenInsideTheWorkspaceCooldown(AutomaticLayoutMode mode)
     {
@@ -145,11 +141,10 @@ public sealed class AutomaticLayoutTests
     }
 
     [Fact]
-    public void LightAssistUsesTheSameNativeReleaseGateForAnImmediateOrDelayedButtonUp()
+    public void NativeReleaseGateForAnImmediateOrDelayedButtonUp()
     {
         var w = W(1);
         var gesture = Gesture(w) with { ReleasedTick = 230, ProcessId = w.ProcessId };
-        Assert.Equal(LayoutRoute.LightAssist, AutomaticLayoutPolicy.Route(AutomaticLayoutMode.LightAssist, LayoutTrigger.AfterGesture));
         Assert.Equal(GestureReleaseState.Wait, AutomaticLayoutPolicy.ReleaseState(gesture, w.Handle, w.ProcessId, 230, busy: true));
         Assert.Equal(GestureReleaseState.Ready, AutomaticLayoutPolicy.ReleaseState(gesture, w.Handle, w.ProcessId, 231, busy: false));
         Assert.Equal(GestureReleaseState.Discard, AutomaticLayoutPolicy.ReleaseState(gesture, w.Handle, w.ProcessId + 1, 231, busy: false));
@@ -160,7 +155,7 @@ public sealed class AutomaticLayoutTests
     [Fact]
     public void CancelledDragDoesNotRunCompleteSmart()
     {
-        var a = W(1); var s = Scheduler(AutomaticLayoutMode.FullAssist, a);
+        var a = W(1); var s = Scheduler(AutomaticLayoutMode.Standard, a);
         s.GestureCompleted(Gesture(a) with { EndRect = a.VisualRect }, 100);
         Assert.Null(s.Observe([a], 1000, false));
     }
@@ -221,7 +216,7 @@ public sealed class AutomaticLayoutTests
     {
         var w = W(1);
         var gesture = Gesture(w) with { EndRect = w.VisualRect with { X = w.VisualRect.X + 1 } };
-        var s = Scheduler(AutomaticLayoutMode.FullAssist, w);
+        var s = Scheduler(AutomaticLayoutMode.Standard, w);
         s.GestureStarted(w.Handle);
         s.GestureCompleted(gesture, 100);
         Assert.Equal(LayoutTrigger.AfterGesture, s.Observe([w with { VisualRect = gesture.EndRect }], 100, false)!.Trigger);
@@ -350,7 +345,7 @@ public sealed class AutomaticLayoutTests
         var context = new TaskLayoutContext(Profile: new(AllowUsefulResize: true),
             PairHints: [new(1, 2, TaskRelation.JointView)]);
         var expected = LayoutDispatch.Create(LayoutRoute.ManualAlgorithm, visible, new(), null, windows, context);
-        var actual = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(AlgorithmMode: TidyAlgorithmMode.Classic), null, windows, context);
+        var actual = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, windows, context);
         Assert.Equal(expected.Moves.ToArray(), actual.Moves.ToArray());
         Assert.Equal(expected.Groups.Select(g => g.Selected), actual.Groups.Select(g => g.Selected));
         Assert.Equal(expected.Groups.SelectMany(g => g.Candidates).Select(c => c.Cost), actual.Groups.SelectMany(g => g.Candidates).Select(c => c.Cost));

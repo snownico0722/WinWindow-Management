@@ -17,7 +17,7 @@ public sealed class StoreReadFailureTests : IDisposable
     public void SettingsWriteSkipsUnreadableFileAndRetriesAfterUnlock()
     {
         var path = Path.Combine(_dir, "settings.json");
-        const string original = """{"NeighborSnapDistance":33,"RecordingEnabled":true}""";
+        const string original = """{"RescueOffscreenWindows":false,"RecordingEnabled":true}""";
         File.WriteAllText(path, original);
         var store = new SettingsStore(path);
         using (BlockReads(path)) store.VisualSampling = true;
@@ -25,7 +25,7 @@ public sealed class StoreReadFailureTests : IDisposable
         store.VisualSampling = true;
         Assert.True(store.VisualSampling);
         Assert.True(store.RecordingEnabled);
-        Assert.Equal(33, store.LoadTidyOptions().NeighborSnapDistance);
+        Assert.False(store.LoadTidyOptions().RescueOffscreenWindows);
     }
 
     [Fact]

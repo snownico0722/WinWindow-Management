@@ -65,6 +65,7 @@ internal sealed class DesktopLayout : IDisposable
     internal Task ApplyAsync(LayoutPreferences value) => RunAsync(context => context.ApplyPreferences(value));
     internal Task SetRecordingAsync(bool value) => RunAsync(context => context.SetRecording(value));
     internal Task SetBehaviorLearningAsync(bool enabled) => RunAsync(context => context.SetBehaviorLearning(enabled));
+    internal Task SetAutoEnableBehaviorAsync(bool enabled) => RunAsync(context => context.SetAutoEnableBehavior(enabled));
     internal Task SetBehaviorEnabledAsync(string id, bool enabled) => RunAsync(context => context.SetBehaviorEnabled(id, enabled));
     internal Task ImportBehaviorRulesAsync(string path) => RunAsync(context => context.ImportBehaviorRules(path));
     internal Task ImportPlacementRulesAsync(string path) => RunAsync(context => context.ImportPlacementRules(path));

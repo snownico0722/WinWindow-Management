@@ -132,29 +132,28 @@ public sealed class ReviewFixTests
     }
 
     [Fact]
-    public void DisabledFollowHandHasNoPointerTimerOrMouseHook()
+    public void IdleGestureObservationHasNoPointerTimerOrMouseHook()
     {
         RunSta(() =>
         {
             using var manager = new AutoTidyManager();
-            Assert.False(manager.Enabled);
             Assert.False(manager.PointerTrackingActive);
             Assert.True(manager.IsAvailable); // Geometry observation remains available.
         });
     }
 
     [Fact]
-    public void TogglingFollowHandStartsAndStopsOnlyItsPointerTracking()
+    public void TogglingAttentionInputStartsAndStopsPointerTracking()
     {
         RunSta(() =>
         {
             using var manager = new AutoTidyManager();
             Assert.True(manager.IsAvailable);
-            manager.Enabled = true;
+            manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
-            manager.Enabled = true;
+            manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
-            manager.Enabled = false;
+            manager.SetAttentionInput(false);
             Assert.False(manager.PointerTrackingActive);
             Assert.True(manager.IsAvailable);
         });

@@ -164,7 +164,7 @@
         <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="2" Margin="8,0,0,0">
          <StackPanel x:Name="FooterModes" Orientation="Horizontal" AutomationProperties.Name="{DynamicResource Text.ArrangeMode}">
           <RadioButton Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Manual}" Tag="Off" IsChecked="True" ToolTip="{DynamicResource Text.ManualHint}" AutomationProperties.Name="{DynamicResource Text.ManualArrange}" Checked="FooterMode_Checked"/>
-          <RadioButton x:Name="FooterLight" Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Standard}" Tag="Standard" ToolTip="{DynamicResource Text.StandardHint}" AutomationProperties.Name="{DynamicResource Text.Standard}" Checked="FooterMode_Checked" Click="FooterLight_Click"/>
+          <RadioButton Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Standard}" Tag="Standard" ToolTip="{DynamicResource Text.StandardHint}" AutomationProperties.Name="{DynamicResource Text.Standard}" Checked="FooterMode_Checked"/>
           <RadioButton Style="{StaticResource FooterModeChoice}" GroupName="FooterMode" Content="{DynamicResource Text.Full}" Tag="AutoFullAssist" ToolTip="{DynamicResource Text.FullHint}" AutomationProperties.Name="{DynamicResource Text.FullAssist}" Checked="FooterMode_Checked"/>
          </StackPanel>
         </Border>
@@ -196,18 +196,33 @@
         </Grid.ColumnDefinitions>
         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="0,2,8,0">
           <ListBox x:Name="SettingsNav" SelectionChanged="SettingsNav_Changed" SelectedIndex="0" AutomationProperties.Name="{DynamicResource Text.SettingsCategories}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-            <ListBoxItem Tag="GeneralSection" Content="{DynamicResource Text.General}"/>
-            <ListBoxItem Tag="KeysSection" Content="{DynamicResource Text.Shortcuts}"/>
+            <ListBoxItem Tag="GeneralSection" AutomationProperties.Name="{DynamicResource Text.General}">
+              <TextBlock Text="{DynamicResource Text.General}" TextWrapping="Wrap"/>
+            </ListBoxItem>
+            <ListBoxItem Tag="KeysSection" AutomationProperties.Name="{DynamicResource Text.Shortcuts}">
+              <TextBlock Text="{DynamicResource Text.Shortcuts}" TextWrapping="Wrap"/>
+            </ListBoxItem>
             <ListBoxItem Focusable="False" IsEnabled="False" IsHitTestVisible="False" Padding="5,4">
               <Border Background="{DynamicResource Line}" Height="1" Width="94"/>
             </ListBoxItem>
-            <ListBoxItem Tag="LayoutSection" Content="{DynamicResource Text.DesktopLayout}"/>
+            <ListBoxItem Tag="LayoutSection" AutomationProperties.Name="{DynamicResource Text.DesktopLayout}">
+              <TextBlock Text="{DynamicResource Text.DesktopLayout}" TextWrapping="Wrap"/>
+            </ListBoxItem>
             <ListBoxItem Tag="ViewingSection" AutomationProperties.Name="{DynamicResource Text.AdvancedViewing}">
               <TextBlock Text="{DynamicResource Text.AdvancedViewing}" TextWrapping="Wrap"/>
             </ListBoxItem>
-            <ListBoxItem Tag="DataSection" Content="{DynamicResource Text.DataAndRecords}"/>
-            <ListBoxItem Tag="PlacementSection" Content="{DynamicResource Text.PlacementLearning}"/>
-            <ListBoxItem Tag="BehaviorSection" Content="{DynamicResource Text.BehaviorLearning}"/>
+            <ListBoxItem Tag="DataSection" AutomationProperties.Name="{DynamicResource Text.DataAndRecords}">
+              <TextBlock Text="{DynamicResource Text.DataAndRecords}" TextWrapping="Wrap"/>
+            </ListBoxItem>
+            <ListBoxItem Focusable="False" IsEnabled="False" IsHitTestVisible="False" Padding="5,4">
+              <Border Background="{DynamicResource Line}" Height="1" Width="94"/>
+            </ListBoxItem>
+            <ListBoxItem Tag="PlacementSection" AutomationProperties.Name="{DynamicResource Text.PlacementLearning}">
+              <TextBlock Text="{DynamicResource Text.PlacementLearning}" TextWrapping="Wrap"/>
+            </ListBoxItem>
+            <ListBoxItem Tag="BehaviorSection" AutomationProperties.Name="{DynamicResource Text.BehaviorLearning}">
+              <TextBlock Text="{DynamicResource Text.BehaviorLearning}" TextWrapping="Wrap"/>
+            </ListBoxItem>
           </ListBox>
         </Border>
         <ScrollViewer x:Name="GeneralSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
@@ -278,11 +293,6 @@
         </ScrollViewer>
         <ScrollViewer x:Name="LayoutSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
           <StackPanel Margin="18,0,10,14">
-            <TextBlock Text="{DynamicResource Text.LayoutAlgorithm}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
-            <WrapPanel x:Name="AlgorithmChoices" Margin="0,0,0,6">
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="AlgorithmChoices" Content="{DynamicResource Text.Smart}" Tag="Smart" Click="LayoutPreference_Click"/>
-              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="AlgorithmChoices" Content="{DynamicResource Text.Classic}" Tag="Classic" Click="LayoutPreference_Click"/>
-            </WrapPanel>
             <WrapPanel Margin="0,0,0,4" TextElement.Foreground="{DynamicResource Muted}">
               <StackPanel Orientation="Horizontal" Margin="0,0,14,0">
                 <TextBlock Text="{DynamicResource Text.LayoutModelVersion}" Margin="0,0,5,0"/>
@@ -299,44 +309,12 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Balanced}" Tag="Balanced" Click="LayoutPreference_Click"/>
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Assertive}" Tag="Assertive" Click="LayoutPreference_Click"/>
             </WrapPanel>
-            <StackPanel x:Name="SmartOptions">
-              <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click"/>
-              <CheckBox x:Name="VideoBars" Content="{DynamicResource Text.VideoBars}" Click="LayoutPreference_Click"/>
-              <WrapPanel x:Name="VideoChoices" Margin="0,0,0,6">
-                <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Click="LayoutPreference_Click"/>
-                <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Click="LayoutPreference_Click"/>
-              </WrapPanel>
-            </StackPanel>
-            <StackPanel x:Name="ClassicOptions">
-              <Expander Header="{DynamicResource Text.AdvancedSnap}" Foreground="{DynamicResource Ink}" Margin="0,6" IsExpanded="False">
-                <StackPanel Margin="10,6,0,0">
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="NeighborSnap" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,240" AutomationProperties.Name="{DynamicResource Text.NeighborSnap}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.NeighborSnap}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="AlignSnap" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,120" AutomationProperties.Name="{DynamicResource Text.EdgeAlignment}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.EdgeAlignment}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="ScreenSnap" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,240" AutomationProperties.Name="{DynamicResource Text.ScreenSnap}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.ScreenSnap}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="EdgeAdjust" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,480" AutomationProperties.Name="{DynamicResource Text.EdgeAdjust}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.EdgeAdjust}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="ResizeRatio" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,50" AutomationProperties.Name="{DynamicResource Text.ResizeLimit}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.ResizeLimit}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                  <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                    <TextBox x:Name="PassCount" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="1,5" AutomationProperties.Name="{DynamicResource Text.Passes}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                    <TextBlock Text="{DynamicResource Text.Passes}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                </StackPanel>
-              </Expander>
-            </StackPanel>
+            <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click"/>
+            <CheckBox x:Name="VideoBars" Content="{DynamicResource Text.VideoBars}" Click="LayoutPreference_Click"/>
+            <WrapPanel x:Name="VideoChoices" Margin="0,0,0,6">
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Click="LayoutPreference_Click"/>
+              <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Click="LayoutPreference_Click"/>
+            </WrapPanel>
             <CheckBox x:Name="RescueWindows" Content="{DynamicResource Text.RescueOffscreen}" Click="LayoutPreference_Click"/>
             <Button Content="{DynamicResource Text.ResetLayout}" Click="ResetLayout_Click" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
           </StackPanel>
@@ -413,6 +391,8 @@
             <TextBlock Text="{DynamicResource Text.BehaviorLearning}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <CheckBox x:Name="LearnBehaviorSwitch" Content="{DynamicResource Text.LearnBehaviorTiming}" Click="LearnBehavior_Click"/>
             <TextBlock Text="{DynamicResource Text.BehaviorLearningHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+            <CheckBox x:Name="AutoEnableBehaviorSwitch" Content="{DynamicResource Text.AutoEnableBehavior}" Click="AutoEnableBehavior_Click"/>
+            <TextBlock Text="{DynamicResource Text.AutoEnableBehaviorHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
             <StackPanel x:Name="BehaviorRulesPanel"/>
             <Button Content="{DynamicResource Text.ImportBehaviorRules}" HorizontalAlignment="Left" Click="ImportBehavior_Click" Margin="0,12,0,0"/>
           </StackPanel>

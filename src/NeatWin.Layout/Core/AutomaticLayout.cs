@@ -1,12 +1,13 @@
 namespace NeatWin.Core;
 
-// 保留已保存的值。1 和 2 继续沿用旧版仅松手授权，5 是工作台上的标准档。
-public enum AutomaticLayoutMode { Off = 0, LightAssist = 1, FullAssist = 2, AutoFullAssist = 3, Standard = 5 }
+// 保留已保存的数值，旧档位只在读入时映射。
+public enum AutomaticLayoutMode { Off = 0, AutoFullAssist = 3, Standard = 5 }
 public enum LayoutTrigger { Manual, AfterGesture, WorkspaceChange, NewTaskOpening }
 [Flags]
 public enum WorkspaceChangeCause { None = 0, Focus = 1, Membership = 2, Geometry = 4, Order = 8, WindowState = 16, Requested = 32 }
 
-public enum LayoutRoute { ManualAlgorithm, LightAssist, Smart, FullTiling, LocalOpening }
+// 布局记录使用数值编码。保留现有值，避免旧记录的开窗路径发生偏移。
+public enum LayoutRoute { ManualAlgorithm = 0, Smart = 2, LocalOpening = 4 }
 public sealed record AutomaticLayoutRequest(AutomaticLayoutMode Mode, LayoutTrigger Trigger)
 {
     internal double? ObservationMs { get; init; }
@@ -22,35 +23,25 @@ internal enum GestureReleaseState { Discard, Wait, Ready }
 
 public static class AutomaticLayoutPolicy
 {
-    public static AutomaticLayoutMode Read(int? value, bool? legacyEnabled)
+    public static AutomaticLayoutMode Read(int? value, bool? legacyEnabled) => value switch
     {
-        // The old fifth mode was a misunderstanding of laying out the UI controls. Migrate
-        // that stored value to automatic full Smart; never keep automatic tiling enabled.
-        if (value is int raw)
-        {
-            if (raw == 4) return AutomaticLayoutMode.AutoFullAssist;
-            return Enum.IsDefined(typeof(AutomaticLayoutMode), raw)
-                ? (AutomaticLayoutMode)raw
-                : AutomaticLayoutMode.Off;
-        }
-        return legacyEnabled == true ? AutomaticLayoutMode.LightAssist : AutomaticLayoutMode.Off;
-    }
+        // 旧松手档沿用标准整理，旧自动平铺配置沿用完整整理。
+        1 or 2 or 5 => AutomaticLayoutMode.Standard,
+        3 or 4 => AutomaticLayoutMode.AutoFullAssist,
+        null when legacyEnabled == true => AutomaticLayoutMode.Standard,
+        _ => AutomaticLayoutMode.Off,
+    };
     public static bool WatchesWorkspace(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
     internal static bool AllowsAutomaticDismissal(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.AutoFullAssist;
     internal static bool UsesMouseTiming(AutomaticLayoutMode mode) => WatchesWorkspace(mode) || WatchesOpenings(mode);
     internal static bool WatchesOpenings(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.Standard;
-    internal static bool UsesFollowHand(AutomaticLayoutMode mode) => mode == AutomaticLayoutMode.LightAssist;
-    internal static AutomaticLayoutMode VisibleChoice(AutomaticLayoutMode mode) =>
-        mode is AutomaticLayoutMode.LightAssist or AutomaticLayoutMode.FullAssist ? AutomaticLayoutMode.Standard : mode;
-    public static bool UsesFullPlanner(AutomaticLayoutMode mode) => mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.AutoFullAssist or AutomaticLayoutMode.Standard;
+    public static bool UsesFullPlanner(AutomaticLayoutMode mode) => mode is AutomaticLayoutMode.AutoFullAssist or AutomaticLayoutMode.Standard;
     public static LayoutRoute? Route(AutomaticLayoutMode mode, LayoutTrigger trigger) => trigger == LayoutTrigger.Manual
         ? LayoutRoute.ManualAlgorithm
         : mode switch
         {
-            AutomaticLayoutMode.LightAssist when trigger == LayoutTrigger.AfterGesture => LayoutRoute.LightAssist,
             AutomaticLayoutMode.Standard when trigger == LayoutTrigger.AfterGesture => LayoutRoute.Smart,
             AutomaticLayoutMode.Standard when trigger == LayoutTrigger.NewTaskOpening => LayoutRoute.LocalOpening,
-            AutomaticLayoutMode.FullAssist when trigger == LayoutTrigger.AfterGesture => LayoutRoute.Smart,
             AutomaticLayoutMode.AutoFullAssist => LayoutRoute.Smart,
             _ => null,
         };
@@ -63,22 +54,6 @@ public static class AutomaticLayoutPolicy
         return busy ? GestureReleaseState.Wait : GestureReleaseState.Ready;
     }
 
-    public static string Name(AutomaticLayoutMode mode) => mode switch
-    {
-        AutomaticLayoutMode.LightAssist => "轻度辅助",
-        AutomaticLayoutMode.FullAssist => "完整辅助",
-        AutomaticLayoutMode.AutoFullAssist => "完整",
-        AutomaticLayoutMode.Standard => "标准",
-        _ => "关闭",
-    };
-    public static string Description(AutomaticLayoutMode mode) => mode switch
-    {
-        AutomaticLayoutMode.LightAssist => "拖动或缩放后，只小幅修正刚调整的窗口（原逻辑）。",
-        AutomaticLayoutMode.FullAssist => "拖动或缩放结束后，运行与手点相同的完整 Smart 整理。",
-        AutomaticLayoutMode.AutoFullAssist => "窗口开关、前后台、层级或位置改变后，自动整理工作区。",
-        AutomaticLayoutMode.Standard => "拖动、缩放松手或打开独立任务窗时，整理焦点窗和已充分露出的窗。",
-        _ => "不自动改变窗口；仍可点击整理按钮或使用快捷键。",
-    };
 }
 
 /// <summary>
@@ -487,25 +462,17 @@ public sealed class AutomaticLayoutScheduler
 
 internal static class LayoutDispatch
 {
-    internal static string ModelVersion(TidyAlgorithmMode mode) =>
-        mode == TidyAlgorithmMode.Classic ? "Classic v1.0" : "Smart v3.12";
+    internal const string ModelVersion = "Smart v3.12";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)
     {
-        if (route == LayoutRoute.FullTiling) return FullTilingPlanner.Create(desktop, options);
-        if (route == LayoutRoute.LightAssist)
-        {
-            if (context is not { AllowGestureAssist: true, GestureAnchor: not 0 }) return new([], [], []);
-            context = context with { LocalPlacementWindow = context.GestureAnchor };
-        }
         if (route == LayoutRoute.LocalOpening)
         {
             if (context == null || (context.StandardWorkspace ? context.FirstPlacementWindow : context.LocalPlacementWindow) == 0)
                 return new([], [], []);
             context = context with { VideoHint = null };
         }
-        if (route is LayoutRoute.Smart or LayoutRoute.LocalOpening or LayoutRoute.LightAssist) options = options with { AlgorithmMode = TidyAlgorithmMode.Smart };
         if (context != null)
         {
             if (context.VideoHint is { } video && !desktop.Any(w =>

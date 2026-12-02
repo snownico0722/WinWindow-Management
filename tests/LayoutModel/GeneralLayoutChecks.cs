@@ -154,16 +154,14 @@ internal static class GeneralLayoutChecks
             check(local.Moves.Count == 0 && !video.Moves.Any(m => m.Window.Handle == 1),
                 "a new task opening and a measured video fit respect a nearly full work area");
 
-            var tiled = LayoutDispatch.Create(LayoutRoute.FullTiling, visible, new(), null, desktop, task);
-            check(tiled.Moves.Any(m => m.Window.Handle == 1 && m.TargetVisualRect.Width < frame.Width * .8) &&
-                !WindowStateRules.FillsWorkArea(frame with { Width = area.Width / 2 }, area, dpi) &&
+            check(!WindowStateRules.FillsWorkArea(frame with { Width = area.Width / 2 }, area, dpi) &&
                 !WindowStateRules.FillsWorkArea(frame with { X = area.Left - area.Width / 8 }, area, dpi),
-                "explicit tiling can split a windowed frame, and half-screen or displaced frames remain adjustable");
+                "half-screen or displaced frames remain adjustable");
 
             var release = new ManualWindowGesture(1, frame with { Width = frame.Width / 2 }, frame, area, ManualGestureKind.Resize, [], 450, 0);
-            var light = LayoutDispatch.Create(LayoutRoute.LightAssist, visible, new(), null, desktop,
-                task with { RecentGesture = release, GestureAnchor = 1 });
-            check(light.Moves.Count == 0, "light assistance keeps the nearly full frame chosen at release");
+            var light = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop,
+                task with { RecentGesture = release, GestureAnchor = 1, StandardWorkspace = true });
+            check(light.Moves.Count == 0, "standard assistance keeps the nearly full frame chosen at release");
             var background = desktop[0] with { IsForeground = false, ZOrder = 1 };
             var front = desktop[1] with { IsForeground = true, ZOrder = 0 };
             var switched = Plan([front, background], task with { Focus = new(2, 1, 3), WorkspaceCause = WorkspaceChangeCause.Membership });

@@ -11,7 +11,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 {
     private readonly WindowManager _windowManager = new();
     private readonly VisibilityAnalyzer _visibilityAnalyzer = new();
-    private readonly TidyEngine _tidyEngine = new();
     private readonly SettingsStore _settingsStore;
     private readonly string _preferencesPath;
     private readonly CancellationToken _stopping;
@@ -39,7 +38,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     private TidyOptions _tidyOptions;
     private SmartBehaviorOptions _smartBehaviorOptions;
     private readonly IntentReferenceStore _referenceStore;
-    private bool _undoWasSmart, _undoReclaim;
+    private bool _undoReclaim;
     private string? _undoRequest;
     private IReadOnlyList<TidyMove> _undoPlan = [];
     private IReadOnlyList<WindowLayerOrder> _undoLayers = [];
@@ -251,13 +250,16 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 else _solverFeedback.Clear();
                 _workspaceMonitor.GestureCompleted(gesture, releasedDesktop, captureMs);
             }
-            catch (Exception ex) { Trace.TraceWarning($"Gesture snapshot failed: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                _workspaceMonitor.CancelLocalGesture();
+                Trace.TraceWarning($"Gesture snapshot failed: {ex.Message}");
+            }
         };
         _automaticMode = _settingsStore.LoadAutomaticLayoutMode();
         if (!ConfigureAutomation(_automaticMode, arrangeNow: true)) _automaticMode = AutomaticLayoutMode.Off;
         _recorder.SetLiveSensing(_automaticMode);
         _workspaceMonitor.Requested += OnAutomaticLayoutRequested;
-        _autoTidyManager.TidyRequested += OnFollowHandRequested;
         _journal.Completed += OnLayoutVerified;
         _journal.ReplanAroundBlockedWindow += () =>
         {
@@ -309,7 +311,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             _browserTimer.Dispose();
             _browser.Dispose();
             ClearPlacementShadow();
-            _autoTidyManager.TidyRequested -= OnFollowHandRequested;
             SaveWorkspaceTiming();
             _workspaceMonitor.Dispose(); _verticalFillManager.Dispose(); _autoTidyManager.Dispose(); _journal.Dispose(); _behaviorMonitor.Dispose();
             _referenceStore.Placement.FlushFeedback();
@@ -327,6 +328,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
     internal RecorderStatus Recorder => _recorder.Status;
     internal BehaviorSettings Behavior => _behaviorMonitor.Status;
     internal void SetBehaviorLearning(bool enabled) => _behaviorMonitor.SetLearning(enabled);
+    internal void SetAutoEnableBehavior(bool enabled) => _behaviorMonitor.SetAutoEnableNewRules(enabled);
     internal void SetBehaviorEnabled(string id, bool enabled) => _behaviorMonitor.SetEnabled(id, enabled);
     internal void ImportBehaviorRules(string path) => _behaviorMonitor.ImportRules(path);
     internal void ImportPlacementRules(string path)
@@ -483,19 +485,17 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private bool ConfigureAutomation(AutomaticLayoutMode mode, bool arrangeNow = false)
     {
-        if ((AutomaticLayoutPolicy.UsesFollowHand(mode) || mode is AutomaticLayoutMode.FullAssist or AutomaticLayoutMode.Standard) && !_autoTidyManager.IsAvailable) return false;
+        if (mode == AutomaticLayoutMode.Standard && !_autoTidyManager.IsAvailable) return false;
         _placementRetryPending = false;
         _gesturePreview.Clear();
         if (!_workspaceMonitor.SetMode(mode, arrangeNow))
         {
-            _autoTidyManager.Enabled = false;
             _autoTidyManager.SetGesturePreview(false);
             _autoTidyManager.SetAttentionInput(false);
             _autoTidyManager.SetPointerPrediction(false);
             return false;
         }
         _autoTidyManager.SetGesturePreview(mode != AutomaticLayoutMode.Off);
-        _autoTidyManager.Enabled = AutomaticLayoutPolicy.UsesFollowHand(mode);
         ConfigureTaskInput(mode, resetPointer: true);
         return true;
     }
@@ -538,19 +538,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         RunTidy(showActivity: false, route.Value, trigger, mayReplan, request.Opening, request.Cause, changeEvents: request.ChangeEvents, omittedChanges: request.OmittedChanges, retryPointer: retryPointer, schedule: request.Schedule, observed: observed, observationMs: request.ObservationMs);
     }
 
-    private void OnFollowHandRequested(ManualWindowGesture gesture)
-    {
-        long tick = Environment.TickCount64;
-        var schedule = new LayoutScheduleEvent(Guid.NewGuid(), 1, tick, gesture.ReleasedTick ?? tick, "dispatch", WorkspaceChangeCause.Geometry);
-        _journal.Schedule(schedule);
-        if (!AutomaticLayoutPolicy.UsesFollowHand(_automaticMode) || _autoTidyManager.LastGesture != gesture)
-        {
-            _journal.Note("follow-hand-unavailable", schedule);
-            return;
-        }
-        RunTidy(false, LayoutRoute.LightAssist, "automatic-gesture", cause: WorkspaceChangeCause.Geometry, schedule: schedule);
-    }
-
     private bool AllowsCurrentReturn(TidyMove move) =>
         _focus.LimitLiveReturn(move.Window, move.TargetVisualRect, Environment.TickCount64) == move.TargetVisualRect;
 
@@ -562,7 +549,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         LayoutScheduleEvent? schedule = null, IReadOnlyList<WindowSnapshot>? observed = null, double? observationMs = null)
     {
         long startTick = Environment.TickCount64;
-        bool singleWindowRelease = route == LayoutRoute.LightAssist;
         if (showActivity && _manualRetry is { } retry)
         {
             schedule = retry with { Attempt = retry.Attempt + 1, Tick = startTick, Stage = "manual-retry" };
@@ -574,7 +560,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         if (_tidyRunning || _autoTidyManager.IsGestureInProgress || NativeWindowActivity.IsMoving)
         {
             if (showActivity) { _manualRetry = schedule; _manualArrangeTimer.Start(); }
-            else if (!singleWindowRelease) _workspaceMonitor.RequestCurrent(cause, schedule, localOpening?.Visit);
+            else _workspaceMonitor.RequestCurrent(cause, schedule, localOpening?.Visit);
             _journal.Note(showActivity ? "manual-input-busy" : "input-busy-before-capture", schedule);
             return;
         }
@@ -583,15 +569,13 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         double? snapshotMs = observationMs, evidenceMs = null, solveMs = null, submitMs = null;
         List<BrowserLayoutEvidence>? browserEvidence = null;
         RecordedGesturePreview? previewTiming = null;
-        IntentReferenceDocument? effectiveReference = null;
         long evidenceStart = Stopwatch.GetTimestamp();
         LayoutStageTiming Timing() => new(snapshotMs, evidenceMs, solveMs, submitMs, null, null,
             schedule.HasValue ? startTick - schedule.Value.Started : null) { Preview = previewTiming };
         void Retry(string reason, long? due = null)
         {
             outcome = reason;
-            if (!singleWindowRelease)
-                _workspaceMonitor.RequestCurrent(cause, schedule is { } current ? current with { Due = due, PointerRetries = current.PointerRetries + (due.HasValue ? 1 : 0) } : null, localOpening?.Visit);
+            _workspaceMonitor.RequestCurrent(cause, schedule is { } current ? current with { Due = due, PointerRetries = current.PointerRetries + (due.HasValue ? 1 : 0) } : null, localOpening?.Visit);
         }
         IntentLayoutPlan Solve(Func<IntentLayoutPlan> run)
         {
@@ -605,16 +589,13 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
         _tidyRunning = true;
         try
         {
-            var tiling = route == LayoutRoute.FullTiling;
             bool localOnly = route == LayoutRoute.LocalOpening;
             bool standardWorkspace = !showActivity && _automaticMode == AutomaticLayoutMode.Standard;
             if (localOnly && (localOpening == null || !AutomaticLayoutPolicy.WatchesOpenings(_automaticMode))) { outcome = "opening-unavailable"; return; }
-            var effectiveOptions = route is LayoutRoute.Smart or LayoutRoute.LocalOpening or LayoutRoute.LightAssist
-                ? _tidyOptions with { AlgorithmMode = TidyAlgorithmMode.Smart } : _tidyOptions;
-            var smart = !tiling && effectiveOptions.AlgorithmMode == TidyAlgorithmMode.Smart;
-            var explicitSmart = smart && route == LayoutRoute.ManualAlgorithm;
-            var fullDesktop = explicitSmart || (smart && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode));
-            var trigger = source ?? (showActivity ? tiling ? "explicit-tiling" : smart ? "explicit" : "explicit-classic" : "classic-follow");
+            var effectiveOptions = _tidyOptions;
+            var explicitSmart = route == LayoutRoute.ManualAlgorithm;
+            var fullDesktop = explicitSmart || AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode);
+            var trigger = source ?? "explicit";
             bool workspaceObservation = trigger == "automatic-workspace" || localOnly;
             var foreground = NativeMethods.GetForegroundWindow();
             if (!showActivity && !NativeWindowActivity.AllowsAutomaticPlacement(foreground))
@@ -665,14 +646,14 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             }
             long capturedAt = Environment.TickCount64;
             // 本次整理立即使用已有证据，新页面读完后供下次真实请求使用。
-            if (smart) _browser.Prepare(snapshot, explicitSmart);
+            _browser.Prepare(snapshot, explicitSmart);
             var mouseFeatures = workspaceObservation ? ReadMouseMotion(capturedAt, snapshot) : null;
             if (workspaceObservation && _workspaceMonitor.NavigationDue(_focus.NavigationFor(snapshot, capturedAt), capturedAt) > capturedAt)
             {
                 Retry("navigation-before-solve");
                 return;
             }
-            if (smart && _smartBehaviorOptions.RemoveVideoBlackBars && trigger == "automatic-workspace" &&
+            if (_smartBehaviorOptions.RemoveVideoBlackBars && trigger == "automatic-workspace" &&
                 _videoBlackBarDetector.Fits.AwaitingGeometry(snapshot, _videoBlackBarDetector.ReadPage, capturedAt))
             {
                 Retry("video-geometry-pending");
@@ -683,227 +664,210 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             var visibleWorkingSet = (preview != null && _autoTidyManager.LastGesture is { } frame
                 ? preview.WorkingSet(frame, snapshot, fullDesktop, effectiveOptions.RescueOffscreenWindows) : null) ?? (fullDesktop
                 ? _visibilityAnalyzer.SelectForManualArrange(snapshot, effectiveOptions.RescueOffscreenWindows)
-                : _visibilityAnalyzer.SelectVisibleWorkingSet(snapshot, includeStackAccess: smart));
+                : _visibilityAnalyzer.SelectVisibleWorkingSet(snapshot, includeStackAccess: true));
             bool reusedPreview = preview?.Used == true;
             if (trigger == "automatic-gesture")
                 previewTiming = _gesturePreview.LastTake with { Reused = reusedPreview };
             VideoBlackBarHint? videoHint = null;
             (nint Window, BrowserBarObservation Detail)? browserBars = null;
             // 点击后开窗和拖动松手都对延迟敏感。这两条路径只复用已有视频测量，让窗口落位先于下一轮采样。
-            if (smart && !localOnly && _smartBehaviorOptions.RemoveVideoBlackBars)
+            if (!localOnly && _smartBehaviorOptions.RemoveVideoBlackBars)
             {
                 videoHint = _videoBlackBarDetector.TryDetect(visibleWorkingSet, cachedOnly: opening != null || trigger == "automatic-gesture");
                 if (_videoBlackBarDetector.LastObservation is { } observation)
                     browserBars = (_videoBlackBarDetector.ObservationWindow, observation);
             }
-            IReadOnlyList<TidyMove> plan;
-            IntentLayoutPlan? detailed = null;
-            TaskLayoutContext? recordedContext = null, reclaimContext = null;
             Func<IntentLayoutPlan>? diagnosticBaseline = null;
             ForegroundReading? initialReading = null, workspaceReading = null;
-            IntentLayoutPlan? scored = null;
             PlacementShadowReplay.Frame? shadowFrame = null;
-            if (tiling)
+            _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
+            var rules = _referenceStore.Rules.Read();
+            _surfaceRuleSource = rules;
+            _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
+            var activities = _recorder.LiveActivities(snapshot);
+            var focusObservedAt = DateTimeOffset.UtcNow;
+            var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention, out var handoffScorePeer);
+            var liveHints = _recorder.LiveHints(snapshot);
+            liveHints = _journal.Feedback.Bind(snapshot, liveHints, Environment.TickCount64);
+            bool pairSmart = explicitSmart || workspaceObservation || trigger == "automatic-gesture";
+            var floors = _recorder.BindSizeFloors(snapshot);
+            var observedFocus = focus;
+            var front = snapshot.FirstOrDefault(w => w.IsForeground);
+            var reading = ForegroundReading.Read(front);
+            if ((workspaceObservation || trigger == "automatic-gesture") && reading.LastInput.HasValue) workspaceReading = reading;
+            var frontRole = front == null ? WindowUseRole.Unknown : _recorder.SemanticRole(front, reading);
+            if (workspaceObservation && !reading.Caret && _recorder.AwaitingOfficeSurface(reading.Root))
             {
-                detailed = Solve(() => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, null, snapshot, null));
-                plan = detailed.Moves;
+                Retry("office-surface-pending");
+                return;
             }
-            else if (smart)
+            if (localOpening != null)
             {
-                _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
-                var rules = _referenceStore.Rules.Read();
-                _surfaceRuleSource = rules;
-                _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
-                var activities = _recorder.LiveActivities(snapshot);
-                var focusObservedAt = DateTimeOffset.UtcNow;
-                var focus = _focus.Resolve(snapshot, Environment.TickCount64, out var attention, out var handoffScorePeer);
-                var liveHints = _recorder.LiveHints(snapshot);
-                liveHints = _journal.Feedback.Bind(snapshot, liveHints, Environment.TickCount64);
-                bool pairSmart = explicitSmart || workspaceObservation || trigger == "automatic-gesture";
-                var floors = _recorder.BindSizeFloors(snapshot);
-                var observedFocus = focus;
-                var front = snapshot.FirstOrDefault(w => w.IsForeground);
-                var reading = ForegroundReading.Read(front);
-                if ((workspaceObservation || trigger == "automatic-gesture") && reading.LastInput.HasValue) workspaceReading = reading;
-                var frontRole = front == null ? WindowUseRole.Unknown : _recorder.SemanticRole(front, reading);
-                if (workspaceObservation && !reading.Caret && _recorder.AwaitingOfficeSurface(reading.Root))
+                long checkedAt = Environment.TickCount64;
+                if (front == null || reading.Root != front.Handle || focus.Main != front.Handle ||
+                    !_focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: false)) { outcome = "opening-expired-or-input"; return; }
+                // 只有因指向保护而排队的重试可以再次使用这次开窗。重试仍须重新检查输入、焦点和生命期。
+                finishOpening = () => _focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: true);
+                if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
+                    liveHints.Any(h => h.Anchor && h.Handle == front.Handle)) { outcome = "opening-role-protected"; return; }
+            }
+            else if (opening != null)
+            {
+                var incoming = opening.Incoming;
+                var resident = opening.Resident;
+                bool matches = front?.Handle == incoming.Handle && front.ProcessId == incoming.ProcessId &&
+                    front.VisualRect == incoming.VisualRect && front.WorkArea == incoming.WorkArea &&
+                    snapshot.Any(w => w.Handle == resident.Handle && w.ProcessId == resident.ProcessId && w.IsManageable &&
+                        w.VisualRect == resident.VisualRect && w.MonitorHandle == front.MonitorHandle && w.WorkArea == front.WorkArea);
+                // 指向保护可能在提交前推迟本轮。届时保留配对，下次仍须从现场重新识别。
+                finishOpening = () => _focus.Dispatched(opening);
+                if (!matches || focus.Main != incoming.Handle || focus.Navigation != null ||
+                    focus.Companion != 0 && focus.Companion != resident.Handle)
                 {
-                    Retry("office-surface-pending");
+                    Retry("opening-context-changed");
                     return;
                 }
-                if (localOpening != null)
+                if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
+                    attention.GetValueOrDefault(incoming.Handle)?.ManualFloatPreference > 0 ||
+                    liveHints.Any(h => h.Anchor && (h.Handle == incoming.Handle || h.Handle == resident.Handle)))
                 {
-                    long checkedAt = Environment.TickCount64;
-                    if (front == null || reading.Root != front.Handle || focus.Main != front.Handle ||
-                        !_focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: false)) { outcome = "opening-expired-or-input"; return; }
-                    // 只有因指向保护而排队的重试可以再次使用这次开窗。重试仍须重新检查输入、焦点和生命期。
-                    finishOpening = () => _focus.CheckLocalOpening(localOpening, snapshot, checkedAt, reading.LastInput, consume: true);
-                    if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
-                        liveHints.Any(h => h.Anchor && h.Handle == front.Handle)) { outcome = "opening-role-protected"; return; }
+                    Retry("opening-role-protected");
+                    return;
                 }
-                else if (opening != null)
-                {
-                    var incoming = opening.Incoming;
-                    var resident = opening.Resident;
-                    bool matches = front?.Handle == incoming.Handle && front.ProcessId == incoming.ProcessId &&
-                        front.VisualRect == incoming.VisualRect && front.WorkArea == incoming.WorkArea &&
-                        snapshot.Any(w => w.Handle == resident.Handle && w.ProcessId == resident.ProcessId && w.IsManageable &&
-                            w.VisualRect == resident.VisualRect && w.MonitorHandle == front.MonitorHandle && w.WorkArea == front.WorkArea);
-                    // 指向保护可能在提交前推迟本轮。届时保留配对，下次仍须从现场重新识别。
-                    finishOpening = () => _focus.Dispatched(opening);
-                    if (!matches || focus.Main != incoming.Handle || focus.Navigation != null ||
-                        focus.Companion != 0 && focus.Companion != resident.Handle)
-                    {
-                        Retry("opening-context-changed");
-                        return;
-                    }
-                    if (frontRole == WindowUseRole.Note || WindowUseRoles.IsFloating(frontRole) ||
-                        attention.GetValueOrDefault(incoming.Handle)?.ManualFloatPreference > 0 ||
-                        liveHints.Any(h => h.Anchor && (h.Handle == incoming.Handle || h.Handle == resident.Handle)))
-                    {
-                        Retry("opening-role-protected");
-                        return;
-                    }
-                    focus = new(incoming.Handle, resident.Handle, focus.Switches,
-                        opening.ResidentLeft ? "opening-resident-left" : "opening-resident-right");
-                }
-                if (trigger == "automatic-gesture" && focus.Main != foreground)
-                {
-                    // 往返关联以观测时的主窗为基准；松手换了主窗，只能沿用各窗自身的输入与停留。
-                    focus = new(foreground, 0, 0, "manual-gesture");
-                    attention = attention.ToDictionary(p => p.Key, p => p.Value with { Association = 0 });
-                }
-                var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
-                var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
-                var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
-                var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
-                if ((trigger == "automatic-gesture" || explicitSmart) && focus.Main != 0 && focus.Companion == 0)
-                {
-                    // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
-                    var pairEvidence = new TaskLayoutContext(Focus: focus, Attention: attention, WindowHints: liveHints,
-                        Placement: learned, RulePairs: pairs, UseWorkingPairs: true, ExplicitArrange: explicitSmart,
-                        GestureAnchor: explicitSmart ? 0 : foreground);
-                    var eligible = standardWorkspace ? VisibilityAnalyzer.SelectStandardWorkspace(visibleWorkingSet) : visibleWorkingSet;
-                    var resolved = IntentLayoutPlanner.ResolveWorkingPair(eligible.ToArray(), pairEvidence).Focus!;
-                    if (resolved.Companion != 0)
-                    {
-                        focus = resolved;
-                        learned = _recorder.Preferences(snapshot, focus, usage);
-                        if (_useImportedPlacement) pairs = _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses);
-                    }
-                }
-                var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, focus, instanceUses) : [];
-                var placements = CompiledLayoutRules.ApplySlots(learned, slots);
-                var liveCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt);
-                var ruleCells = pairSmart && _useImportedPlacement ? _recorder.BindCellWeights(rules, snapshot, focus, instanceUses) : null;
-                // An interrupted opening may still expose the resident by adjusting it on
-                // its own side. Only an idle input queue authorizes moving the incoming frame.
-                bool firstPlacement = localOnly;
-                if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
-                {
-                    if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
-                    else
-                    {
-                        finishOpening = _focus.PrepareInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput);
-                        firstPlacement = finishOpening != null;
-                    }
-                }
-                liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
-                    window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
-                    reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile, instanceUses);
-                if (_journal.WantsDiagnostic) browserEvidence = [];
-                liveHints = _browser.Bind(snapshot, liveHints, firstPlacement ? front!.Handle : 0, browserEvidence);
-                if (liveHints.Any(h => h.InitialTextPlacement)) initialReading = reading;
-                if (_useImportedPlacement && _lastRules != null && !ReferenceEquals(rules, _lastRules))
-                    _taskSession.Invalidate();
-                else if (!_lastPairs.SequenceEqual(pairs) || !_lastFloors.SequenceEqual(floors) ||
-                    !_lastPlacements.SequenceEqual(placements) ||
-                    focus.Main != _lastFocus?.Main || focus.Companion != _lastFocus?.Companion || focus.Evidence != _lastFocus?.Evidence ||
-                    !(focus.NavigationAncestors ?? []).SequenceEqual(_lastFocus?.NavigationAncestors ?? []) ||
-                    !ActivityHints.Equivalent(_lastLiveHints, liveHints))
-                    _taskSession.InvalidateExactRepeat();
-                _lastPairs = pairs; _lastFloors = floors; _lastPlacements = placements;
-                _lastRules = rules;
-                _lastFocus = focus;
-                _lastLiveHints = liveHints;
-                var taskContext = _taskSession.Capture(snapshot, _taskPreferences.Profile, Displays(snapshot),
-                    _taskPreferences.Calibration, DateTimeOffset.UtcNow, explicitSmart) with
-                {
-                    PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
-                    Focus = focus,
-                    HandoffScorePeer = focus.Main == observedFocus.Main ? handoffScorePeer : 0,
-                    AllowGestureAssist = trigger == "automatic-gesture",
-                    IsWorkspaceObservation = workspaceObservation,
-                    MouseFeatures = mouseFeatures,
-                    MousePoint = workspaceObservation ? _mouseStroke.CursorAt(capturedAt) : null,
-                    MouseProfile = (workspaceObservation || explicitSmart) && _useImportedPlacement ? rules.Mouse : null,
-                    WorkspaceCause = cause,
-                    Diagnostics = new(TraceCandidateAxes: _recorder.CanWriteDiagnostics || _recorder.SnapshotWantsGestures?.Invoke() == true),
-                    ObservedChangeEvents = changeEvents, OmittedChanges = omittedChanges,
-                    ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
-                    InteractionCells = CompiledLayoutRules.MergeCellWeights(ruleCells, liveCells),
-                    OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
-                    FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
-                    StandardWorkspace = standardWorkspace,
-                    NavigationObservedAt = focus.Navigation is { Length: > 0 } ? focusObservedAt : null,
-                    ShadowTime = focusObservedAt,
-                    Attention = attention,
-                    WindowHints = liveHints,
-                    VideoHint = videoHint is { Confidence: >= .82 } ? videoHint with { Tendency = _smartBehaviorOptions.VideoBlackBarTendency } : null,
-                    BrowserBarSample = browserBars,
-                    VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
-                        ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
-                    Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null }, Activities = activities, InstanceUses = instanceUses,
-                    AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
-                        rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
-                        .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
-                    UseWorkingPairs = pairSmart,
-                    RulePairs = pairs,
-                    SizeFloors = floors,
-                };
-                taskContext = taskContext with { MousePhase = taskContext.MouseFeatures?.Evaluate(taskContext.MouseProfile) };
-                if (trigger == "automatic-gesture" && taskContext.GestureAnchor == 0) { outcome = "gesture-unavailable"; return; }
-                if (singleWindowRelease)
-                    taskContext = taskContext with { LocalPlacementWindow = foreground };
-                var reference = effectiveReference = _referenceStore.Read();
-                taskContext = GesturePlacement.Resolve(taskContext with { Placement = placements }, visibleWorkingSet);
-                taskContext = _taskSession.PreserveVerifiedTask(snapshot, taskContext);
-                // Save the learned inputs separately so an offline rule edit can replace an old slot.
-                if (_referenceStore.Enabled)
-                    taskContext = taskContext with { SolverRatings = _referenceStore.Placement.Ratings(), ShadowTime = focusObservedAt };
-                recordedContext = taskContext with { Placement = learned, InteractionCells = liveCells };
-                if (placements.Length > 0 || taskContext.SolverRatings is { Length: > 0 })
-                {
-                    if (_recorder.CanWriteDiagnostics)
-                    {
-                        var defaultContext = taskContext with { Placement = slots, SolverRatings = null };
-                        diagnosticBaseline = () => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, reference, snapshot, defaultContext);
-                    }
-                    taskContext = taskContext with { Placement = placements };
-                }
-                // 普通点击、滚动和因应用拒绝位置而重试的调用不能消费后台结果。
-                bool shadowEligible = _referenceStore.Enabled && (explicitSmart || trigger == "automatic-gesture" ||
-                    trigger == "automatic-workspace" && allowPlacementReplan && (cause & ~WorkspaceChangeCause.Requested) != 0);
-                if (shadowEligible)
-                {
-                    var axes = _placementShadow.Bind(snapshot, taskContext.Focus, capturedAt);
-                    taskContext = taskContext with { ShadowAxes = axes, ShadowTime = focusObservedAt };
-                    recordedContext = recordedContext with { ShadowAxes = axes };
-                    shadowFrame = new(route, visibleWorkingSet.ToArray(), effectiveOptions, reference, snapshot.ToArray(), taskContext, focusObservedAt);
-                }
-                reclaimContext = taskContext;
-                detailed = Solve(() => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, reference, snapshot, taskContext));
-                plan = detailed.Moves;
-                scored = detailed;
+                focus = new(incoming.Handle, resident.Handle, focus.Switches,
+                    opening.ResidentLeft ? "opening-resident-left" : "opening-resident-right");
             }
-            else plan = Solve(() => new(_tidyEngine.CreatePlan(visibleWorkingSet, effectiveOptions), [], [])).Moves;
+            if (trigger == "automatic-gesture" && focus.Main != foreground)
+            {
+                // 往返关联以观测时的主窗为基准；松手换了主窗，只能沿用各窗自身的输入与停留。
+                focus = new(foreground, 0, 0, "manual-gesture");
+                attention = attention.ToDictionary(p => p.Key, p => p.Value with { Association = 0 });
+            }
+            var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
+            var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
+            var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
+            var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
+            if ((trigger == "automatic-gesture" || explicitSmart) && focus.Main != 0 && focus.Companion == 0)
+            {
+                // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
+                var pairEvidence = new TaskLayoutContext(Focus: focus, Attention: attention, WindowHints: liveHints,
+                    Placement: learned, RulePairs: pairs, UseWorkingPairs: true, ExplicitArrange: explicitSmart,
+                    GestureAnchor: explicitSmart ? 0 : foreground);
+                var eligible = standardWorkspace ? VisibilityAnalyzer.SelectStandardWorkspace(visibleWorkingSet) : visibleWorkingSet;
+                var resolved = IntentLayoutPlanner.ResolveWorkingPair(eligible.ToArray(), pairEvidence).Focus!;
+                if (resolved.Companion != 0)
+                {
+                    focus = resolved;
+                    learned = _recorder.Preferences(snapshot, focus, usage);
+                    if (_useImportedPlacement) pairs = _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses);
+                }
+            }
+            var slots = pairSmart && _useImportedPlacement ? _recorder.BindSlots(rules, snapshot, focus, instanceUses) : [];
+            var placements = CompiledLayoutRules.ApplySlots(learned, slots);
+            var liveCells = _recorder.InputHistory.ReadCellWeights(snapshot, capturedAt);
+            var ruleCells = pairSmart && _useImportedPlacement ? _recorder.BindCellWeights(rules, snapshot, focus, instanceUses) : null;
+            // An interrupted opening may still expose the resident by adjusting it on
+            // its own side. Only an idle input queue authorizes moving the incoming frame.
+            bool firstPlacement = localOnly;
+            if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
+            {
+                if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
+                else
+                {
+                    finishOpening = _focus.PrepareInitialPlacement(front, focus, Environment.TickCount64, reading.LastInput);
+                    firstPlacement = finishOpening != null;
+                }
+            }
+            liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
+                window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
+                reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile, instanceUses);
+            if (_journal.WantsDiagnostic) browserEvidence = [];
+            liveHints = _browser.Bind(snapshot, liveHints, firstPlacement ? front!.Handle : 0, browserEvidence);
+            if (liveHints.Any(h => h.InitialTextPlacement)) initialReading = reading;
+            if (_useImportedPlacement && _lastRules != null && !ReferenceEquals(rules, _lastRules))
+                _taskSession.Invalidate();
+            else if (!_lastPairs.SequenceEqual(pairs) || !_lastFloors.SequenceEqual(floors) ||
+                !_lastPlacements.SequenceEqual(placements) ||
+                focus.Main != _lastFocus?.Main || focus.Companion != _lastFocus?.Companion || focus.Evidence != _lastFocus?.Evidence ||
+                !(focus.NavigationAncestors ?? []).SequenceEqual(_lastFocus?.NavigationAncestors ?? []) ||
+                !ActivityHints.Equivalent(_lastLiveHints, liveHints))
+                _taskSession.InvalidateExactRepeat();
+            _lastPairs = pairs; _lastFloors = floors; _lastPlacements = placements;
+            _lastRules = rules;
+            _lastFocus = focus;
+            _lastLiveHints = liveHints;
+            var taskContext = _taskSession.Capture(snapshot, _taskPreferences.Profile, Displays(snapshot),
+                _taskPreferences.Calibration, DateTimeOffset.UtcNow, explicitSmart) with
+            {
+                PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
+                Focus = focus,
+                HandoffScorePeer = focus.Main == observedFocus.Main ? handoffScorePeer : 0,
+                AllowGestureAssist = trigger == "automatic-gesture",
+                IsWorkspaceObservation = workspaceObservation,
+                MouseFeatures = mouseFeatures,
+                MousePoint = workspaceObservation ? _mouseStroke.CursorAt(capturedAt) : null,
+                MouseProfile = (workspaceObservation || explicitSmart) && _useImportedPlacement ? rules.Mouse : null,
+                WorkspaceCause = cause,
+                Diagnostics = new(TraceCandidateAxes: _recorder.CanWriteDiagnostics || _recorder.SnapshotWantsGestures?.Invoke() == true),
+                ObservedChangeEvents = changeEvents, OmittedChanges = omittedChanges,
+                ReadingInput = _recorder.InputHistory.Read(snapshot, capturedAt),
+                InteractionCells = CompiledLayoutRules.MergeCellWeights(ruleCells, liveCells),
+                OriginSide = workspaceObservation ? _focus.ObserveWorkingSide(snapshot, capturedAt) : 0,
+                FirstPlacementWindow = firstPlacement && opening == null ? front!.Handle : 0,
+                StandardWorkspace = standardWorkspace,
+                NavigationObservedAt = focus.Navigation is { Length: > 0 } ? focusObservedAt : null,
+                ShadowTime = focusObservedAt,
+                Attention = attention,
+                WindowHints = liveHints,
+                VideoHint = videoHint is { Confidence: >= .82 } ? videoHint with { Tendency = _smartBehaviorOptions.VideoBlackBarTendency } : null,
+                BrowserBarSample = browserBars,
+                VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
+                    ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
+                Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null }, Activities = activities, InstanceUses = instanceUses,
+                AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
+                    rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
+                    .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
+                UseWorkingPairs = pairSmart,
+                RulePairs = pairs,
+                SizeFloors = floors,
+            };
+            taskContext = taskContext with { MousePhase = taskContext.MouseFeatures?.Evaluate(taskContext.MouseProfile) };
+            if (trigger == "automatic-gesture" && taskContext.GestureAnchor == 0) { outcome = "gesture-unavailable"; return; }
+            var reference = _referenceStore.Read();
+            taskContext = GesturePlacement.Resolve(taskContext with { Placement = placements }, visibleWorkingSet);
+            taskContext = _taskSession.PreserveVerifiedTask(snapshot, taskContext);
+            // Save the learned inputs separately so an offline rule edit can replace an old slot.
+            if (_referenceStore.Enabled)
+                taskContext = taskContext with { SolverRatings = _referenceStore.Placement.Ratings(), ShadowTime = focusObservedAt };
+            var recordedContext = taskContext with { Placement = learned, InteractionCells = liveCells };
+            if (placements.Length > 0 || taskContext.SolverRatings is { Length: > 0 })
+            {
+                if (_recorder.CanWriteDiagnostics)
+                {
+                    var defaultContext = taskContext with { Placement = slots, SolverRatings = null };
+                    diagnosticBaseline = () => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, reference, snapshot, defaultContext);
+                }
+                taskContext = taskContext with { Placement = placements };
+            }
+            // 普通点击、滚动和因应用拒绝位置而重试的调用不能消费后台结果。
+            bool shadowEligible = _referenceStore.Enabled && (explicitSmart || trigger == "automatic-gesture" ||
+                trigger == "automatic-workspace" && allowPlacementReplan && (cause & ~WorkspaceChangeCause.Requested) != 0);
+            if (shadowEligible)
+            {
+                var axes = _placementShadow.Bind(snapshot, taskContext.Focus, capturedAt);
+                taskContext = taskContext with { ShadowAxes = axes, ShadowTime = focusObservedAt };
+                recordedContext = recordedContext with { ShadowAxes = axes };
+                shadowFrame = new(route, visibleWorkingSet.ToArray(), effectiveOptions, reference, snapshot.ToArray(), taskContext, focusObservedAt);
+            }
+            var scored = Solve(() => LayoutDispatch.Create(route, visibleWorkingSet, effectiveOptions, reference, snapshot, taskContext));
+            var detailed = scored;
+            var plan = detailed.Moves;
             RecordedLayoutInput? CaptureInput() => !_journal.WantsDiagnostic ? null :
-                RecordedLayoutInput.Capture(route, effectiveOptions, effectiveReference, snapshot, visibleWorkingSet, reclaimContext)
+                RecordedLayoutInput.Capture(route, effectiveOptions, reference, snapshot, visibleWorkingSet, taskContext)
                     with { BrowserEvidence = browserEvidence?.ToArray() };
 
-            detailed = detailed is null ? new(plan, [], []) : detailed with { Moves = plan };
             // 用户明确拉回系统动作时，后处理和提交仍受单窗权限约束。
-            nint onlyWindow = reclaimContext?.GeometryOnlyWindow ?? 0;
+            nint onlyWindow = taskContext.GeometryOnlyWindow;
             if (onlyWindow != 0)
             {
                 detailed = detailed with
@@ -925,11 +889,10 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             }
             bool ProtectReclaim(WindowSnapshot window) =>
                 CurrentAim() is { } aim && aim.Window == window.Handle && aim.ProcessId == window.ProcessId;
-            _autoTidyManager.SuppressFor(650);
             var proposed = detailed;
-            var releaseInput = trigger == "automatic-gesture" ? recordedContext?.RecentGesture : null;
+            var releaseInput = trigger == "automatic-gesture" ? recordedContext.RecentGesture : null;
             long submitStarted = Stopwatch.GetTimestamp();
-            var application = _windowManager.ApplyLayout(detailed, showActivity ? null : foreground, reclaimContext,
+            var application = _windowManager.ApplyLayout(detailed, showActivity ? null : foreground, taskContext,
                 releaseInput?.WindowHandle ?? 0, initialReading, workspaceReading, showActivity ? null : AllowsCurrentReturn,
                 layoutView: throughCapture ? WorkingView : null, deferForPointer: workspaceObservation ? DeferForPointer : null);
             submitMs = Stopwatch.GetElapsedTime(submitStarted).TotalMilliseconds;
@@ -958,14 +921,14 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             if (videoHint != null && plan.FirstOrDefault(m => m.Window.Handle == videoHint.WindowHandle &&
                 (m.TargetVisualRect.Width != m.Window.VisualRect.Width || m.TargetVisualRect.Height != m.Window.VisualRect.Height)) is { } videoMove)
                 _videoBlackBarDetector.RecordApplied(videoMove);
-            _verticalFillManager.Track(plan, smart && _smartBehaviorOptions.PreferReversibleVerticalFill);
+            _verticalFillManager.Track(plan, _smartBehaviorOptions.PreferReversibleVerticalFill);
             var layerOrders = detailed.Layers;
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;
             if ((explicitSmart || AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode)) &&
-                onlyWindow == 0 && !proposed.IsDividerGesture && !throughCapture && reclaimContext != null && !application.Interrupted && application.Failures.Count == 0 &&
+                onlyWindow == 0 && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
                 proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count)
-                reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, reclaimContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
+                reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, taskContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
             if (reclaimed != 0)
             {
                 application = application with { MinimizeRequested = snapshot.First(w => w.Handle == reclaimed) };
@@ -978,18 +941,14 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             {
                 _undoReclaim = reclaimed != 0;
                 if (!_undoReclaim) _behaviorMonitor.ForgetReclaimUndo();
-                _undoPlan = plan; _undoLayers = layerOrders; _undoWasSmart = smart;
+                _undoPlan = plan; _undoLayers = layerOrders;
                 _undoChanged?.Invoke(true);
             }
-            bool verifyTaskRequest = false;
-            if (smart)
-            {
-                _focus.Submitted(detailed, requestedDesktop, Environment.TickCount64);
-                if (reclaimed == 0 || plan.Count != 0 || layerOrders.Count != 0)
-                    verifyTaskRequest = _taskSession.Requested(requestedDesktop, detailed, DateTimeOffset.UtcNow, explicitSmart, reclaimContext);
-            }
-            var requestId = _journal.Record(snapshot, application, trigger, scored ?? proposed, proposed, scored, recordedContext,
-                smart ? effectiveOptions.SmartStrength : null, smart ? fullDesktop : null, allowPlacementReplan,
+            _focus.Submitted(detailed, requestedDesktop, Environment.TickCount64);
+            bool verifyTaskRequest = (reclaimed == 0 || plan.Count != 0 || layerOrders.Count != 0) &&
+                _taskSession.Requested(requestedDesktop, detailed, DateTimeOffset.UtcNow, explicitSmart, taskContext);
+            var requestId = _journal.Record(snapshot, application, trigger, scored, proposed, scored, recordedContext,
+                effectiveOptions.SmartStrength, fullDesktop, allowPlacementReplan,
                 releaseInput: releaseInput, reusedPreview: reusedPreview, openingTick: opening?.Visit ?? localOpening?.Visit,
                 shadow: _placementShadow, layoutView: throughCapture ? WorkingView : null,
                 schedule: schedule, input: CaptureInput(), stageTiming: Timing(), diagnosticBaseline: diagnosticBaseline);
@@ -998,10 +957,10 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 application.Plan, application.FirstGeometrySubmittedTick ?? Environment.TickCount64, requestId);
             outcome = application.Guard ?? (hasUndo ? "submitted" : (proposed.Moves.Count > 0 || proposed.Layers.Count > 0) ? "no-submission" : "kept-original");
             _journal.Note(outcome, schedule, new { RequestId = requestId, Timing = Timing() });
-            if (smart && !showActivity && _recorder.TracksLayerReturns && !application.Interrupted &&
+            if (!showActivity && _recorder.TracksLayerReturns && !application.Interrupted &&
                 application.Failures.Count == 0 && reclaimed == 0 && !throughCapture && !detailed.IsDividerGesture)
                 _lastLayerPlacement = LayerReturnObservation.FromSubmission(requestId, application.FirstGeometrySubmittedTick ?? Environment.TickCount64, snapshot, detailed);
-            if (smart && _referenceStore.Enabled && !application.Interrupted && application.Failures.Count == 0 &&
+            if (_referenceStore.Enabled && !application.Interrupted && application.Failures.Count == 0 &&
                 reclaimed == 0 && onlyWindow == 0 && !throughCapture && !detailed.IsDividerGesture)
                 _solverFeedback.Submitted(requestId, snapshot, detailed, Environment.TickCount64);
             if (verifyTaskRequest) _taskSession.BindRequest(requestId);
@@ -1019,10 +978,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
                 else if (notes.Length > 0) _report(notes);
                 else if (visibleWorkingSet.Count == 0)
                     _report(LayoutText.Get("NoWindows"));
-                else if (smart)
-                    _report(LayoutText.Get("NoLayoutImprovement"));
                 else
-                    _report(LayoutText.Format("LayoutKept", visibleWorkingSet.Count));
+                    _report(LayoutText.Get("NoLayoutImprovement"));
             }
         }
         catch (Exception exception)
@@ -1061,7 +1018,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             started = Stopwatch.GetTimestamp();
             var reverse = LayoutUndoPlanner.Create(new(_undoPlan, _undoLayers, []), current);
             double solveMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            _autoTidyManager.SuppressFor(650);
             _workspaceMonitor.ApplicationRequested(current, reverse);
             if (_stopping.IsCancellationRequested) { _journal.Note("shutdown", schedule); return; }
             started = Stopwatch.GetTimestamp();
@@ -1069,9 +1025,8 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             double submitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             _placementShadow.Submitted(null, application.Plan, Environment.TickCount64);
             foreach (var move in application.Plan.Moves) _videoBlackBarDetector.Forget(move.Window.Handle);
-            if (_undoWasSmart)
-                _taskSession.RejectExplicitly(application.Plan.Moves.Select(m => m.Window.Handle)
-                    .Concat(application.Plan.Layers.SelectMany(l => l.FrontToBack.Select(w => w.Handle))));
+            _taskSession.RejectExplicitly(application.Plan.Moves.Select(m => m.Window.Handle)
+                .Concat(application.Plan.Layers.SelectMany(l => l.FrontToBack.Select(w => w.Handle))));
             _journal.ObserveFollowup("undo", 0, new { UndoOfRequest = _undoRequest });
             _journal.EndFollowup("undo");
             _journal.Record(current, application, "undo", undoOfRequest: _undoRequest, proposal: reverse, schedule: schedule,
@@ -1079,7 +1034,7 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
             bool restored = _undoReclaim && _behaviorMonitor.UndoReclaim();
             var skipped = _undoPlan.Count - application.Plan.Moves.Count + (_undoReclaim && !restored ? 1 : 0);
             _undoReclaim = false;
-            _undoPlan = []; _undoLayers = []; _undoWasSmart = false; _undoRequest = null;
+            _undoPlan = []; _undoLayers = []; _undoRequest = null;
             _undoChanged?.Invoke(false);
             _journal.Note("undo-ended", schedule, new { RestoredMinimizedWindow = restored, Skipped = skipped });
             _report(LayoutText.Format("UndoRequested", application.Plan.Moves.Count + (restored ? 1 : 0), skipped));
@@ -1100,7 +1055,6 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private static string KindName(string kind) => kind switch
     {
-        "full-tiling" => LayoutText.Get("Tiled"), "tiling-insufficient-space" => LayoutText.Get("InsufficientSpace"),
         "window-access" or "working-pair-access" or "alternate-access" => LayoutText.Get("WindowAccess"), "display-reflow" => LayoutText.Get("DisplayReflow"),
         "video-aspect-shrink" or "video-aspect-expand" => LayoutText.Get("VideoAspectLayout"),
         "video-current" => LayoutText.Get("PreservePlacement"),
@@ -1118,14 +1072,11 @@ internal sealed class NeatWinApplicationContext : ApplicationContext
 
     private void OnLayoutVerified(LayoutRunObservation observation, IReadOnlyList<WindowSnapshot> snapshot)
     {
-        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening" or "explicit-tiling") ||
+        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening") ||
             observation.Actual is null) return;
-        if (observation.Trigger is "explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening")
-        {
-            if (observation.Outcome == "observed-match")
-                _taskSession.VerifyRequest(observation.RequestId, _surfaces.PrepareForLayout(snapshot));
-            else _taskSession.CancelVerification(observation.RequestId);
-        }
+        if (observation.Outcome == "observed-match")
+            _taskSession.VerifyRequest(observation.RequestId, _surfaces.PrepareForLayout(snapshot));
+        else _taskSession.CancelVerification(observation.RequestId);
         if (observation.Outcome == "intervened") return;
         if (observation.SubmissionFailures is { Length: > 0 } refused)
         {

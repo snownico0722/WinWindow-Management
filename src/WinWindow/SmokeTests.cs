@@ -542,7 +542,7 @@ internal static class SmokeTests
             Capture(shell, Path.Combine(output, "workbench-dark.png"));
             ((Button)shell.FindName("BrandArea")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); await Task.Delay(100);
             nint own = new WindowInteropHelper(shell).Handle;
-            Assert(shell.Width == 188 && shell.Height == 36 && Native.IsTopmost(own), "compact mode pins the native HWND, independently of WPF Topmost");
+            Assert(shell.Width == 216 && shell.Height == 36 && Native.IsTopmost(own), "compact mode pins the native HWND, independently of WPF Topmost");
             shell.UpdateLayout();
             var compactPick = (Button)shell.FindName("CompactPickerButton");
             var compactArrange = (Button)shell.FindName("CompactArrangeButton");
@@ -552,8 +552,22 @@ internal static class SmokeTests
             Assert(compactPick.IsVisible && compactArrange.IsVisible && pickBounds.Width >= 24 && arrangeBounds.Width >= 24 &&
                 InShell((Button)shell.FindName("BrandArea")).Right <= pickBounds.Left && pickBounds.Right <= arrangeBounds.Left &&
                 arrangeBounds.Right <= shell.ActualWidth, "both capsule actions fit beside the managed-window count");
+            var capsuleTitle = (TextBlock)shell.FindName("BrandTitleText");
+            var measuredTitle = new FormattedText(capsuleTitle.Text, System.Globalization.CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight, new Typeface(capsuleTitle.FontFamily, capsuleTitle.FontStyle, capsuleTitle.FontWeight, capsuleTitle.FontStretch),
+                capsuleTitle.FontSize, capsuleTitle.Foreground, VisualTreeHelper.GetDpi(capsuleTitle).PixelsPerDip);
+            Assert(capsuleTitle.ActualWidth + 1 >= measuredTitle.Width, "the capsule shows the complete name and managed-window count");
             Capture(shell, Path.Combine(output, "compact-dark.png"));
+            var workArea = SystemParameters.WorkArea;
+            var capsuleAnchor = new Point(workArea.Left + 80, workArea.Top + 70);
+            shell.Left = capsuleAnchor.X; shell.Top = capsuleAnchor.Y;
+            shell.SaveGeometry();
+            Assert(store.Preferences.Left is double savedLeft && Math.Abs(savedLeft - capsuleAnchor.X) < 2 &&
+                store.Preferences.Top is double savedTop && Math.Abs(savedTop - capsuleAnchor.Y) < 2,
+                "saving while compact remembers the new expansion anchor");
             ((Button)shell.FindName("BrandArea")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitAsync("expanding uses the moved capsule anchor", () =>
+                Math.Abs(shell.Left - capsuleAnchor.X) < 2 && Math.Abs(shell.Top - capsuleAnchor.Y) < 2);
             Assert(shell.Width >= 500 && shell.MinWidth == 500 && double.IsPositiveInfinity(shell.MaxWidth), "workbench respects compact minimum and has no maximum width");
             Palette.Apply(false); shell.Width = 500; shell.Height = 380; shell.UpdateLayout();
             Capture(shell, Path.Combine(output, "workbench-minimum.png"));
@@ -599,20 +613,27 @@ internal static class SmokeTests
             var layoutSettings = new NeatWin.App.SettingsStore(Path.Combine(store.DirectoryPath, "Layout", "settings.json"));
             await WaitAsync("layout edit persists through unified UI", () => layoutSettings.LoadTidyOptions().SmartStrength == NeatWin.Core.SmartTidyStrength.Assertive);
             shell.UpdateLayout(); Capture(shell, Path.Combine(output, "settings-layout.png"));
-            Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion(layoutSettings.LoadTidyOptions().AlgorithmMode) &&
+            Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion &&
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");
-            var algorithms = ((Panel)shell.FindName("AlgorithmChoices")).Children.OfType<RadioButton>().ToArray();
-            foreach (string mode in new[] { "Classic", "Smart" })
-            {
-                var choice = algorithms.Single(x => (string)x.Tag == mode);
-                choice.IsChecked = true;
-                choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                await WaitAsync("model version follows algorithm selection: " + mode, () =>
-                    layoutSettings.LoadTidyOptions().AlgorithmMode.ToString() == mode &&
-                    ((TextBlock)shell.FindName("LayoutModelNumber")).Text.StartsWith(mode, StringComparison.Ordinal));
-            }
             OpenSection("ViewingSection");
             await WaitAsync("calibration has a separate working page", () => ((CheckBox)shell.FindName("Calibrate")).IsVisible && !layoutPage.IsVisible);
+            OpenSection("BehaviorSection");
+            var learnBehavior = (CheckBox)shell.FindName("LearnBehaviorSwitch");
+            var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");
+            await WaitAsync("auto-enable starts off until learning is enabled", () =>
+                autoEnable.IsVisible && autoEnable.IsChecked == false && !autoEnable.IsEnabled);
+            learnBehavior.IsChecked = true;
+            learnBehavior.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("enabling learning makes its auto-enable setting available", () => autoEnable.IsEnabled);
+            autoEnable.IsChecked = true;
+            autoEnable.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("auto-enable preference persists", () => layoutSettings.LoadBehaviorConfiguration().AutoEnableNewRules);
+            autoEnable.IsChecked = false;
+            autoEnable.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("auto-enable can be turned off", () => !layoutSettings.LoadBehaviorConfiguration().AutoEnableNewRules && autoEnable.IsEnabled);
+            learnBehavior.IsChecked = false;
+            learnBehavior.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("restore default behavior learning", () => !layoutSettings.LoadBehaviorConfiguration().Learn && !autoEnable.IsEnabled);
             OpenSection("DataSection");
             await WaitAsync("recorder shares the same settings window", () => ((CheckBox)shell.FindName("RecordSwitch")).IsVisible && !layoutPage.IsVisible);
             var lookback = (CheckBox)shell.FindName("SnapshotLookbackSwitch");

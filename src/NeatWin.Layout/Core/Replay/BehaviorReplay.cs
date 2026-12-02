@@ -105,7 +105,7 @@ internal static class BehaviorReplay
             foreach (var (rule, sequence) in sequences)
             {
                 var update = sequence.Observe(tick, utc, windows, departures,
-                    new(DelayMilliseconds: rule.DelayMilliseconds), learn: false, canAct: true, preservedSources: preserved);
+                    new(DelayMilliseconds: rule.InitialDelay), learn: false, canAct: true, preservedSources: preserved);
                 if (update.Dismiss is int id && alreadyProposed.Add(id) && current.TryGetValue(id, out var source))
                     predictions.Add(new(rule.Id, id, source.App, rule.Action, tick));
             }
