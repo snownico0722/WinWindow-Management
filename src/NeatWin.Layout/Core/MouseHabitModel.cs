@@ -49,9 +49,7 @@ public readonly record struct MouseMotionFeatures(double SpeedDipPerMs, double S
 
 public readonly record struct MousePhase(double Hold, double InFlight, double Intervene)
 {
-    // 停稳可以缩短已有请求的等待。延后需要在提交时核对预计点击与候选的实际冲突。
-    internal int Wait(int baseline) => Math.Clamp(baseline + (int)Math.Round(56 * Hold + 72 * InFlight - 32 * Intervene),
-        0, baseline);
+    // 停稳也可能是正在阅读或选择。鼠标相位只调整方案成本，提交时再核对预计点击与实际冲突。
     internal double Intervention => 1 - .19 * Hold - .12 * InFlight + .06 * Intervene;
     internal double Damping => 1 + .24 * Hold + .15 * InFlight;
 }

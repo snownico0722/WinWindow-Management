@@ -34,12 +34,8 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
     private readonly Func<bool>? _personalize;
     internal WorkspaceTiming Timing { get; }
     internal Func<long, IReadOnlyList<WindowSnapshot>, MousePhase?>? ReadMousePhase { get; set; }
-    internal long NavigationDue(ForegroundHistory.NavigationState? navigation, long now)
-    {
-        if (navigation is not { Hops.Length: > 0, SettleUntil: > 0 }) return 0;
-        var prediction = Timing.Predict(WorkspaceTimingIntent.Navigation, navigation.Hops.Length, _personalize?.Invoke() == true);
-        return Math.Min(navigation.SettleUntil, now - navigation.Hops[^1].AgeMilliseconds + prediction.WaitMs);
-    }
+    internal long NavigationDue(ForegroundHistory.NavigationState? navigation, long now) =>
+        Timing.AssessNavigation(navigation, now, _personalize?.Invoke() == true).Due;
     private bool _freshCapture, _disposed;
     internal event Action<AutomaticLayoutRequest, IReadOnlyList<WindowSnapshot>>? Requested;
     internal event Action<Exception>? Failed;
@@ -336,9 +332,7 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
             // the scheduler defers that new task to its own normal workspace observation.
             var navigation = _scheduler.PendingRelease == null ? _focus.NavigationFor(snapshot, tick) : null;
             var mouse = _scheduler.PendingRelease == null ? ReadMousePhase?.Invoke(tick, snapshot) : null;
-            long quiet = NavigationDue(navigation, tick);
-            int navigationDepth = navigation is { Hops.Length: > 0 } && navigation.Hops[^1].AgeMilliseconds <= WorkspaceTiming.HorizonMs
-                ? navigation.Hops.Length : 0;
+            var (navigationDepth, quiet) = Timing.AssessNavigation(navigation, tick, _personalize?.Invoke() == true);
             var opening = AutomaticLayoutPolicy.WatchesWorkspace(Mode) && navigation == null && _scheduler.PendingRelease == null
                 ? _focus.OpeningFor(snapshot, tick) : null;
             var localOpening = AutomaticLayoutPolicy.WatchesOpenings(Mode) ? _focus.NewTaskOpeningFor(snapshot, tick) : null;

@@ -95,6 +95,8 @@ dotnet run --no-build -c Release --project src/WinWindow -- --self-test TestResu
 
 默认打包命令在 `artifacts/` 生成标准版 EXE。使用 `./scripts/package.ps1 -IncludeRuntime` 时同时生成自包含版 EXE。打包脚本与 GitHub Actions 工作流均不生成 ZIP 压缩包或压缩制品。正式发版时，工作流构建并上传 EXE，并在发行说明中链接第三方许可说明。发版提交默认运行测试。手动运行 Actions 时，也可以填写已有 Release Tag 来更新对应版本的下载附件。
 
+要验收下载用户实际拿到的 EXE，在 Actions 运行 **Verify published Windows executables** 并填写发行标签。工作流核对 GitHub 记录的 SHA-256，再运行相同的桌面自检。正式版验收标准版和自包含版，预发布版验收已上传的版本。
+
 自动测试使用真实测试窗口及完整主程序，验证原生状态、行内操作、收起/恢复、悬浮胶囊、失焦退让、单实例唤醒、阻塞目标下的退出及恢复日志，并输出实际界面截图。
 
 ## 边界与结构
