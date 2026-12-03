@@ -1,0 +1,77 @@
+name: Verify published Windows executables
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '要验收的公开发行标签'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Resolve published release assets and digests
+        id: release
+        uses: actions/github-script@v9
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG.trim();
+            if (!tag) throw new Error('A release tag is required.');
+            const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag });
+            if (release.draft) throw new Error('The release must be published.');
+
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              ...context.repo, release_id: release.id,
+            });
+            const packageNames = ['WinWindow-win-x64.exe'];
+            const runtimeName = 'WinWindow-win-x64-self-contained.exe';
+            if (!release.prerelease || assets.some(asset => asset.name === runtimeName)) packageNames.push(runtimeName);
+
+            const packages = packageNames.map(name => {
+              const asset = assets.find(asset => asset.name === name && asset.state === 'uploaded');
+              if (!asset || !/^sha256:[0-9a-f]{64}$/i.test(asset.digest ?? '')) {
+                throw new Error(`${tag} is missing an uploaded ${name} or its SHA-256 digest.`);
+              }
+              return { name, url: asset.browser_download_url, sha256: asset.digest.slice(7) };
+            });
+            core.setOutput('packages', JSON.stringify(packages));
+      - name: Download and verify the published executables
+        shell: pwsh
+        env:
+          RELEASE_PACKAGES: ${{ steps.release.outputs.packages }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'winwindow-release'
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          foreach ($asset in (ConvertFrom-Json -InputObject $env:RELEASE_PACKAGES)) {
+            $path = Join-Path $directory $asset.name
+            curl.exe --fail --location --retry 3 --silent --show-error --output $path $asset.url
+            if ($LASTEXITCODE -ne 0) { throw "Release download failed for $($asset.name)" }
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $asset.sha256) {
+              throw "Release SHA-256 mismatch for $($asset.name)"
+            }
+            Write-Host "Verified $($asset.name) with SHA-256 $($asset.sha256)"
+          }
+          "WINWINDOW_RELEASE_PACKAGES=$directory" >> $env:GITHUB_ENV
+      - name: Build the native desktop test fixture
+        shell: pwsh
+        run: |
+          cmake -S native/NoFocusLoss -B artifacts/native-x64 -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture configuration failed.' }
+          cmake --build artifacts/native-x64 --config Release --target AudioFixture
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture build failed.' }
+      - name: Run the desktop self-tests on the release executables
+        shell: pwsh
+        run: ./scripts/test-packaged.ps1 -PackageDirectory $env:WINWINDOW_RELEASE_PACKAGES

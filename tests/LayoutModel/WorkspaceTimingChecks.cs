@@ -56,6 +56,46 @@ internal static class WorkspaceTimingChecks
         check(events.Last().Outcome == "censored" && timing.Predict(WorkspaceTimingIntent.Navigation, 0, true).PersonalWeight == 0,
             "input protection censors a sample instead of teaching a quiet finish");
 
+        var shared = new WorkspaceTiming();
+        int focusWait = shared.Predict(WorkspaceTimingIntent.FocusTransfer, 0, false).WaitMs;
+        int navigationWait = shared.Predict(WorkspaceTimingIntent.Navigation, 1, false).WaitMs;
+        check(navigationWait > focusWait && navigationWait < WorkspaceTiming.HorizonMs / 2,
+            "an identified first navigation hop leaves more time for a next action than a plain focus transfer");
+
+        WorkspaceTimingDecision Train(WorkspaceTimingIntent intent, int? gap, int repeats)
+        {
+            var model = new WorkspaceTiming();
+            for (int i = 0; i < repeats; i++)
+            {
+                long tick = 1_000L * (i + 1);
+                model.Observe(intent, tick, first.Handle, true, 1);
+                if (gap is int elapsed) model.Interact(first.Handle, tick + elapsed);
+                else model.Advance(tick + WorkspaceTiming.HorizonMs);
+            }
+            return model.Predict(intent, 1, true);
+        }
+
+        foreach (var intent in Enum.GetValues<WorkspaceTimingIntent>())
+        {
+            var waits = new[] { 73, 273, 319, 323, 463, 629, 791 }
+                .Select(gap => (Gap: gap, Decision: Train(intent, gap, 25))).ToArray();
+            check(waits.All(sample => sample.Decision.WaitMs >= sample.Gap && sample.Decision.RemainingRisk <= sample.Decision.RiskTolerance) &&
+                waits.Select(sample => sample.Decision.WaitMs).SequenceEqual(waits.Select(sample => sample.Decision.WaitMs).Order()) &&
+                waits[^1].Decision.WaitMs == WorkspaceTiming.HorizonMs,
+                "well-established continuation can occupy the entire horizon without collapsing at the old bin edges");
+            check(Train(intent, null, 25).WaitMs < waits[0].Decision.WaitMs &&
+                Train(intent, 629, 1).WaitMs < waits[^2].Decision.WaitMs,
+                "quiet observations keep wait short and a single late follow-up cannot set the deadline on its own");
+        }
+        var legacy = new WorkspaceTiming();
+        legacy.Restore(new WorkspaceTimingProfile([[], [0, 0, 0, 0, 0, 0, 20, 0, 0], []]));
+        var migrated = legacy.Predict(WorkspaceTimingIntent.FocusTransfer, 0, true);
+        check(migrated.WaitMs >= 500 && migrated.PersonalWeight > .5,
+            "previously saved coarse samples remain usable at their original upper bound");
+        restored.Restore(legacy.Snapshot());
+        check(restored.Predict(WorkspaceTimingIntent.FocusTransfer, 0, true) == migrated,
+            "the finer histogram round-trips its learned deadline");
+
         first = first with { Owner = 55, LocalRoot = 56, IndependentFrame = true };
         var context = new TaskLayoutContext(Profile: new(ComfortableWidthDip: 1000), Focus: new(first.Handle, second.Handle, 2),
             PreferReversibleVerticalFill: false)

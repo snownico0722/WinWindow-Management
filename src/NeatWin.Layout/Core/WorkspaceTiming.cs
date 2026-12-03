@@ -5,7 +5,8 @@ internal enum WorkspaceTimingIntent { Structural, FocusTransfer, Navigation }
 internal sealed record WorkspaceTimingProfile(double[][] Outcomes);
 internal readonly record struct WorkspaceTimingDecision(WorkspaceTimingIntent Intent, int WaitMs,
     double ContinuationProbability, double PersonalWeight, int NavigationDepth, int SharedWaitMs,
-    int? UnadjustedWaitMs = null, MousePhase? Mouse = null);
+    int? UnadjustedWaitMs = null, MousePhase? Mouse = null, double? RemainingRisk = null,
+    double? RiskTolerance = null);
 internal readonly record struct WorkspaceTimingSample(long Started, long Ended, WorkspaceTimingIntent Intent,
     long Window, string Outcome, int? GapMs, WorkspaceTimingDecision Prediction);
 internal readonly record struct LayoutScheduleEvent(Guid Id, int Attempt, long Tick, long Started,
@@ -19,10 +20,12 @@ internal readonly record struct LayoutScheduleEvent(Guid Id, int Attempt, long T
 // 每个样本记录同一活动紧接着发生的动作，或完整观察后没有续动作。布置回声、菜单及按住期间的时间不参与拟合。
 internal sealed class WorkspaceTiming
 {
-    private static readonly int[] Boundaries = [0, 16, 32, 64, 120, 200, 320, 500, 800];
     internal const int HorizonMs = 800;
+    private const int DelayStepMs = 16;
+    private const int ContinuationBins = HorizonMs / DelayStepMs;
+    private static readonly int[] LegacyUpperBounds = [16, 32, 64, 120, 200, 320, 500, 800];
     private readonly double[][] _outcomes = Enumerable.Range(0, Enum.GetValues<WorkspaceTimingIntent>().Length)
-        .Select(_ => new double[Boundaries.Length]).ToArray();
+        .Select(_ => new double[ContinuationBins + 1]).ToArray();
     private (WorkspaceTimingIntent Intent, long Tick, nint Window, bool Learn, WorkspaceTimingDecision Prediction)? _pending;
     internal Action<WorkspaceTimingSample>? RecordSample { get; init; }
     internal long? ObserveUntil => _pending is { } pending ? pending.Tick + HorizonMs : null;
@@ -34,10 +37,16 @@ internal sealed class WorkspaceTiming
         for (int i = 0; i < _outcomes.Length; i++)
         {
             Array.Clear(_outcomes[i]);
-            if (profile?.Outcomes is not { } rows || i >= rows.Length || rows[i] is not { } row ||
-                row.Length != Boundaries.Length) continue;
+            if (profile?.Outcomes is not { } rows || i >= rows.Length || rows[i] is not { } row) continue;
+            bool legacy = row.Length == LegacyUpperBounds.Length + 1;
+            if (!legacy && row.Length != _outcomes[i].Length) continue;
             for (int j = 0; j < row.Length; j++)
-                if (double.IsFinite(row[j])) _outcomes[i][j] = Math.Clamp(row[j], 0, 40);
+            {
+                if (!double.IsFinite(row[j])) continue;
+                // 旧桶没有精确间隔，保守地保留到桶上界。最后一格始终表示完整观察后无续接。
+                int bin = j == row.Length - 1 ? ContinuationBins : legacy ? GapBin(LegacyUpperBounds[j]) : j;
+                _outcomes[i][bin] = Math.Clamp(row[j], 0, 40);
+            }
         }
         Revision++;
     }
@@ -88,17 +97,29 @@ internal sealed class WorkspaceTiming
     private void Add(WorkspaceTimingIntent intent, int? gap)
     {
         var outcomes = _outcomes[(int)intent];
-        int bin = gap is int elapsed ? Array.FindIndex(Boundaries, bound => bound >= elapsed) - 1 : outcomes.Length - 1;
+        int bin = gap is int elapsed ? GapBin(elapsed) : ContinuationBins;
         for (int i = 0; i < outcomes.Length; i++) outcomes[i] *= .97;
         outcomes[bin]++;
         Revision++;
+    }
+
+    private static int GapBin(int elapsed) => (elapsed - 1) / DelayStepMs;
+
+    internal (int Depth, long Due) AssessNavigation(ForegroundHistory.NavigationState? navigation, long now, bool personalize)
+    {
+        if (navigation is not { Hops.Length: > 0, SettleUntil: > 0 } ||
+            navigation.Hops[^1].AgeMilliseconds is < 0 or > HorizonMs) return default;
+        int depth = navigation.Hops.Length;
+        long latestVisit = now - navigation.Hops[^1].AgeMilliseconds;
+        // 新一层开窗才能更新此时钟。历史期限只约束保护的上限，鼠标采样和窗口几何回声不续期。
+        long due = Math.Min(navigation.SettleUntil, latestVisit + Predict(WorkspaceTimingIntent.Navigation, depth, personalize).WaitMs);
+        return (depth, due);
     }
 
     internal WorkspaceTimingDecision Predict(WorkspaceTimingIntent intent, int depth, bool personalize, MousePhase? mouse = null)
     {
         var outcomes = _outcomes[(int)intent];
         double samples = personalize ? outcomes.Sum() : 0;
-        // 通用先验给快速单次动作更高优先级。弱样本只缓慢改变代价，导航链越深越可能还有下一步。
         double prior = intent switch
         {
             WorkspaceTimingIntent.Structural => .18,
@@ -106,27 +127,33 @@ internal sealed class WorkspaceTiming
             _ => Math.Min(.76, .49 + .065 * depth),
         };
         const double priorWeight = 8;
-        double Weight(double count) => count / (count + priorWeight);
-        double Continuation(double count) => (priorWeight * prior + (count > 0 ? count - outcomes[^1] : 0)) / (count + priorWeight);
-        int Wait(double count)
+        // 已确认的导航更可能还有下一步，且需要留出辨认新窗口的时间。
+        double timeScale = intent == WorkspaceTimingIntent.Navigation ? 120 : 85;
+        double priorAtHorizon = Math.Exp(-HorizonMs / timeScale);
+        // 独立结构变化优先让窗口可用。焦点移交和导航容许的剩余打断风险更低。
+        // 两个数值是待会话校准的通用先验，不是固定等待或每类动作的下限。
+        double riskTolerance = intent == WorkspaceTimingIntent.Structural ? .35 : .20;
+        double decayPerStep = Math.Exp(-DelayStepMs / timeScale);
+        double observedContinuation = samples > 0 ? samples - outcomes[^1] : 0;
+        (int Wait, double Risk) Decide(double count, double remainingObserved)
         {
-            double best = double.PositiveInfinity;
-            int chosen = Boundaries[1];
-            double covered = 0, continuation = Continuation(count);
-            // 一个短等待只在它能覆盖足够多的下一步动作时有价值。剩下的迟到动作由现场保护处理。
-            for (int i = 1; i < Boundaries.Length - 1; i++)
+            // 选最早达到风险容忍度的采样点。续接整体推迟时，所选截止时间不会变早。
+            double priorSurvival = 1;
+            for (int i = 0; i < ContinuationBins; i++)
             {
-                covered += count > 0 ? outcomes[i - 1] : 0;
-                double sharedCovered = prior * (1 - Math.Exp(-Boundaries[i] / (intent == WorkspaceTimingIntent.Navigation ? 170d : 85d)));
-                double remaining = continuation - (priorWeight * sharedCovered + covered) / (count + priorWeight);
-                double cost = Boundaries[i] / (intent == WorkspaceTimingIntent.Structural ? 180d : 400d) + Math.Max(0, remaining);
-                if (cost < best) { best = cost; chosen = Boundaries[i]; }
+                priorSurvival *= decayPerStep;
+                if (count > 0) remainingObserved -= outcomes[i];
+                double shared = prior * (priorSurvival - priorAtHorizon) / (1 - priorAtHorizon);
+                double risk = (priorWeight * shared + remainingObserved) / (count + priorWeight);
+                if (risk <= riskTolerance) return ((i + 1) * DelayStepMs, Math.Max(0, risk));
             }
-            return chosen;
+            return (HorizonMs, 0);
         }
-        int sharedWait = Wait(0);
-        int wait = samples > 0 ? Wait(samples) : sharedWait;
-        return new(intent, intent != WorkspaceTimingIntent.Navigation ? mouse?.Wait(wait) ?? wait : wait, Continuation(samples), Weight(samples), depth, sharedWait,
-            mouse == null ? null : wait, mouse);
+
+        var shared = Decide(0, 0);
+        var personal = samples > 0 ? Decide(samples, observedContinuation) : shared;
+        double continuation = (priorWeight * prior + observedContinuation) / (samples + priorWeight);
+        return new(intent, personal.Wait, continuation, samples / (samples + priorWeight), depth, shared.Wait,
+            mouse == null ? null : personal.Wait, mouse, personal.Risk, riskTolerance);
     }
 }

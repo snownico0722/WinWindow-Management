@@ -30,6 +30,7 @@ internal static class NavigationChecks
         var interim = Observe(openedB, 1600);
         history.Created(c.Handle, c.ProcessId, 1630);
         history.Visit(c.Handle, c.ProcessId, 1650);
+        var earlySecondHop = history.NavigationFor(openedC, 1700)!;
         Observe(openedC, 1700);
         var path = history.NavigationFor(openedC, 2450);
         var whileOpening = Observe(openedC, 2450);
@@ -44,6 +45,28 @@ internal static class NavigationChecks
             Observe(openedC, path.SettleUntil + 1000) == null && !scheduler.HasPending &&
             history.Resolve(openedC, 10_000).IsNavigationAncestor(a.Handle),
             "silent endpoint reading releases one finite automatic arrangement and preserves the return path");
+
+        var adaptive = new WorkspaceTiming();
+        var liveScheduler = new AutomaticLayoutScheduler { Timing = adaptive };
+        liveScheduler.Reset(AutomaticLayoutMode.AutoFullAssist, [a], 10);
+        var firstVisit = adaptive.AssessNavigation(first, 1100, false);
+        var live = adaptive.AssessNavigation(earlySecondHop, 1700, false);
+        var later = earlySecondHop with
+        {
+            Hops = [.. earlySecondHop.Hops[..^1], earlySecondHop.Hops[^1] with { AgeMilliseconds = 90 }],
+        };
+        check(firstVisit.Depth == 1 && firstVisit.Due > 1100 && live.Depth == 2 && live.Due > 1700 &&
+            adaptive.AssessNavigation(later, 1740, false).Due == live.Due &&
+            adaptive.AssessNavigation(earlySecondHop with { SettleUntil = 0 }, 1700, false) == default,
+            "live navigation is bounded by the latest real hop and a return clears its protection");
+        var nudged = c with { VisualRect = c.VisualRect with { X = c.VisualRect.X + 15 } };
+        var adjusted = new[] { nudged, openedC[1], openedC[2] };
+        check(liveScheduler.Observe(openedC, 1700, false, navigationSettleUntil: live.Due, navigationDepth: live.Depth) == null &&
+            liveScheduler.Observe(adjusted, 1740, false, navigationSettleUntil: live.Due, navigationDepth: live.Depth) == null &&
+            liveScheduler.NextObservation == live.Due &&
+            liveScheduler.Observe(adjusted, live.Due, false, navigationSettleUntil: live.Due, navigationDepth: live.Depth) is
+                { Trigger: LayoutTrigger.WorkspaceChange },
+            "a geometry notification cannot restart the predicted navigation period from its own timestamp");
 
         history.Visit(b.Handle, b.ProcessId, 12_000);
         var back = history.Resolve([b, c with { IsForeground = false }, a with { IsForeground = false }], 12_700);

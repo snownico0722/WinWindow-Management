@@ -340,7 +340,10 @@ public sealed class AutomaticLayoutScheduler
             { Report(menuOpen ? "menu-open" : "local-surface", now); return null; }
             // 已确认的开窗碰撞可以抢在常规静稳期之前处理。导航静默期仍优先，让用户有时间点开下一层内容。
             var decision = Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn, mouse);
-            long settleAt = _lastChange + (decision?.WaitMs ?? SettleMilliseconds);
+            // 已识别的连续开窗以真实访问时间为锚。后续几何事件只需合并一帧。
+            long settleAt = navigationDepth > 0 && navigationSettleUntil > 0
+                ? Math.Max(navigationSettleUntil, _lastChange + ReleaseRetryMilliseconds)
+                : _lastChange + (decision?.WaitMs ?? SettleMilliseconds);
             // 只等预测点击的重试可以直接重判。
             long due = Math.Max(_retryDue, Math.Max(navigationSettleUntil, openingReady || _pointerRetry ? now : Math.Max(settleAt, _notBefore)));
             if (now < due)

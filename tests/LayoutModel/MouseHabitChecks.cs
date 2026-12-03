@@ -8,11 +8,16 @@ internal static class MouseHabitChecks
         var hold = new MouseMotionFeatures(.2, .35, 68, .77, .5, 1, 0, 1).Evaluate(null);
         var flight = new MouseMotionFeatures(2.8, 1.3, 160, .97, 0, 0, 0, 1).Evaluate(null);
         var ready = new MouseMotionFeatures(.4, .8, 60, .88, .2, 0, 1, 0).Evaluate(null);
-        check(hold.Hold > hold.InFlight && flight.InFlight > flight.Intervene && ready.Intervene > ready.Hold &&
-            hold.Wait(16) == 16 && flight.Wait(16) == 16 && ready.Wait(16) < 16 &&
-            new WorkspaceTiming().Predict(WorkspaceTimingIntent.Navigation, 2, false, ready).WaitMs ==
-            new WorkspaceTiming().Predict(WorkspaceTimingIntent.Navigation, 2, false).WaitMs,
-            "settling may expedite an existing request without deferring for unrelated motion or shortening navigation");
+        check(hold.Hold > hold.InFlight && flight.InFlight > flight.Intervene && ready.Intervene > ready.Hold,
+            "kinematics distinguish a nearby approach, an ongoing movement, and a settled pointer");
+        var timing = new WorkspaceTiming();
+        foreach (var intent in Enum.GetValues<WorkspaceTimingIntent>())
+        {
+            var baseline = timing.Predict(intent, 2, false);
+            check(timing.Predict(intent, 2, false, ready).WaitMs == baseline.WaitMs &&
+                timing.Predict(intent, 2, false, flight).WaitMs == baseline.WaitMs,
+                "pointer phase alone neither bypasses nor extends the pending task deadline");
+        }
         var unsettled = new MouseMotionFeatures(.25, .55, 14, .8, .5, .2, .1, .9);
         check(unsettled.Evaluate(null) == unsettled.Evaluate(new(MicroStepDip: 3, BrakeRatio: .45)),
             "a personal braking rule alone cannot change the shared phase model used for scheduling");

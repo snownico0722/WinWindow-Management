@@ -29,21 +29,26 @@ public sealed class StoreReadFailureTests : IDisposable
     }
 
     [Fact]
-    public void LayoutSettingsCanBeSavedWhileACompatibleReaderHoldsThePreviousVersion()
+    public void LayoutSettingsCanBeSavedWhileCompatibleReadersHoldPreviousVersions()
     {
         var path = Path.Combine(_dir, "布局设置.json");
         const string original = """{"SmartStrength":1,"RecordingEnabled":true}""";
         File.WriteAllText(path, original);
         var store = new SettingsStore(path);
 
-        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        using var previous = new StreamReader(stream);
+        using var previous = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
         Assert.True(store.SaveLayoutOptions(new(SmartStrength: SmartTidyStrength.Assertive), new()));
 
+        using var intermediate = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
+        Assert.True(store.SaveLayoutOptions(new(SmartStrength: SmartTidyStrength.Gentle), new()));
+
         Assert.Equal(original, previous.ReadToEnd());
+        using var snapshot = JsonDocument.Parse(intermediate.ReadToEnd());
+        Assert.Equal((int)SmartTidyStrength.Assertive, snapshot.RootElement.GetProperty("SmartStrength").GetInt32());
         var reloaded = new SettingsStore(path);
-        Assert.Equal(SmartTidyStrength.Assertive, reloaded.LoadTidyOptions().SmartStrength);
+        Assert.Equal(SmartTidyStrength.Gentle, reloaded.LoadTidyOptions().SmartStrength);
         Assert.True(reloaded.RecordingEnabled);
+        Assert.Empty(Directory.EnumerateFiles(_dir, "*.tmp"));
     }
 
     [Fact]
