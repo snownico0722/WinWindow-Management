@@ -627,6 +627,7 @@ internal static partial class IntentLayoutPlanner
 
     internal static bool PreservesWorkspaceBenefit(TaskCostBreakdown full, TaskCostBreakdown reduced) =>
         reduced.Goal.Main <= full.Goal.Main && reduced.Goal.Access <= full.Goal.Access &&
+        reduced.InformationLoss <= full.InformationLoss && reduced.Goal.Gesture <= full.Goal.Gesture &&
         reduced.HorizontalSpace <= full.HorizontalSpace;
 
     internal static TaskCostBreakdown EffectiveBreakdown(TaskCostBreakdown breakdown, SmartTidyStrength strength,

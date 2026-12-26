@@ -96,6 +96,9 @@ internal sealed class AutoTidyManager : IDisposable
         // 同一开关可以跨自动档位保持开启；队列中的旧按键和旧轨迹不能进入新档位。
         _predictionGeneration++;
         _predictPointer = enabled;
+        _clientDragStart = null;
+        _frameAtPress = null;
+        _awaitingPointerUp = false;
         ResetPointerApproach();
         UpdatePointerTracking();
     }
@@ -160,7 +163,7 @@ internal sealed class AutoTidyManager : IDisposable
     }
 
     internal bool PointerHookAvailable => _mouse?.Available == true;
-    internal int? PointerThreadId => _mouse?.ThreadId;
+    internal Thread? PointerThread => _mouse?.Worker;
     internal bool TaskInputAvailable => _trackTaskInput && PointerHookAvailable;
     internal bool IsGestureInProgress => _activeGesture != null;
     internal bool IsAvailable => _eventHook != nint.Zero;
@@ -310,12 +313,12 @@ internal sealed class AutoTidyManager : IDisposable
                 if (_disposed || _mouse == null || !_mouse.Take((int)wParam, out var queued)) return 0;
                 var input = queued.Input;
                 var source = queued.Source;
+                if (source.Generation != _predictionGeneration) return 0;
                 if (input.Kind == "left-up" && (_activeGesture != null || _awaitingPointerUp))
                 {
                     _awaitingPointerUp = false;
                     GesturePointerReleased?.Invoke();
                 }
-                if (source.Generation != _predictionGeneration) return 0;
                 if (input.Kind == "left-down")
                 {
                     _frameAtPress = _previewEnabled && queued.PressOuter is { } outer

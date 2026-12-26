@@ -36,7 +36,7 @@ internal sealed class MouseHookThread : IDisposable
     }
 
     internal bool Available => !_stopping && _thread.IsAlive;
-    internal int ThreadId => _thread.ManagedThreadId;
+    internal Thread Worker => _thread;
     internal bool HasPending => !_pending.IsEmpty;
     internal bool Take(int id, out Packet packet) => _pending.TryRemove(id, out packet);
 

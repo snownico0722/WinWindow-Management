@@ -392,11 +392,13 @@ internal static class AttentionWorkspaceChecks
             "incidental focus needs more gain than a new member, a release or an explicit request");
 
         // 对同一批候选只改变介入权重，重现上一版普通观察门槛。两组共用新动作代价。
-        int previous = 0, current = 0, unchanged = 0;
+        int previous = 0, current = 0, unchanged = 0, probes = 0;
+        foreach (double recent in new[] { 0d, .5, 1d })
         foreach (int dpi in new[] { 96, 144 })
         foreach (bool mirror in new[] { false, true })
         for (int shortage = 12; shortage <= 80; shortage += 2)
         {
+            probes++;
             int Scale(int value) => value * dpi / 96;
             var area = new RectI(-Scale(1920), 0, Scale(1920), Scale(1080));
             var rect = new RectI(area.Left + Scale(50), Scale(45), Scale(941 - shortage), Scale(710));
@@ -406,8 +408,11 @@ internal static class AttentionWorkspaceChecks
             IntentLayoutPlan Compare(double weight)
             {
                 var settings = new LayoutScene("sweep", "workspace", Weights: new(Intervention: weight), ReconsiderSettled: true);
-                return LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, [window],
-                    ordinary with { Rules = new(Version: 8, Scenes: [settings]) });
+                return LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, [window], ordinary with
+                {
+                    Rules = new(Version: 8, Scenes: [settings]),
+                    Attention = new Dictionary<nint, LayoutAttention> { [1] = ordinary.Attention![1] with { RecentSystemPlacement = recent } },
+                });
             }
             var oldGate = Compare(.35 / ordinary.InterventionWeight(false));
             var newGate = Compare(1);
@@ -417,7 +422,7 @@ internal static class AttentionWorkspaceChecks
                 oldGate.Moves.Single().TargetVisualRect == newGate.Moves.Single().TargetVisualRect) unchanged++;
         }
         check(current > 0 && previous > current && unchanged == current,
-            $"automatic gain sweep, 140 probes: previous threshold moved {previous}, current {current}, same surviving targets {unchanged}");
+            $"automatic gain sweep, {probes} probes: previous threshold moved {previous}, current {current}, same surviving targets {unchanged}");
         var frame = new RectI(40, 140, 1000, 700);
         var motion = new WindowMotionObjective(1, 1, 0, 1, null, null) { PriceLargeChanges = true };
         var tiny = frame with { X = 50 };
