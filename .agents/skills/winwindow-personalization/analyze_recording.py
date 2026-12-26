@@ -1825,7 +1825,8 @@ def _role_observation(record, adj, ticks, start):
     shared = max(0, min(left[0] + left[2], right[0] + right[2]) - max(left[0], right[0]))
     first, second = sorted((one, two))
     return {"Roles": (first, second), "Apps": (edit["App"], edit["Partner"]) if one == first else
-            (edit["Partner"], edit["App"]), "PeerId": peer, "Overlap": shared / max(1, min(left[2], right[2])),
+            (edit["Partner"], edit["App"]), "Windows": [wid, peer] if one == first else [peer, wid],
+            "Overlap": shared / max(1, min(left[2], right[2])),
             "Side": "left" if (one == first) == (edit["Order"] < 0) else "right"}
 
 
@@ -1986,7 +1987,7 @@ def _learn_personal(samples, cutoff, minimum, accepted, rejected, known_apps):
         for s in transfer:
             if s["RequestId"]:
                 targets.append(dict(_held_target(s, {"Relation": ["horizontal-position"]}),
-                                    Roles=list(pair), PeerId=s["Role"]["PeerId"]))
+                                    Roles=list(pair), Windows=s["Role"]["Windows"]))
     return {"Discovery": len(discovery), "Holdout": len(held), "HeldTargets": targets,
             "DiscoveryBySession": field_counts(discovery, "Session"), "HoldoutBySession": field_counts(held, "Session")}
 
@@ -2375,18 +2376,15 @@ def _projected(row, window):
     return rect(next((w["Rect"] for w in row.get("ProjectedWindows") or [] if w["Id"] == window), None))
 
 
-def _matches_role(rule, row, index, target):
-    ids = {target["WindowId"], target["PeerId"]}
-    matches = [b["Windows"] for b in row.get("RuleBindings") or [] if b["Field"] == "RolePairs"
-               and b["Index"] == index and set(b["Windows"]) == ids and "Relation" in b["Axes"]]
-    if len(matches) != 1:
-        return False
-    first, second = (_projected(row, wid) for wid in matches[0])
-    if not first or not second or min(first[2], second[2]) <= 0:
+def _matches_role(rule, row, windows):
+    first, second = (_projected(row, wid) for wid in windows)
+    if not first or not second or min(first[2], second[2], first[3], second[3]) <= 0:
         return False
     distance = first[0] + first[2]/2 - second[0] - second[2]/2
     overlap = max(0, min(first[0]+first[2], second[0]+second[2]) - max(first[0], second[0]))
-    return ((rule["FirstSide"] == "either" or (distance < 0 if rule["FirstSide"] == "left" else distance > 0))
+    shared_height = min(first[1] + first[3], second[1] + second[3]) - max(first[1], second[1])
+    return (shared_height >= .5 * min(first[3], second[3])
+            and (rule["FirstSide"] == "either" or (distance < 0 if rule["FirstSide"] == "left" else distance > 0))
             and ("Overlap" not in rule or abs(overlap / min(first[2], second[2]) - rule["Overlap"]) <= .10))
 
 
@@ -2403,6 +2401,7 @@ def _measure_personal_rule(field, index, rule, targets, default, without, candid
         samples = [t for t in targets if t.get("Scene") == rule["Id"]]
     measured = defaultdict(list)
     evidence = []
+    conflicts = []
     for target in samples:
         request = target["Session"], target["RequestId"]
         wid = target["WindowId"]
@@ -2414,8 +2413,14 @@ def _measure_personal_rule(field, index, rule, targets, default, without, candid
             if (any(not r or r.get("Truncated") is not False or not r.get("InputFingerprint") for r in rows)
                     or len({r["InputFingerprint"] for r in rows}) != 1):
                 continue
-            applied = (_matches_role(rule, new, index, target) if field == "RolePairs" else
-                       any(e["Rule"] == rule["Id"] for e in new.get("SceneEffects") or []))
+            if field == "RolePairs":
+                # 仅窗口集合相同仍可能对调了用途。已经绑定却排错边的结果是反例，不能当作缺失样本跳过。
+                applied = any(b["Field"] == field and b["Index"] == index and b["Windows"] == target["Windows"]
+                              and "Relation" in b["Axes"] for b in new.get("RuleBindings") or [])
+                if applied and not _matches_role(rule, new, target["Windows"]):
+                    conflicts.append({"Session": request[0], "RequestId": request[1], "Resizable": assume})
+            else:
+                applied = any(e["Rule"] == rule["Id"] for e in new.get("SceneEffects") or [])
             boxes = [_projected(r, wid) for r in rows]
             if not applied or not all(boxes):
                 continue
@@ -2431,8 +2436,10 @@ def _measure_personal_rule(field, index, rule, targets, default, without, candid
     # 无实际改善的参数保留在报告里，不写入个人文件。某个请求变差时禁止用其他请求的收益抵消。
     missing = [k for k in sorted(required) if not measured[k] or min(measured[k]) >= -1e-6]
     regressed = [k for k in sorted(required) if measured[k] and max(measured[k]) > 1e-6]
+    if conflicts and "Relation" not in regressed:
+        regressed.append("Relation")
     return {"Field": field, "Index": index, "Rule": rule, "Measured": {a: len(v) for a, v in measured.items()},
-            "MissingEvidence": missing, "Regressed": regressed, "HeldRequests": evidence}
+            "MissingEvidence": missing, "Regressed": regressed, "HeldRequests": evidence, "RoleConflicts": conflicts}
 
 
 def _compare_personal(rules, targets, default_path, candidate_path, ablate):

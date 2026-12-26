@@ -198,22 +198,35 @@ class PreferenceTests(unittest.TestCase):
             missing = projected(40)
             missing.pop(("s3", "r3", False))
             self.assertEqual(measure(projected(130), missing)["MissingEvidence"], [axis])
+        swapped = projected(40)
+        swapped["s3", "r3", False]["RuleBindings"][0]["Windows"].reverse()
+        self.assertEqual(analysis._measure_personal_rule("RolePairs", 0, rules["RolePairs"][0], targets,
+                         projected(400), projected(130), swapped)["MissingEvidence"], ["Relation"])
+        crossed = projected(40)
+        crossed["s3", "r3", False]["ProjectedWindows"][1]["Rect"] = box(10)
+        self.assertEqual(analysis._measure_personal_rule("RolePairs", 0, rules["RolePairs"][0], targets,
+                         projected(400), projected(130), crossed)["Regressed"], ["Relation"])
 
     def test_personal_threshold_on_independent_workspace_requests(self):
         # 使用与布局引擎门槛测试相同的宽度缺额。合成用户每次都手动恢复，不能用这个对照推算实际误动率。
         rows = []
-        for i, (recent, shortage) in enumerate([(0, 50)] * 12 + [
-                (recent, shortage) for recent in (0, .5, 1) for shortage in range(12, 81, 2)]):
+        # 第一组原本已有 800 DIP 的可读宽度。第二组宽度仍未达标，应真正比较候选。
+        for i, (target, recent, shortage) in enumerate([(790, 0, 50)] * 12 + [
+                (target, recent, shortage) for target in (941, 790)
+                for recent in (0, .5, 1) for shortage in range(12, 81, 2)]):
             item = trial(i, session="train" if i < 12 else "later")
             plan, adj = item["plans"], item["adjustments"]
             wid = adj["WindowId"]
+            plan["Version"] = 19
+            if target == 790:
+                plan["Signals"]["Hints"] = [{"Id": wid, "UsefulWidthDip": target}]
             plan["Signals"].update(Companion=0, Switches=0, Attention={str(wid): {
                 "Recency": 1, "Dwell": 1, "Input": .9, "Foreground": True, "RecentSystemPlacement": recent}})
             plan["Groups"][0].update(Ids=[wid], AxisCoverage=[])
             adj["WorkArea"].update(X=-1920, Width=1920, Height=1080)
             # 一次序列化会同时保留端点、真实手势、提交目标及回执中的同一外框。
             for geometry in (adj["PriorPlacement"]["Before"], adj["End"], adj["Start"]):
-                geometry.update(X=-1870, Y=45, Height=710, Width=941 if geometry is adj["Start"] else 941 - shortage)
+                geometry.update(X=-1870, Y=45, Height=710, Width=target if geometry is adj["Start"] else target - shortage)
             for frame in (plan["Before"], plan["Actual"], adj["StartContext"], adj["EndContext"],
                           adj["SettledContext"], item["activity"]["Frame"]):
                 frame["Windows"] = frame["Windows"][:1]
@@ -224,13 +237,16 @@ class PreferenceTests(unittest.TestCase):
             write_archive(path, rows)
             result = analysis.propose([path])
             # 每档的 12、14、16、18 像素低于 1% 工作区宽度。仍需回放，不能当作拒绝票。
-            self.assertEqual(result["PersonalEvidence"]["Holdout"], 93)
+            self.assertEqual(result["PersonalEvidence"]["Holdout"], 2 * 93)
             self.assertEqual(result["Split"]["CutoffTime"], rows[12]["plans"]["Before"]["Time"])
             command = self.model_command()
             replay = analysis.replay_proposal([path], result, command)
             session = replay["Comparison"]["Sessions"]["later"]
             actions = session["Assumptions"]["resizable"]["Requests"]
-            self.assertEqual(len(actions), 105)
+            self.assertEqual(len(actions), 210)
+            comfortable = [r for r in actions if int(r["RequestId"][1:]) < 117]
+            self.assertEqual(len(comfortable), 105)
+            self.assertTrue(all(r["BaselineMoveCount"] == r["CandidateMoveCount"] == 0 for r in comfortable))
             default = sum(r["BaselineMoveCount"] for r in actions)
             personal = sum(r["CandidateMoveCount"] for r in actions)
             previous = None
@@ -253,7 +269,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(replay["Status"], "passed")
             self.assertLess(personal, default)
             self.assertGreater(personal, 0)
-            self.assertEqual(replay["RuleCoverage"][0]["Measured"], {"Intervention": 93})
+            self.assertEqual(replay["RuleCoverage"][0]["Measured"], {"Intervention": 186})
 
     def model_command(self):
         dll = Path(__file__).resolve().parents[1] / "LayoutModel" / "bin" / "Release" / "net10.0" / "LayoutModel.dll"
