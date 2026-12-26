@@ -211,6 +211,7 @@ public sealed class ReviewFixTests
                     journal.CompleteDue(Environment.TickCount64 + 601);
                     Assert.Equal(expected, outcome);
                 }
+                Assert.False(session.Requested(before, keep, DateTimeOffset.UtcNow, context: ctx with { VerifiedRepeat = true }));
                 Request("intervened", intervened: true);
                 Request("no-submission", proposal: new([new(before[0], new(30, 80, 1240, 1200))], [], []));
                 actual = null;
@@ -221,6 +222,41 @@ public sealed class ReviewFixTests
                 Request("kept-original");
                 var flipped = before.Select(w => w with { IsForeground = !w.IsForeground, ZOrder = 3 - w.ZOrder }).ToArray();
                 Assert.True(session.PreserveVerifiedTask(flipped, ctx with { Focus = new(2, 1, 4) }).VerifiedTaskRepeat);
+            }
+            finally { Directory.Delete(path, recursive: true); }
+        });
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public void JournalAnchorsSubmittedMovesToTheMeasuredFrame(int delta, bool confirmed)
+    {
+        RunSta(() =>
+        {
+            string path = Directory.CreateTempSubdirectory().FullName;
+            try
+            {
+                WindowSnapshot[] before = [W(1, new(0, 80, 1270, 1200)), W(2, new(1100, 80, 1250, 1200))];
+                var target = before[1].VisualRect with { X = 1270 };
+                var plan = new IntentLayoutPlan([new(before[1], target)], [], [new([1, 2], "pair", 0, [])]);
+                var ctx = new TaskLayoutContext(Focus: new(1, 2, 3)) { IsWorkspaceObservation = true, AllowGestureAssist = false };
+                var actual = new[] { before[0], W(2, target with { X = target.X + delta }) };
+                var session = new TaskLayoutSession();
+                using var journal = new LayoutRunJournal(() => actual, new(path));
+                string? result = null;
+                journal.Completed += (receipt, frames) =>
+                {
+                    result = receipt.Outcome;
+                    session.CompleteRequest(receipt, frames);
+                };
+                Assert.True(session.Requested(before, plan, DateTimeOffset.UtcNow, context: ctx));
+                session.BindRequest(journal.Record(before, new(plan, []), "automatic-workspace", proposal: plan));
+                journal.CompleteDue(Environment.TickCount64 + 601);
+                Assert.Equal(confirmed ? "observed-match" : "observed-difference", result);
+                Assert.Equal(confirmed, session.PreserveVerifiedTask(actual, ctx).VerifiedTaskRepeat);
+                // 首次移动允许原生误差，后续复用须严格匹配实测外框。
+                Assert.False(session.PreserveVerifiedTask(TaskLayoutSession.Project(before, plan), ctx).VerifiedTaskRepeat);
             }
             finally { Directory.Delete(path, recursive: true); }
         });

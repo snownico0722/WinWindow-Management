@@ -354,3 +354,10 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。只有实际移动或缩放过的轴才能为对应字段投票。同一次试摆在时间切分前合并。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时只写出留出回放中命中且有对应测量的规则。证据缺口记录在 `ReplayValidation.PendingRules`，移除这些规则后重新验证可导入的组合。多窗保护的候选需要在重复的主任务中观测到每个参照窗的实际操作，并在独立的留出段观察到同类共同工作。单纯同时可见的窗只为几何提供背景。省略引擎时，报告带有待评审候选，`ReplayValidation.Status` 为 `not-run`，`--rules-output` 需要引擎验证通过才产生文件。
 
 静态和连续回放中的 `RecordedLayerReturns` 仅统计按会话与请求 ID 关联的历史切回，可用来查看用户在实际布局上做过的后续动作。
+
+## Smart v3.13 的原位回执与分宽
+
+- 同一 RequestId 的首条记录表示请求。存在 Actual 时使用完整回执及其最终 Outcome。kept-original 仍表示没有提交移动，不能计作移动成功。只有可读的原位任务在实际回读之后才可能复用。回放到下一步时，晚于该步的回执尚未生效。
+- 连续回放只在模拟落点不同于历史命令时传播假设坐标。与实际提交不同的候选没有相应的原生回执，不能凭模拟坐标登记为已验证。旧记录缺失回读或发生截断时也保留这种不确定性。SettledSkip 只统计规划器确认跳过搜索的请求，重新比较后仍保留原位不计入。
+- 在 Portfolio.Ballots 的 Sources 查看 horizontal-reading-pair 和 horizontal-reading-pair-fixed-peer。后者保持一扇窗的外框不变，改另一扇的横向位置或宽度。几何去重时多个来源可以指向同一个方案。
+- 候选的 GainThreshold 仍用于和原位比较。删减候选出现 simplification-loses-benefit 表示主窗可读性、返回入口、手势或横向空间的缺额超过删减前的方案。该项有评分可供核对，但本次删减不能采用。

@@ -367,7 +367,9 @@ public sealed class TaskLayoutSession
     {
         if (plan.Moves.Count == 0 && plan.Layers.Count == 0)
         {
-            if (_pending != null || _pendingTask != null || !CanPreserveTask(context) || context!.VerifiedTaskRepeat ||
+            // 开启诊断时跳过搜索也会输出一条 keep，不能用它发起新的原位确认。
+            if (_pending != null || _pendingTask != null || !CanPreserveTask(context) ||
+                context!.VerifiedRepeat || context.VerifiedTaskRepeat ||
                 context.Focus is not { Main: not 0 } focus) return false;
             var kept = plan.Groups.FirstOrDefault(g => g.Selected == "keep" && g.Handles.Contains(focus.Main));
             if (kept == null) return false;
