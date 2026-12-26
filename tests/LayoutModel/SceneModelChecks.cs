@@ -2,6 +2,56 @@ using NeatWin.Core;
 
 internal static class SceneModelChecks
 {
+    private static void CheckTransferredPreferences(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        WindowSnapshot W(int id, int x) => new(id, new(x, 40, 950, 940), new(x, 40, 950, 940),
+            area, 1, default, true, id == 1, true, id - 1, 96, (uint)id);
+        var front = W(1, 90);
+        var peer = W(2, 850);
+        (WindowSnapshot Window, string? Key)[] unknown = [(front, null), (peer, null)];
+        var uses = new Dictionary<nint, string> { [1] = "editing", [2] = "reading" };
+        var focus = new LayoutFocus(1, 2, 3);
+        var learned = new RolePairRule("editing", "reading", "right", OnlyWhenPaired: true);
+        var ordinary = new LayoutScene("auto-ongoing", "workspace", WorkspaceEvent: "ongoing",
+            Weights: new(Intervention: .75, Interruption: .8));
+        var opened = new LayoutScene("auto-opening", "workspace", WorkspaceEvent: "opening",
+            Weights: new(Reflow: 1.25));
+        var rules = new CompiledLayoutRules(Version: 9, RolePairs: [learned], Scenes: [ordinary, opened]);
+        check(rules.IsValid() && !(rules with { Version = 8 }).IsValid() &&
+            !(rules with { Scenes = [ordinary with { WorkspaceEvent = "unknown" }] }).IsValid() &&
+            !(rules with { Scenes = [opened with { Trigger = "gesture" }] }).IsValid(),
+            "v9 event and conditional role selectors cannot silently broaden on an older rules contract");
+        var bound = rules.Bind(unknown, focus: focus, uses: uses);
+        check(bound is [{ FirstSide: "right", Overlap: null, OnlyWhenPaired: true }] &&
+            rules.Bind(unknown, focus: focus).Length == 0 &&
+            rules.Bind(unknown, focus: focus with { Switches = 1 }, uses: uses).Length == 0 &&
+            rules.Bind(unknown, focus: focus with { NavigationAncestors = [3] }, uses: uses).Length == 0 &&
+            rules.Bind(unknown, focus: focus with { Evidence = "handoff" }, uses: uses).Length == 0 &&
+            rules.Bind([(front, null), (peer with { Owner = 1 }, null)], focus: focus, uses: uses).Length == 0,
+            "anonymous role transfer needs a genuine working pair and leaves unsupported overlap unspecified");
+        uses[3] = "reading";
+        check(rules.Bind([.. unknown, (W(3, 380), null)], focus: focus, uses: uses).Length == 0 &&
+            rules.Bind(unknown, focus: focus, uses: new Dictionary<nint, string> { [1] = "editing", [2] = "playback" }).Length == 0,
+            "ambiguous readers and changed uses do not inherit a stale alignment");
+        const string key1 = "111111111111111111111111", key2 = "222222222222222222222222";
+        var exact = rules with { Pairs = [new(key1, key2, "left", .12, true)] };
+        check(exact.Bind([(front, key1), (peer, key2)], focus: focus, uses: uses) is
+            [{ FirstSide: "left", Overlap: .12 }], "explicit pair instructions still take precedence over transferred roles");
+        var media = rules with { RolePairs = [new("game", "media", "left", .2, true)] };
+        check(media.Bind(unknown, activities: new Dictionary<nint, string> { [1] = "game-like-interaction" },
+            focus: focus, uses: new Dictionary<nint, string> { [2] = "playback" }) is [{ Overlap: .2 }],
+            "observed activity and playback transfer a shared depth without either app key");
+        var ctx = new TaskLayoutContext(Focus: focus, Rules: rules) { IsWorkspaceObservation = true,
+            WorkspaceCause = WorkspaceChangeCause.Focus, AllowGestureAssist = false };
+        LayoutScene? Match(TaskLayoutContext c) => ActiveLayoutScene.Resolve([front, peer], c)?.Settings;
+        check(Match(ctx) == ordinary && Match(ctx with { WorkspaceCause = WorkspaceChangeCause.Membership }) == opened &&
+            Match(ctx with { FirstPlacementWindow = 1 }) == opened && Match(ctx with { GestureAnchor = 1 }) == null &&
+            Match(ctx with { WorkspaceCause = WorkspaceChangeCause.None }) == null &&
+            Match(ctx with { ExplicitArrange = true }) == null && Match(ctx with { Focus = new(1, 2, 1, "handoff") }) == null,
+            "personal automatic costs separate ordinary observation and opening and leave unknown or direct requests alone");
+    }
+
     internal static void CheckBoundaryRepair(Action<bool, string> check)
     {
         const string primary = "AAAAAAAAAAAAAAAAAAAAAAAA", peer = "BBBBBBBBBBBBBBBBBBBBBBBB", notes = "CCCCCCCCCCCCCCCCCCCCCCCC";
@@ -65,6 +115,7 @@ internal static class SceneModelChecks
 
     internal static void Run(Action<bool, string> check)
     {
+        CheckTransferredPreferences(check);
         const string chat = "AAAAAAAAAAAAAAAAAAAAAAAA", game = "BBBBBBBBBBBBBBBBBBBBBBBB";
         var area = new RectI(0, 0, 1920, 1040);
         WindowSnapshot W(int id, RectI r, int rank, uint pid, bool active = false) =>

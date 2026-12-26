@@ -8,7 +8,8 @@ public sealed record LayoutScene(string Id, string Trigger, string[]? Foreground
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Intent = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ForegroundUse = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ReferenceUse = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspaceEvent = null)
 {
     internal bool HasSemanticFields => Intent != null || ForegroundUse != null || ReferenceUse != null;
     internal bool HasV8Fields => ReferenceApps != null;
@@ -21,6 +22,7 @@ public sealed record LayoutScene(string Id, string Trigger, string[]? Foreground
             ReferenceApps.All(Key) && ReferenceApps.Distinct(StringComparer.OrdinalIgnoreCase).Count() == ReferenceApps.Length);
         return Id is { Length: > 0 and <= 64 } && Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
             Trigger is "workspace" or "gesture" or "explicit" &&
+            (WorkspaceEvent == null || Trigger == "workspace" && WorkspaceEvent is "opening" or "ongoing") &&
             (ForegroundApps == null || ForegroundApps is { Length: > 0 and <= 64 } && ForegroundApps.All(Key)) &&
             (ReferenceApp == null || Key(ReferenceApp)) && validRefs &&
             (MinWindows is null or >= 1 and <= 128) &&
@@ -190,6 +192,7 @@ internal sealed record ActiveLayoutScene(LayoutScene? Settings, nint Monitor, Re
         nint intentReference = 0;
         foreach (var rule in ctx.Rules?.Scenes ?? [])
         {
+            if (rule.WorkspaceEvent != null && rule.WorkspaceEvent != ctx.WorkspaceEvent) continue;
             if (rule.ForegroundUse != null && rule.ForegroundUse != ctx.InstanceUses?.GetValueOrDefault(front.Handle)) continue;
             if (rule.Trigger != trigger || display.Length < rule.MinWindows || display.Length > rule.MaxWindows ||
                 rule.ForegroundApps != null && !rule.ForegroundApps.Contains(ctx.AppKeys?.GetValueOrDefault(front.Handle), StringComparer.OrdinalIgnoreCase))

@@ -117,6 +117,14 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal MouseHabitProfile? MouseProfile { get; init; }
     internal double MouseDamping => IsWorkspaceObservation && !ExplicitArrange ? MousePhase?.Damping ?? 1 : 1;
 
+    private bool NewWorkspaceMember => FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null ||
+        WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership);
+
+    // 训练时也只用请求发生前的信号分组。导航、松手与显式命令不能借用普通切窗的介入偏好。
+    internal string? WorkspaceEvent => !IsWorkspaceObservation || ExplicitArrange || GestureAnchor != 0 ||
+        Focus?.Evidence == "handoff" || Focus?.Navigation is { Length: > 0 } || Focus?.NavigationAncestors is { Length: > 0 }
+        ? null : NewWorkspaceMember ? "opening" : WorkspaceCause == WorkspaceChangeCause.None ? null : "ongoing";
+
     // 这些系数决定相对原位要多少净收益才值得提交，不代替窗口实际几何变化的感知成本。
     internal double InterventionWeight(bool followsGesture)
     {
@@ -124,8 +132,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         if (followsGesture) return .85;
         // 同一桌面切焦点时，零碎的舒适度收益不值得一次打断。新成员更可能真正挤占工作区。
         // 平衡档下的通用起点分别为 .12 和 .045，鼠标相位与场景权重仍在此基础上修正。
-        double weight = FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null ||
-            WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .40 :
+        double weight = NewWorkspaceMember ? .40 :
             IsWorkspaceObservation || GestureAnchor != 0 ? .15 : 1;
         return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
     }

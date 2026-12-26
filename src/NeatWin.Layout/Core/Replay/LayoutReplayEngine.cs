@@ -32,6 +32,7 @@ internal static class LayoutReplayEngine
                     Scenes = candidate.Scenes?.Select(r => r.Id),
                     SurfaceRules = candidate.SurfaceRules?.Select(r => r.Id),
                     Pairs = candidate.Pairs?.Length ?? 0,
+                    RolePairs = candidate.RolePairs?.Length ?? 0,
                 }));
                 return 0;
             }
@@ -40,7 +41,7 @@ internal static class LayoutReplayEngine
                 if (name is not ("legacy" or "shared" or "personal"))
                     throw new ArgumentException("Mouse policy must be legacy, shared, or personal.");
                 var profile = name == "personal" ? ReadRules(args.ElementAtOrDefault(3))?.Mouse ??
-                    throw new InvalidDataException("Personal mouse replay requires Version 8 rules with a mouse profile.") : null;
+                    throw new InvalidDataException("Personal mouse replay requires Version 8 or newer rules with a mouse profile.") : null;
                 Replay(mouseRecording, null, args.ElementAtOrDefault(name == "personal" ? 4 : 3), null,
                     continuation: null, searchPositions: false, output: output, mousePolicy: name, mouseProfile: profile);
                 return 0;
@@ -185,7 +186,8 @@ internal static class LayoutReplayEngine
                     var mergedPrefs = CompiledLayoutRules.ApplySlots(learned, slotPrefs);
                     var ruleCells = activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses);
                     var pairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses,
-                        bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])));
+                        bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])),
+                        bindings == null ? null : (pair, first, second) => bindings.Add(new("RolePairs", Array.IndexOf(activeRules.RolePairs!, pair), [first, second])));
                     ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules,
                         RulePairs = pairs, Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
                         ruleCells, ctx.InteractionCells) };
@@ -273,6 +275,11 @@ internal static class LayoutReplayEngine
                         PlacementPreference? Slot(nint handle) => slotPrefs.FirstOrDefault(p => p.Window == handle);
                         PlacementPreference? Prior(nint handle) => learned.FirstOrDefault(p => p.Window == handle);
                         var handle = binding.Handles[0];
+                        if (binding.Field == "RolePairs")
+                        {
+                            yield return "Relation";
+                            yield break;
+                        }
                         if (binding.Field == "Pairs")
                         {
                             yield return "Relation";
