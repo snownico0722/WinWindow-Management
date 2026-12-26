@@ -122,8 +122,11 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     {
         if (ExplicitArrange) return 1;
         if (followsGesture) return .85;
-        double weight = Focus?.OpeningResidentLeft != null || WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .55 :
-            IsWorkspaceObservation || GestureAnchor != 0 ? .35 : 1;
+        // 同一桌面切焦点时，零碎的舒适度收益不值得一次打断。新成员更可能真正挤占工作区。
+        // 平衡档下的通用起点分别为 .09 和 .045，鼠标相位与场景权重仍在此基础上修正。
+        double weight = FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null ||
+            WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .40 :
+            IsWorkspaceObservation || GestureAnchor != 0 ? .20 : 1;
         return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
     }
 

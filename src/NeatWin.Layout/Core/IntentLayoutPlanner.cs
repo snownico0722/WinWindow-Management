@@ -575,9 +575,12 @@ internal static partial class IntentLayoutPlanner
                 if (group.Length >= 3) reputationContext = "multi-window";
                 var continuation = alternative == null ? null :
                     PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
-                var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * minimumThreshold,
+                // 提高介入门槛只应淘汰小收益。限制近似平局的范围，避免信誉和后续可达性也随之放大。
+                // 上限约为原普通观察下的门槛，主动整理和跟手仍用各自更小的余量。
+                double tieBudget = Math.Min(minimumThreshold, 3 * baseThreshold);
+                var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
                     groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
-                    continuation, continuationBudget: .25 * minimumThreshold,
+                    continuation, continuationBudget: .25 * tieBudget,
                     audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
                 best = decision.Chosen;
                 for (var i = 0; i < group.Length; i++)

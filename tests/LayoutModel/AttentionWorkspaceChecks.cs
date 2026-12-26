@@ -8,6 +8,7 @@ internal static class AttentionWorkspaceChecks
     {
         VerifiedTaskChecks(check);
         ReplayKeepChecks(check);
+        AutomaticCostChecks(check);
         var area = new RectI(1920, 0, 1920, 1040);
         WindowSnapshot Window(int id, int x, int y, int width, int height) =>
             new(id, new(area.Left + x, y, width, height), new(area.Left + x, y, width, height),
@@ -374,6 +375,57 @@ internal static class AttentionWorkspaceChecks
             OcclusionMetrics.Measure(scarce[1], [scarce[0]], 96).AccessWidth >= 96,
             "when three reading surfaces cannot fit, preserve usable app frames and a reachable reference");
 
+    }
+
+    private static void AutomaticCostChecks(Action<bool, string> check)
+    {
+        var ordinary = new TaskLayoutContext(Focus: new(1, 0, 0), Attention: new Dictionary<nint, LayoutAttention>
+            { [1] = new(1, 1, .9, 0, true) })
+            { IsWorkspaceObservation = true, AllowGestureAssist = false, WorkspaceCause = WorkspaceChangeCause.Focus };
+        var added = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership };
+        var opening = ordinary with { FirstPlacementWindow = 1 };
+        var manual = ordinary with { ExplicitArrange = true };
+        check(ordinary.InterventionWeight(false) < added.InterventionWeight(false) &&
+            opening.InterventionWeight(false) == added.InterventionWeight(false) &&
+            added.InterventionWeight(false) < ordinary.InterventionWeight(true) &&
+            ordinary.InterventionWeight(true) < manual.InterventionWeight(false),
+            "incidental focus needs more gain than a new member, a release or an explicit request");
+
+        // 对同一批候选只改变介入权重，重现上一版普通观察门槛。两组共用新动作代价。
+        int previous = 0, current = 0, unchanged = 0;
+        foreach (int dpi in new[] { 96, 144 })
+        foreach (bool mirror in new[] { false, true })
+        for (int shortage = 12; shortage <= 80; shortage += 2)
+        {
+            int Scale(int value) => value * dpi / 96;
+            var area = new RectI(-Scale(1920), 0, Scale(1920), Scale(1080));
+            var rect = new RectI(area.Left + Scale(50), Scale(45), Scale(941 - shortage), Scale(710));
+            if (mirror) rect = rect with { X = area.Right - Scale(50) - rect.Width };
+            var window = new WindowSnapshot(1, rect, rect, area, 1, default, true, true, true, 0, (uint)dpi);
+            var visible = new VisibilityAnalyzer().SelectForManualArrange([window], true);
+            IntentLayoutPlan Compare(double weight)
+            {
+                var settings = new LayoutScene("sweep", "workspace", Weights: new(Intervention: weight), ReconsiderSettled: true);
+                return LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, [window],
+                    ordinary with { Rules = new(Version: 8, Scenes: [settings]) });
+            }
+            var oldGate = Compare(.35 / ordinary.InterventionWeight(false));
+            var newGate = Compare(1);
+            if (oldGate.Moves.Count != 0) previous++;
+            if (newGate.Moves.Count != 0) current++;
+            if (oldGate.Moves.Count != 0 && newGate.Moves.Count != 0 &&
+                oldGate.Moves.Single().TargetVisualRect == newGate.Moves.Single().TargetVisualRect) unchanged++;
+        }
+        check(current > 0 && previous > current && unchanged == current,
+            $"automatic gain sweep, 140 probes: previous threshold moved {previous}, current {current}, same surviving targets {unchanged}");
+        var frame = new RectI(40, 140, 1000, 700);
+        var motion = new WindowMotionObjective(1, 1, 0, 1, null, null) { PriceLargeChanges = true };
+        var tiny = frame with { X = 50 };
+        var large = frame with { X = 540 };
+        var linear = motion with { PriceLargeChanges = false };
+        check(motion.Cost(frame, tiny) == linear.Cost(frame, tiny) && motion.Cost(frame, large) > linear.Cost(frame, large) &&
+            motion.Cost(frame, large) < linear.Cost(frame, large) + 2d / 9,
+            "a half-width move still pays an extra interruption cost, below the previous double quadratic surcharge");
     }
 
     private static void ReplayKeepChecks(Action<bool, string> check)
