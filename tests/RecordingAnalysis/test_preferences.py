@@ -199,11 +199,67 @@ class PreferenceTests(unittest.TestCase):
             missing.pop(("s3", "r3", False))
             self.assertEqual(measure(projected(130), missing)["MissingEvidence"], [axis])
 
-    def test_layout_model_can_read_generated_rules_and_replay_role_binding(self):
+    def test_personal_threshold_on_independent_workspace_requests(self):
+        # 使用与布局引擎门槛测试相同的宽度缺额。合成用户每次都手动恢复，不能用这个对照推算实际误动率。
+        command = self.model_command()
+        rows = []
+        for i, (recent, shortage) in enumerate([(0, 50)] * 12 + [
+                (recent, shortage) for recent in (0, .5, 1) for shortage in range(12, 81, 2)]):
+            item = trial(i, session="train" if i < 12 else "later")
+            plan, adj = item["plans"], item["adjustments"]
+            wid = adj["WindowId"]
+            plan["Signals"].update(Companion=0, Switches=0, Attention={str(wid): {
+                "Recency": 1, "Dwell": 1, "Input": .9, "Foreground": True, "RecentSystemPlacement": recent}})
+            plan["Groups"][0].update(Ids=[wid], AxisCoverage=[])
+            adj["WorkArea"].update(X=-1920, Width=1920, Height=1080)
+            # 一次序列化会同时保留端点、真实手势、提交目标及回执中的同一外框。
+            for geometry in (adj["PriorPlacement"]["Before"], adj["End"], adj["Start"]):
+                geometry.update(X=-1870, Y=45, Height=710, Width=941 if geometry is adj["Start"] else 941 - shortage)
+            for frame in (plan["Before"], plan["Actual"], adj["StartContext"], adj["EndContext"],
+                          adj["SettledContext"], item["activity"]["Frame"]):
+                frame["Windows"] = frame["Windows"][:1]
+                frame["Windows"][0]["VisibleRatio"] = 1.
+            rows.append(item)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changes.zip"
+            write_archive(path, rows)
+            result = analysis.propose([path])
+            self.assertEqual(result["PersonalEvidence"]["Holdout"], 105)
+            replay = analysis.replay_proposal([path], result, command)
+            session = replay["Comparison"]["Sessions"]["later"]
+            actions = session["Assumptions"]["resizable"]["Requests"]
+            default = sum(r["BaselineMoveCount"] for r in actions)
+            personal = sum(r["CandidateMoveCount"] for r in actions)
+            previous = None
+            old_dll = Path(__file__).resolve().parents[2] / ".previous-layout" / "tests" / "LayoutModel" / "bin" / "Release" / "net10.0" / "LayoutModel.dll"
+            if old_dll.exists():
+                holdout, blank = Path(tmp) / "held.zip", Path(tmp) / "default.json"
+                analysis.write_holdout([path], analysis.stamp(result["Split"]["CutoffTime"]), holdout)
+                analysis.write_rules(blank, {"Version": 1})
+                old_path, new_path = Path(tmp) / "old.jsonl", Path(tmp) / "new.jsonl"
+                for engine, output in ((old_dll, old_path), (command[-1], new_path)):
+                    output.write_bytes(subprocess.check_output(["dotnet", str(engine), str(holdout), str(blank)]))
+                before = analysis.compare(old_path, new_path)
+                self.assertTrue(before["CompletePairing"])
+                history = before["Sessions"]["later"]["Assumptions"]["resizable"]["Requests"]
+                previous = sum(r["BaselineMoveCount"] for r in history)
+                self.assertEqual(default, sum(r["CandidateMoveCount"] for r in history))
+            print(f"Personal pricing, later session: old default={previous}, default={default}, learned={personal}, "
+                  f"history={session['ObservedOnRecordedDesktop']}, counterexamples={sum(bool(r['Harm']) for r in actions)}, "
+                  f"reference losses={session['Assumptions']['resizable']['Summary']['ReferenceVisibilityLosses']}")
+            self.assertEqual(replay["Status"], "passed")
+            self.assertLess(personal, default)
+            self.assertGreater(personal, 0)
+            self.assertEqual(replay["RuleCoverage"][0]["Measured"], {"Intervention": 105})
+
+    def model_command(self):
         dll = Path(__file__).resolve().parents[1] / "LayoutModel" / "bin" / "Release" / "net10.0" / "LayoutModel.dll"
         if not (shutil.which("dotnet") and dll.exists()):
             self.skipTest("Build LayoutModel in Release to run the engine integration check")
-        command = ["dotnet", str(dll)]
+        return ["dotnet", str(dll)]
+
+    def test_layout_model_can_read_generated_rules_and_replay_role_binding(self):
+        command = self.model_command()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "personal.zip"
             write_archive(path, [trial(i, kind="keep", roles=True) for i in range(4)])

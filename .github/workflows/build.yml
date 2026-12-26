@@ -42,6 +42,20 @@ jobs:
       - name: Check layout model and learning
         if: env.SKIP_RELEASE_TESTS != 'true'
         run: dotnet run --project tests/LayoutModel -c Release
+      - name: Read the PR base layout model for the same-session comparison
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .previous-layout
+          persist-credentials: false
+          sparse-checkout: |
+            src/NeatWin.Layout/Core
+            src/NeatWin.Layout/Reference
+            tests/LayoutModel
+      - name: Build previous layout model
+        if: github.event_name == 'pull_request'
+        run: dotnet build .previous-layout/tests/LayoutModel -c Release
       - name: Check recording analysis and replay of learned rules
         if: env.SKIP_RELEASE_TESTS != 'true'
         run: python -B -m unittest discover -s tests/RecordingAnalysis -v
