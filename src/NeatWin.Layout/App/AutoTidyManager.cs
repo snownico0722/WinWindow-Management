@@ -14,10 +14,7 @@ internal sealed class AutoTidyManager : IDisposable
 {
     private const int MoveSizeStartMessage = 0x8000 + 71;
     private const int MoveSizeEndMessage = 0x8000 + 72;
-    private const int PointerReleasedMessage = 0x8000 + 74;
     private const int PointerInputMessage = 0x8000 + 73;
-    private const int PointerApproachResetMessage = 0x8000 + 75;
-    private const int WmXButtonDown = 0x020B;
     private const int GesturePreviewMilliseconds = 48;
     private const int SettledPreviewRefreshMilliseconds = 300;
     private const int DragSampleMilliseconds = 25;
@@ -26,14 +23,12 @@ internal sealed class AutoTidyManager : IDisposable
     private readonly HwndSource _messages;
     private nint Handle => _messages.Handle;
     private readonly NativeMethods.WinEventProc _winEventProc;
-    private readonly NativeMethods.LowLevelMouseProc _mouseProc;
     private readonly DispatcherTimer _dragTimer;
     private readonly DispatcherTimer _predictionTimer;
     private readonly DispatcherTimer _keyboardTimer;
     private readonly nint _eventHook;
-    private nint _mouseHook;
-    private readonly Dictionary<int, (PointerObservation Input, int Generation)> _pointerMessages = [];
-    private int _pointerSequence;
+    private MouseHookThread? _mouse;
+    private bool PendingPointer => _mouse?.HasPending == true;
     private int _predictionGeneration;
     private bool _predictPointer;
     private PointI? _lastPredictionPoint;
@@ -42,7 +37,7 @@ internal sealed class AutoTidyManager : IDisposable
     private bool _trackTaskInput, _previewEnabled, _awaitingPointerUp;
     private bool _disposed;
     private ActiveGesture? _activeGesture;
-    private (nint Window, uint Process, RectI Frame, PointI Pointer, long Tick)? _frameAtPress;
+    private (nint Window, uint Process, RectI Outer, PointI Pointer, long Tick)? _frameAtPress;
     private bool _clipboardListening;
     private uint _lastClipboardSequence;
     private (nint Root, uint Pid, PointI Point, long Tick)? _clientDragStart;
@@ -78,8 +73,6 @@ internal sealed class AutoTidyManager : IDisposable
             0,
             0,
             NativeMethods.WinEventOutOfContext | NativeMethods.WinEventSkipOwnProcess);
-
-        _mouseProc = OnLowLevelMouse;
     }
 
     internal event Action<nint>? GestureStarted;
@@ -127,13 +120,13 @@ internal sealed class AutoTidyManager : IDisposable
     internal bool RefreshPointerPrediction()
     {
         // 布局线程忙时 WM_TIMER 自然合并。普通移动不经过消息投递，也不逐事件命中测试。
-        if (_disposed || !_predictPointer || _mouseHook == 0 || _activeGesture != null || _pointerMessages.Count != 0)
+        if (_disposed || !_predictPointer || !PointerHookAvailable || _activeGesture != null || PendingPointer)
             return false;
         if (NativeWindowActivity.PointerBusy || NativeMethods.GetAsyncKeyState(0x04) < 0 ||
             NativeMethods.GetAsyncKeyState(0x05) < 0 || NativeMethods.GetAsyncKeyState(0x06) < 0)
         {
             // 按下与其投递之间也可能经过提交检查；留住已发布的预测，交给真实左键事件核对。
-            if (_lastPredictionPoint.HasValue && _pointerMessages.Count == 0 && NativeMethods.GetAsyncKeyState(0x01) >= 0)
+            if (_lastPredictionPoint.HasValue && !PendingPointer && NativeMethods.GetAsyncKeyState(0x01) >= 0)
                 ResetPointerApproach();
             return false;
         }
@@ -166,11 +159,12 @@ internal sealed class AutoTidyManager : IDisposable
         UpdatePointerTracking();
     }
 
-    internal bool PointerHookAvailable => _mouseHook != 0;
-    internal bool TaskInputAvailable => _trackTaskInput && _mouseHook != 0;
+    internal bool PointerHookAvailable => _mouse?.Available == true;
+    internal int? PointerThreadId => _mouse?.ThreadId;
+    internal bool TaskInputAvailable => _trackTaskInput && PointerHookAvailable;
     internal bool IsGestureInProgress => _activeGesture != null;
     internal bool IsAvailable => _eventHook != nint.Zero;
-    internal bool PointerTrackingActive => _dragTimer.IsEnabled || _mouseHook != nint.Zero;
+    internal bool PointerTrackingActive => _dragTimer.IsEnabled || PointerHookAvailable;
 
     internal void SetAttentionInput(bool enabled)
     {
@@ -191,13 +185,21 @@ internal sealed class AutoTidyManager : IDisposable
     {
         if (_trackTaskInput || _tracePointer || _restorePointer || _predictPointer)
         {
-            if (_mouseHook == nint.Zero)
-                _mouseHook = NativeMethods.SetWindowsHookEx(NativeMethods.WhMouseLl, _mouseProc, nint.Zero, 0);
+            var source = new MouseHookThread.Subscription(_trackTaskInput, _tracePointer, _predictPointer,
+                _restorePointer, _previewEnabled, _predictionGeneration);
+            if (_mouse is { Available: true }) _mouse.Current = source;
+            else
+            {
+                _mouse?.Dispose();
+                _mouse = new MouseHookThread(Handle, PointerInputMessage, source);
+            }
         }
-        else if (_mouseHook != nint.Zero)
+        else if (_mouse != null)
         {
-            _ = NativeMethods.UnhookWindowsHookEx(_mouseHook);
-            _mouseHook = nint.Zero;
+            _mouse.Dispose();
+            _mouse = null;
+            _frameAtPress = null;
+            _awaitingPointerUp = false;
         }
         bool wantsClipboardAndKeyboard = _trackTaskInput || _tracePointer;
         if (wantsClipboardAndKeyboard && !_clipboardListening && Handle != nint.Zero)
@@ -227,7 +229,7 @@ internal sealed class AutoTidyManager : IDisposable
         }
         if (_activeGesture != null && _previewEnabled) _dragTimer.Start();
         else _dragTimer.Stop();
-        _predictionTimer.IsEnabled = _predictPointer && _mouseHook != 0;
+        _predictionTimer.IsEnabled = _predictPointer && PointerHookAvailable;
     }
 
     internal ManualWindowGesture? LastGesture { get; private set; }
@@ -251,18 +253,13 @@ internal sealed class AutoTidyManager : IDisposable
             _ = NativeMethods.RemoveClipboardFormatListener(Handle);
             _clipboardListening = false;
         }
-        _pointerMessages.Clear();
+        _mouse?.Dispose();
+        _mouse = null;
 
         if (_eventHook != nint.Zero)
         {
             _ = NativeMethods.UnhookWinEvent(_eventHook);
         }
-        if (_mouseHook != nint.Zero)
-        {
-            _ = NativeMethods.UnhookWindowsHookEx(_mouseHook);
-            _mouseHook = nint.Zero;
-        }
-
         _messages.Dispose();
     }
 
@@ -292,86 +289,13 @@ internal sealed class AutoTidyManager : IDisposable
         }
     }
 
-    private nint OnLowLevelMouse(int code, nint message, nint dataPointer)
-    {
-        try
-        {
-            int kind = (int)message;
-            if (!_disposed && code >= NativeMethods.HcAction && _predictPointer && kind == WmXButtonDown)
-                _ = NativeMethods.PostMessage(Handle, PointerApproachResetMessage, _predictionGeneration, 0);
-            if (!_disposed && code >= NativeMethods.HcAction && kind == NativeMethods.WmLButtonUp &&
-                (_activeGesture != null || _awaitingPointerUp))
-                _ = NativeMethods.PostMessage(Handle, PointerReleasedMessage, 0, 0);
-            string? action = kind switch
-            {
-                NativeMethods.WmLButtonDown => "left-down", NativeMethods.WmLButtonUp => "left-up",
-                NativeMethods.WmRButtonDown => "right-down", NativeMethods.WmRButtonUp => "right-up",
-                NativeMethods.WmMButtonDown => "middle-down", NativeMethods.WmMButtonUp => "middle-up",
-                NativeMethods.WmMouseWheel => "wheel", NativeMethods.WmMouseHWheel => "horizontal-wheel",
-                _ => null
-            };
-            if (!_disposed && code >= NativeMethods.HcAction && action != null &&
-                (_trackTaskInput || _tracePointer || _predictPointer ||
-                    _restorePointer && kind is NativeMethods.WmLButtonDown or NativeMethods.WmLButtonUp))
-            {
-                var data = Marshal.PtrToStructure<NativeMethods.MsllHookStruct>(dataPointer);
-                bool injected = (data.Flags & NativeMethods.MouseInputInjected) != 0;
-                if (injected)
-                {
-                    if (kind == NativeMethods.WmLButtonDown) _frameAtPress = null;
-                    if (_predictPointer)
-                        _ = NativeMethods.PostMessage(Handle, PointerApproachResetMessage, _predictionGeneration, 0);
-                    if (_trackTaskInput || _tracePointer)
-                        return NativeMethods.CallNextHookEx(_mouseHook, code, message, dataPointer);
-                }
-                var hit = NativeMethods.WindowFromPoint(data.Point);
-                var root = hit == 0 ? 0 : NativeMethods.GetAncestor(hit, NativeMethods.GaRoot);
-                var foreground = NativeMethods.GetForegroundWindow();
-                bool wheel = kind is NativeMethods.WmMouseWheel or NativeMethods.WmMouseHWheel;
-                var target = wheel && !NativeMethods.ScrollsInactiveWindows() ? foreground : root;
-                NativeMethods.GetWindowThreadProcessId(target, out uint pid);
-                long now = Environment.TickCount64;
-                long tick = now - unchecked((uint)now - data.Time);
-                PointI point = new(data.Point.X, data.Point.Y);
-                if (_previewEnabled && kind == NativeMethods.WmLButtonDown)
-                {
-                    // The native move-start event may reach us after the frame has already moved.
-                    // Capture only the clicked frame here and use it only for a matching native start.
-                    _frameAtPress = !injected && pid != 0 && pid != Environment.ProcessId &&
-                        WindowManager.TryGetVisualRect(target, out var frame) ? (target, pid, frame, point, tick) : null;
-                }
-                var input = new PointerObservation(action, target, pid, hit, foreground, point,
-                    wheel ? unchecked((short)(data.MouseData >> 16)) : null, tick);
-                // WH_MOUSE_LL 内保持轻量。用仅本线程可解析的序号投递，窗口销毁后不重新命中测试。
-                int id = unchecked(++_pointerSequence);
-                if (NativeMethods.PostMessage(Handle, PointerInputMessage, id, 0))
-                    _pointerMessages[id] = (input, !injected && _predictPointer ? _predictionGeneration : -1);
-            }
-        }
-        catch
-        {
-            // Never let a managed exception escape a global low-level hook.
-        }
-
-        return NativeMethods.CallNextHookEx(_mouseHook, code, message, dataPointer);
-    }
-
     private nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         switch (message)
         {
-            case PointerApproachResetMessage:
-                handled = true;
-                if (!_disposed && _predictPointer && (int)wParam == _predictionGeneration) ResetPointerApproach();
-                return 0;
             case MoveSizeStartMessage:
                 handled = true;
                 BeginGesture(wParam, unchecked((uint)(int)lParam));
-                return 0;
-            case PointerReleasedMessage:
-                handled = true;
-                _awaitingPointerUp = false;
-                GesturePointerReleased?.Invoke();
                 return 0;
             case MoveSizeEndMessage:
                 handled = true;
@@ -383,10 +307,28 @@ internal sealed class AutoTidyManager : IDisposable
                 return 0;
             case PointerInputMessage:
                 handled = true;
-                if (_disposed || !_pointerMessages.Remove((int)wParam, out var queued)) return 0;
+                if (_disposed || _mouse == null || !_mouse.Take((int)wParam, out var queued)) return 0;
                 var input = queued.Input;
+                var source = queued.Source;
+                if (input.Kind == "left-up" && (_activeGesture != null || _awaitingPointerUp))
+                {
+                    _awaitingPointerUp = false;
+                    GesturePointerReleased?.Invoke();
+                }
+                if (source.Generation != _predictionGeneration) return 0;
+                if (input.Kind == "left-down")
+                {
+                    _frameAtPress = _previewEnabled && queued.PressOuter is { } outer
+                        ? (input.Target, input.TargetPid, outer, input.Point, input.Tick) : null;
+                }
+                bool predict = source.Predict && _predictPointer;
+                if (queued.Injected || input.Kind == "x-down")
+                {
+                    if (predict) ResetPointerApproach();
+                    if (input.Kind == "x-down" || source.Attention || source.Trace) return 0;
+                }
                 _lastPointerHardwareTick = Math.Max(_lastPointerHardwareTick, input.Tick);
-                if (_predictPointer && queued.Generation == _predictionGeneration)
+                if (predict && !queued.Injected)
                 {
                     // 先核对按下时捕获的根窗与原始事件时刻，再向其他订阅者报告普通输入。
                     if (input.Kind == "left-down")
@@ -396,8 +338,11 @@ internal sealed class AutoTidyManager : IDisposable
                     }
                     else if (input.Kind != "left-up") ResetPointerApproach();
                 }
-                if (_restorePointer && input.Kind is "left-down" or "left-up") RestorePointer?.Invoke(input);
-                if (_tracePointer || _trackTaskInput) PointerObserved?.Invoke(input);
+                if (source.Restore && _restorePointer && input.Kind is "left-down" or "left-up") RestorePointer?.Invoke(input);
+                // 观察期间切换开关时，已排队的输入不能进入新开的记录或学习链。
+                bool attention = source.Attention && _trackTaskInput;
+                if (!attention && !(source.Trace && _tracePointer)) return 0;
+                PointerObserved?.Invoke(input);
                 if (input.Kind == "left-down")
                 {
                     _clientDragStart = _activeGesture == null && input.Target != 0 && input.TargetPid != 0 &&
@@ -427,7 +372,7 @@ internal sealed class AutoTidyManager : IDisposable
                 }
                 if (input.Target == 0 || AutomationGuard.IsUtility(input.Target)) return 0;
                 // 松开是诊断证据，不能重复增加注意力。诊断单独开启时也不能给布局授权。
-                if (_trackTaskInput && input.Kind is not ("left-up" or "right-up" or "middle-up") && input.TargetPid != 0)
+                if (attention && input.Kind is not ("left-up" or "right-up" or "middle-up") && input.TargetPid != 0)
                 {
                     NativeMethods.GetWindowThreadProcessId(input.Target, out uint currentPid);
                     if (currentPid == input.TargetPid)
@@ -457,7 +402,14 @@ internal sealed class AutoTidyManager : IDisposable
         if (_frameAtPress is { } press && press.Window == hwnd && press.Process == pid &&
             started - press.Tick is >= 0 and <= 2000)
         {
-            rect = press.Frame;
+            // 移动事件到达时位置可能已变。用同窗当前的边框间距还原按下时的可见框。
+            if (WindowManager.TryGetRect(hwnd, out var outer) && !outer.IsEmpty)
+            {
+                var start = RectI.FromEdges(press.Outer.Left + (rect.Left - outer.Left),
+                    press.Outer.Top + (rect.Top - outer.Top), press.Outer.Right + (rect.Right - outer.Right),
+                    press.Outer.Bottom + (rect.Bottom - outer.Bottom));
+                if (!start.IsEmpty) rect = start;
+            }
             first = press.Pointer;
         }
         _frameAtPress = null;
@@ -583,7 +535,7 @@ internal sealed class AutoTidyManager : IDisposable
         long inputTick = now - age;
         // 输入时钟未标注设备类型。只把稳定前台期间未被指针解释的短时输入留给保护逻辑。
         if (cursorMoved || advance <= 0 || age > _keyboardTimer.Interval.TotalMilliseconds * 2 ||
-            _pointerMessages.Count != 0 || NativeWindowActivity.PointerBusy ||
+            PendingPointer || NativeWindowActivity.PointerBusy ||
             Math.Abs(inputTick - _lastPointerHardwareTick) <= 48) return;
         if (fg == 0 || AutomationGuard.IsUtility(fg) || NativeWindowActivity.IsShellForeground(fg)) return;
         var root = NativeMethods.GetAncestor(fg, NativeMethods.GaRoot);

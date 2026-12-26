@@ -151,10 +151,23 @@ public sealed class ReviewFixTests
             Assert.True(manager.IsAvailable);
             manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
+            int worker = Assert.IsType<int>(manager.PointerThreadId);
+            Assert.NotEqual(Environment.CurrentManagedThreadId, worker);
             manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
+            manager.SetPointerObservation(true);
             manager.SetAttentionInput(false);
+            Assert.Equal(worker, manager.PointerThreadId);
+            Assert.True(manager.PointerHookAvailable);
+            Assert.False(manager.TaskInputAvailable);
+            manager.SetPointerObservation(false);
             Assert.False(manager.PointerTrackingActive);
+            Assert.Null(manager.PointerThreadId);
+            manager.SetPointerPrediction(true);
+            Assert.True(manager.PointerHookAvailable);
+            Assert.NotEqual(worker, manager.PointerThreadId);
+            manager.SetPointerPrediction(false);
+            Assert.False(manager.PointerHookAvailable);
             Assert.True(manager.IsAvailable);
         });
     }
