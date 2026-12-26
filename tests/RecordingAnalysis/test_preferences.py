@@ -300,3 +300,29 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(set(replay["Comparison"]["Sessions"]), {"s3"})
             measured = replay.get("RuleCoverage", []) + replay.get("PendingRules", [])
             self.assertEqual({r["Field"] for r in measured}, {"RolePairs", "Scenes"})
+
+    def test_unseen_pair_moves_toward_the_manual_side_in_engine(self):
+        # 首次遇到的编辑窗从左侧挡住阅读窗。只提供角色选择，观察右侧手摆能否跨应用复现。
+        rows = [trial(i, kind="keep", roles=True) for i in range(4)]
+        for item in rows:
+            plan, adj = item["plans"], item["adjustments"]
+            plan["Before"]["Windows"][0]["Rect"]["X"] = adj["Start"]["X"] = 80
+            adj["End"]["X"] = 900
+            for frame in (plan["Before"], plan["Actual"], adj["StartContext"], adj["EndContext"],
+                          adj["SettledContext"], item["activity"]["Frame"]):
+                frame["Windows"][1]["Rect"]["X"] = 180
+            plan["Groups"][0]["AxisCoverage"][0].update(Generated=[80], Feasible=[80])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "roles.zip"
+            write_archive(path, rows)
+            result = analysis.propose([path])
+            rules = result["CompiledRules"]
+            self.assertEqual(rules["Pairs"] + rules["AppSlots"] + rules["Scenes"], [])
+            self.assertEqual(rules["RolePairs"][0]["FirstSide"], "right")
+            replay = analysis.replay_proposal([path], result, self.model_command())
+            checks = replay.get("RuleCoverage", []) + replay.get("PendingRules", [])
+            change = replay["Comparison"]["Sessions"]["s3"]["Assumptions"]["resizable"]["Requests"][0]
+            print(f"Role transfer on unseen pair: {checks}, moves={change['ChangedTargets']}")
+            self.assertEqual(replay["Status"], "passed")
+            self.assertEqual(checks[0]["Measured"], {"Relation": 1})
+            self.assertLess(checks[0]["HeldRequests"][0]["WorstDelta"], 0)

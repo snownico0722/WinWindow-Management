@@ -2825,11 +2825,11 @@ def main():
     synth.add_argument("--min-evidence", type=int, default=3, help="minimum independent discovery observations per rule (default: 3)")
     synth.add_argument("--rules-output", help="write ready-to-import compiled-rules.json to this file")
     synth.add_argument("--replay-command", action="append", help="one argv item per option, e.g. --replay-command WinWindow.exe --replay-command=--replay")
-    fit = commands.add_parser("fit-mouse", help="fit Version 8 mouse settings using recorded pointer strokes")
+    fit = commands.add_parser("fit-mouse", help="fit mouse settings using recorded pointer strokes")
     fit.add_argument("archives", nargs="+")
     fit.add_argument("--base-rules", help="starting rules to preserve when adding the mouse profile")
     fit.add_argument("--report", help="write split coverage and validation metrics as JSON")
-    fit.add_argument("-o", "--output", required=True, help="write Version 8 compiled-rules.json")
+    fit.add_argument("-o", "--output", required=True, help="write Version 8 or later compiled-rules.json")
     for command in (collect, check, synth):
         command.add_argument("-o", "--output", help="write JSON to this file instead of stdout")
     args = parser.parse_args()

@@ -133,7 +133,7 @@
 
 ### 手势过程、晚于 30 秒的调整与观察空档
 
-离线分析报告的 `Evidence` 描述松手确认状态。即使端点是 `stable`，也要联查同一实例的试摆和 `PriorPlacement`，避免把回拖端点当作正向样本。分析工具不从端点生成个人规则。
+离线分析报告的 `Evidence` 描述松手确认状态。即使端点是 `stable`，也要联查同一实例的试摆和 `PriorPlacement`，避免把回拖端点当作正向样本。仅有端点无法生成个人规则。
 
 开启布局记录后，导出包里的 `gestures-*.jsonl` 保存逐次手势事件。用 `Session + GestureId` 关联同一次手势，用 `WindowId` 关联会话内的窗口实例。按住后原地松开、只动一两个像素、尚未通过稳定性确认的操作也会留下原始记录。窗口在松手前销毁、失去可用状态，或遇到暂停和退出时，已观察到的开始和结束原因可以保留。单有开始事件时，结束状态未知。
 
@@ -361,3 +361,18 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 - 连续回放只在模拟落点不同于历史命令时传播假设坐标。与实际提交不同的候选没有相应的原生回执，不能凭模拟坐标登记为已验证。旧记录缺失回读或发生截断时也保留这种不确定性。SettledSkip 只统计规划器确认跳过搜索的请求，重新比较后仍保留原位不计入。
 - 在 Portfolio.Ballots 的 Sources 查看 horizontal-reading-pair 和 horizontal-reading-pair-fixed-peer。后者保持一扇窗的外框不变，改另一扇的横向位置或宽度。几何去重时多个来源可以指向同一个方案。
 - 候选的 GainThreshold 仍用于和原位比较。删减候选出现 simplification-loses-benefit 表示主窗可读性、返回入口、手势或横向空间的缺额超过删减前的方案。该项有评分可供核对，但本次删减不能采用。
+
+## Smart v3.14 与个人规则 v9
+
+沿用上方的 `propose` 命令。可以一次传入多个 ZIP。脚本优先留出完整的后续会话，单次会话按时间切分。相同请求及重复导出的同一手势只计一次。旧版规则 v1–v8 仍可导入。没有新字段的候选仍用 v8，后续追加鼠标偏好会保留 v9。
+
+| 规则 | 训练依据 | 生效边界 |
+| --- | --- | --- |
+| `Scenes[].WorkspaceEvent` | 只用请求时的开窗、新成员及工作区变化信号，区分 `opening` 和 `ongoing` | 仅限 `workspace`，跳过主动整理、松手锚点、交接和导航。具体的参照窗保护排在前面 |
+| `Weights.Intervention` | 单窗落位后 30 秒内完整拖回会降低介入倾向。经核实保持原位后手动移到当时可行的对应轴会提高介入倾向 | 需要原始手势、可比工作区、回执和明确因果关联。未生成、被否决或未执行搜索的候选不投票 |
+| `Weights.Continuity`、`Reflow`、`Interruption` | 部分回拉提高成本，同向推远降低成本。分别评估位移、缩放和两者一致的整体动作偏好 | 只用用户确实调整且系统刚改变过的轴。单次试摆链、自动化输入、层序变化和多窗提交不支持推断整体动作成本 |
+| `RolePairs[].OnlyWhenPaired` | 以动手前的共同使用和角色为条件。以手动横移后的左右次序、重叠占较窄窗宽的比例为目标。辅助松手取辅助前的落点 | 已确认往返、角色唯一、非置顶且没有所属窗口。支持 `editing`、`reading`、`media`、`game` 等角色。角色规则不含应用选择器 |
+
+在 `PersonalEvidence` 检查发现和留出会话、可归因的请求及人工落点。默认至少需要三次独立发现样本。角色验证要求发现阶段有不同的应用组合，留出阶段有新应用。检查 `AcceptedCandidates` 和 `RejectedCandidates` 的支持度与反例。导入前以 `ReplayValidation.ValidatedRules` 为准。
+
+回放以同一会话、请求、输入指纹及缩放假设配对。对每条新规则再关闭该条重算，核对 `RuleBindings` 或 `SceneEffects`。在 `RuleCoverage[].HeldRequests` 查看相对两组对照中较优者的误差变化 `WorstDelta`。负值表示更接近手动落点。两种缩放假设取较差值，只算一次。角色换边或深度不符在 `RoleConflicts` 中列出。没有改善或测量不足的条目进入 `PendingRules`，剩余组合重新回放。实际减少的拖动次数仍需使用后续真实记录核对。

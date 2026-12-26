@@ -44,6 +44,12 @@ class RecordingAnalysisTests(unittest.TestCase):
                 archive.writestr("pointer-stream-1.jsonl", "\n".join(
                     json.dumps({"Session": sess, "Events": rows(sess)}) for sess in ("s1", "s2")))
             rules, report = analysis.fit_mouse([path])
+            base = Path(directory) / "v9.json"
+            scene = {"Id": "auto-opening", "Trigger": "workspace", "WorkspaceEvent": "opening",
+                     "Weights": {"Intervention": .8}}
+            analysis.write_rules(base, {"Version": 9, "Scenes": [scene]})
+            updated, _ = analysis.fit_mouse([path], base)
+            self.assertEqual((updated["Version"], updated["Scenes"]), (9, [scene]))
         self.assertEqual((rules["Version"], rules["MediaOverlap"]), (8, .23))
         self.assertEqual(report["Split"], "held-out-session")
         self.assertEqual(report["DiscoverySessions"], ["s1"])
