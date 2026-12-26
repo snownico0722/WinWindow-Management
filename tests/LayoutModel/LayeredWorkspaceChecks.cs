@@ -58,7 +58,7 @@ internal static class LayeredWorkspaceChecks
         var fullBenefit = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
         var simpler = fullBenefit with { Interruption = .1 };
         check(IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler) &&
-            !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { InformationLoss = .1 }) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { Goal = fullBenefit.Goal with { Comfort = .4 } }) &&
             !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { HorizontalSpace = .1 }) &&
             !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { Goal = fullBenefit.Goal with { Main = .2 } }) &&
             !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { Goal = fullBenefit.Goal with { Access = .3 } }),

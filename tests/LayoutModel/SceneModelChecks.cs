@@ -32,6 +32,18 @@ internal static class SceneModelChecks
                 null, desktop, context);
             var before = new ReferenceExposure(desktop[2], desktop, "protect-notes", lossLimit);
             var (_, lost) = before.Measure(TaskLayoutSession.Project(desktop, plan), w => w.VisualRect, w => w.ZOrder);
+            foreach (var g in plan.Groups.Where(g => g.Portfolio != null))
+            {
+                var portfolio = g.Portfolio!;
+                foreach (var kind in new[] { "active-boundary-repair", "retain-existing-edges" })
+                {
+                    if (!portfolio.Representatives.TryGetValue(kind, out var index)) continue;
+                    var ballot = portfolio.Ballots[index];
+                    var trace = g.Candidates.Where(c => c.Kind == kind && c.Cost != null && c.Rejection == null).MinBy(c => c.Cost);
+                    Console.WriteLine($"Boundary {kind} {mirrored} {string.Join(" / ", ballot.Frames.Select(i => string.Join(",", portfolio.Rectangles[i])))}");
+                    Console.WriteLine($"Breakdown {trace?.Breakdown}");
+                }
+            }
             check(plan.Groups.Any(g => g.Selected == "active-boundary-repair" ||
                     mirrored && g.Candidates.Any(c => c.Kind == "active-boundary-repair" && c.Cost.HasValue)) &&
                 plan.Groups.SelectMany(g => g.Candidates).Any(c => c.Rejection == "visible-reference:protect-notes") &&
