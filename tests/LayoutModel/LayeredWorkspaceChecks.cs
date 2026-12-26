@@ -55,12 +55,12 @@ internal static class LayeredWorkspaceChecks
         CheckBackgroundBrowser(check);
         CheckHorizontalReading(check);
 
-        var full = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
-        var simpler = full with { Interruption = .1 };
-        check(IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler) &&
-            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { HorizontalSpace = .1 }) &&
-            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { Goal = full.Goal with { Main = .2 } }) &&
-            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { Goal = full.Goal with { Access = .3 } }),
+        var fullBenefit = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
+        var simpler = fullBenefit with { Interruption = .1 };
+        check(IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { HorizontalSpace = .1 }) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { Goal = fullBenefit.Goal with { Main = .2 } }) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(fullBenefit, simpler with { Goal = fullBenefit.Goal with { Access = .3 } }),
             "simplification may remove redundant movement without giving up primary content, access or pair coverage");
 
         var surface = new WorkingSurfaceObjective(1200, 800, 1, .2);
