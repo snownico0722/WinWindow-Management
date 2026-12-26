@@ -351,6 +351,18 @@ internal static class LayoutReplayEngine
         output.WriteLine($"Replayed {seen.Count} distinct requests ({correctedRuns} with post-arrange corrections, mean normalized horizontal release distance={(distanceSamples > 0 ? (totalReleaseDistance / distanceSamples).ToString("F4") : "n/a")}).");
     }
 
+    private static WindowSnapshot ReplayWindow(ObservedWindow w, RectI rect, RectI[] areas) =>
+        new(w.Id, rect, rect, w.WorkArea, Array.IndexOf(areas, w.WorkArea) + 1,
+            default, w.Resizable ?? w.Manageable, w.Foreground, w.Manageable && !w.LocalSurface,
+            w.ZOrder, w.Dpi, IsTopmost: w.Topmost, SurfaceState: w.LocalSurface ? null : w.SurfaceState)
+            { Owner = w.OwnerId };
+
+    // 反事实坐标可以向后传播，历史回执只能为同一份实际请求提供验证。
+    private static bool SameSubmission(IntentLayoutPlan plan, LayoutRunObservation run) =>
+        plan.Moves.Count == run.Targets.Length && plan.Layers.Count == run.Layers.Length &&
+        plan.Moves.All(m => run.Targets.Any(t => t.Id == (int)m.Window.Handle && m.TargetVisualRect == t.Target)) &&
+        plan.Layers.All(l => run.Layers.Any(order => l.FrontToBack.Select(w => (int)w.Handle).SequenceEqual(order)));
+
     private static void RunSessionRollout(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, TextWriter? output = null)
     {
         output ??= Console.Out;
@@ -375,7 +387,7 @@ internal static class LayoutReplayEngine
                     (sessionFilter is not null && run.Session != sessionFilter)) continue;
                 var key = (run.Session, run.RequestId);
                 if (!runs.TryAdd(key, run) && run.Actual != null && runs[key].Actual == null)
-                    runs[key] = runs[key] with { Actual = run.Actual };
+                    runs[key] = run; // 采用完整回执，保留 intervened、失败和最终层序等证据。
             }
         }
 
@@ -385,12 +397,28 @@ internal static class LayoutReplayEngine
             var ordered = sessionGroup.OrderBy(r => r.Before.Time).ToArray();
             var simRects = new Dictionary<int, (RectI Simulated, RectI HistoricalOutcome, RectI WorkArea)>();
             var taskSession = new TaskLayoutSession();
+            LayoutRunObservation? pending = null;
             int totalSteps = 0, settledSkips = 0, totalMoves = 0, propagatedWindows = 0;
             double totalDisplacement = 0;
 
             foreach (var run in ordered)
             {
                 var frame = run.Before;
+                // 同一轮回读之前的切窗，现场尚未确认，回放也不能提前跳过。
+                if (pending?.Actual is { } actual && actual.Time <= frame.Time)
+                {
+                    var monitors = pending.Before.Windows.Select(w => w.WorkArea).Distinct().ToArray();
+                    var observed = actual.Windows.OrderBy(w => w.ZOrder).Select(w => ReplayWindow(w, w.Rect, monitors)).ToArray();
+                    taskSession.CompleteRequest(pending, TaskSurfaces.ResolveLocalRoots(observed));
+                    pending = null;
+                }
+                if (run.Trigger == "automatic-gesture")
+                {
+                    pending = null;
+                    taskSession.CancelVerification();
+                    taskSession.InvalidateExactRepeat();
+                    if (run.Signals is { GestureAnchor: > 0 } gesture) taskSession.Retire(gesture.GestureAnchor);
+                }
                 bool explicitRun = run.Trigger is "explicit" or "explicit-classic" or "explicit-tiling";
                 bool localOpening = run.Trigger == "automatic-opening";
                 if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
@@ -402,16 +430,13 @@ internal static class LayoutReplayEngine
                     var rect = w.Rect;
                     if (run.Trigger != "automatic-gesture" &&
                         simRects.TryGetValue(w.Id, out var prior) && prior.WorkArea == w.WorkArea &&
-                        GesturePreview.Within(w.Rect, prior.HistoricalOutcome, 4))
+                        prior.Simulated != prior.HistoricalOutcome && GesturePreview.Within(w.Rect, prior.HistoricalOutcome, 4))
                     {
                         if (prior.Simulated != w.Rect) propagatedAny = true;
                         rect = prior.Simulated;
                         propagatedWindows++;
                     }
-                    return new WindowSnapshot(w.Id, rect, rect, w.WorkArea, Array.IndexOf(areas, w.WorkArea) + 1,
-                        default, w.Resizable ?? w.Manageable, w.Foreground, w.Manageable && !w.LocalSurface,
-                        w.ZOrder, w.Dpi, IsTopmost: w.Topmost, SurfaceState: w.LocalSurface ? null : w.SurfaceState)
-                        { Owner = w.OwnerId };
+                    return ReplayWindow(w, rect, areas);
                 }).ToArray();
 
                 var desktop = TaskSurfaces.ResolveLocalRoots(rawWindows);
@@ -456,7 +481,11 @@ internal static class LayoutReplayEngine
                 var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
                     LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                 var projected = TaskLayoutSession.Project(desktop, plan);
-                if (taskSession.Requested(desktop, plan, frame.Time, explicitRun, ctx)) taskSession.Verify(projected);
+                if (taskSession.Requested(desktop, plan, frame.Time, explicitRun, ctx))
+                {
+                    pending = run.Actual?.Time >= frame.Time && SameSubmission(plan, run) ? run : null;
+                    taskSession.BindRequest(pending?.RequestId);
+                }
 
                 totalSteps++;
                 if (plan.Moves.Count == 0 && plan.Layers.Count == 0 && (ctx.VerifiedRepeat || ctx.VerifiedTaskRepeat))

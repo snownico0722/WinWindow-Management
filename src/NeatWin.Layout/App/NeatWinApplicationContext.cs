@@ -105,7 +105,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _placementShadow.Retire(handle);
             _taskSession.Retire(handle);
         };
-        _journal = new LayoutRunJournal(_windowManager, _referenceStore, _recorder, snapshotObserver, diagnosticObserver);
+        _journal = new LayoutRunJournal(_windowManager.Capture, _referenceStore, _recorder, snapshotObserver, diagnosticObserver);
         _behaviorMonitor = new(_windowManager, _referenceStore, _settingsStore, _recorder,
             () => _stopping.IsCancellationRequested || _tidyRunning || NativeWindowActivity.PointerBusy, _focus, keepRunning,
             () => AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode),
@@ -946,7 +946,9 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 _undoChanged?.Invoke(true);
             }
             _focus.Submitted(detailed, requestedDesktop, Environment.TickCount64);
-            bool verifyTaskRequest = (reclaimed == 0 || plan.Count != 0 || layerOrders.Count != 0) &&
+            bool verifyTaskRequest = (plan.Count != 0 || layerOrders.Count != 0 ||
+                reclaimed == 0 && proposed.Moves.Count == 0 && proposed.Layers.Count == 0 &&
+                !application.Interrupted && application.Guard == null && application.Failures.Count == 0) &&
                 _taskSession.Requested(requestedDesktop, detailed, DateTimeOffset.UtcNow, explicitSmart, taskContext);
             var requestId = _journal.Record(snapshot, application, trigger, scored, proposed, scored, recordedContext,
                 effectiveOptions.SmartStrength, fullDesktop, allowPlacementReplan,
@@ -1078,12 +1080,10 @@ internal sealed class NeatWinApplicationContext : IDisposable
 
     private void OnLayoutVerified(LayoutRunObservation observation, IReadOnlyList<WindowSnapshot> snapshot)
     {
-        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening") ||
-            observation.Actual is null) return;
-        if (observation.Outcome == "observed-match")
-            _taskSession.VerifyRequest(observation.RequestId, _surfaces.PrepareForLayout(snapshot));
-        else _taskSession.CancelVerification(observation.RequestId);
-        if (observation.Outcome == "intervened") return;
+        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening")) return;
+        _taskSession.CompleteRequest(observation, observation.Outcome is "observed-match" or "kept-original"
+            ? _surfaces.PrepareForLayout(snapshot) : []);
+        if (observation.Actual is null || observation.Outcome == "intervened") return;
         if (observation.SubmissionFailures is { Length: > 0 } refused)
         {
             var errors = string.Join(", ", refused.Select(f => f.Win32Error).Distinct());

@@ -172,6 +172,53 @@ public sealed class ReviewFixTests
         });
     }
 
+    [Fact]
+    public void JournalSettlesOnlyAnObservedUnchangedKeep()
+    {
+        RunSta(() =>
+        {
+            string path = Directory.CreateTempSubdirectory().FullName;
+            try
+            {
+                WindowSnapshot[] before = [W(1, new(0, 80, 1270, 1200)), W(2, new(1270, 80, 1290, 1200))];
+                var ctx = new TaskLayoutContext(Focus: new(1, 2, 3)) { IsWorkspaceObservation = true, AllowGestureAssist = false };
+                var keep = new IntentLayoutPlan([], [], [new([1, 2], "keep", 0, [])]);
+                var session = new TaskLayoutSession();
+                WindowSnapshot[]? actual = before;
+                using var journal = new LayoutRunJournal(() => actual ?? throw new IOException(), new(path));
+                string? outcome = null;
+                journal.Completed += (receipt, frames) =>
+                {
+                    outcome = receipt.Outcome;
+                    session.CompleteRequest(receipt, frames);
+                };
+                void Request(string expected, bool intervened = false, IntentLayoutPlan? proposal = null)
+                {
+                    Assert.True(session.Requested(before, keep, DateTimeOffset.UtcNow, context: ctx));
+                    outcome = null;
+                    var request = journal.Record(before, new(keep, []), "automatic-workspace", proposal: proposal ?? keep);
+                    Assert.NotNull(request);
+                    session.BindRequest(request);
+                    if (intervened) journal.MarkGesture(2);
+                    Assert.False(session.PreserveVerifiedTask(before, ctx).VerifiedTaskRepeat);
+                    journal.CompleteDue(Environment.TickCount64 + 601);
+                    Assert.Equal(expected, outcome);
+                }
+                Request("intervened", intervened: true);
+                Request("no-submission", proposal: new([new(before[0], new(30, 80, 1240, 1200))], [], []));
+                actual = null;
+                Request("verification-error");
+                actual = [before[0], before[1] with { VisualRect = before[1].VisualRect with { Width = 1289 } }];
+                Request("kept-original");
+                actual = before;
+                Request("kept-original");
+                var flipped = before.Select(w => w with { IsForeground = !w.IsForeground, ZOrder = 3 - w.ZOrder }).ToArray();
+                Assert.True(session.PreserveVerifiedTask(flipped, ctx with { Focus = new(2, 1, 4) }).VerifiedTaskRepeat);
+            }
+            finally { Directory.Delete(path, recursive: true); }
+        });
+    }
+
     private static void RunSta(Action action)
     {
         Exception? failure = null;

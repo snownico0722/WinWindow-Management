@@ -565,6 +565,23 @@ public sealed class TaskLayoutSession
         _pendingRequest = null;
     }
 
+    // 日志的 kept-original 只描述“没有提交”。先确认这是规划器主动保留的请求，
+    // 再让 Verify 用零像素容差检查同一批窗口和实际可读性。失败或中断不能变成可复用的任务。
+    internal void CompleteRequest(LayoutRunObservation receipt, IReadOnlyList<WindowSnapshot> actual)
+    {
+        if (_pendingRequest != receipt.RequestId) return;
+        bool submitted = receipt.Targets.Length != 0 || receipt.Layers.Length != 0;
+        bool eligible = receipt.Actual is { Truncated: false } && !receipt.Before.Truncated &&
+            receipt.SubmitGuard == null && receipt.SubmissionFailures is not { Length: > 0 } &&
+            (submitted
+                ? _pending != null && receipt.Outcome == "observed-match" &&
+                    (receipt.MinimizeTarget == null || receipt.MinimizeVerified == true)
+                : _pending == null && _pendingTask != null && receipt.Outcome == "kept-original" &&
+                    receipt.MinimizeTarget == null && receipt.Proposal is not ({ Targets.Length: > 0 } or { Layers.Length: > 0 }));
+        if (eligible) VerifyRequest(receipt.RequestId, actual);
+        else CancelVerification(receipt.RequestId);
+    }
+
     public void Invalidate() { CancelVerification(); _verified = null; _settledTasks.Clear(); }
 
     internal void Retire(nint handle)

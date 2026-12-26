@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.Json;
 using NeatWin.Core;
 
 internal static class AttentionWorkspaceChecks
@@ -5,6 +7,7 @@ internal static class AttentionWorkspaceChecks
     internal static void Run(Action<bool, string> check)
     {
         VerifiedTaskChecks(check);
+        ReplayKeepChecks(check);
         var area = new RectI(1920, 0, 1920, 1040);
         WindowSnapshot Window(int id, int x, int y, int width, int height) =>
             new(id, new(area.Left + x, y, width, height), new(area.Left + x, y, width, height),
@@ -371,6 +374,53 @@ internal static class AttentionWorkspaceChecks
             OcclusionMetrics.Measure(scarce[1], [scarce[0]], 96).AccessWidth >= 96,
             "when three reading surfaces cannot fit, preserve usable app frames and a reachable reference");
 
+    }
+
+    private static void ReplayKeepChecks(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        var left = new ObservedWindow(1, new(0, 0, 960, 1080), area, 96, 0, true, false, true, 1);
+        var right = left with { Id = 2, Rect = left.Rect with { X = 960 }, Foreground = false, ZOrder = 1 };
+        var frame = new WorkspaceFrame(DateTimeOffset.UnixEpoch, [left, right]);
+        var actual = frame with { Time = frame.Time.AddMilliseconds(600) };
+        var first = new LayoutRunObservation(LayoutRunObservation.CurrentVersion, "keep", "a", "automatic-workspace",
+            frame, [], [], [new([1, 2], "keep", 0, [])], null, "kept-original", [],
+            Signals: new(1, 2, 4, "recent-switch-pair", [], [], Attention: new(), WorkspaceCause: "Focus"));
+        var path = Path.Combine(Path.GetTempPath(), $"keep-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(zip.CreateEntry("plans-keep.jsonl").Open()))
+            {
+                void Scenario(string name, WorkspaceFrame? receipt, string outcome = "kept-original")
+                {
+                    var request = first with { Session = name };
+                    writer.WriteLine(JsonSerializer.Serialize(request));
+                    if (receipt != null)
+                        writer.WriteLine(JsonSerializer.Serialize(request with { Actual = receipt, Outcome = outcome }));
+                    writer.WriteLine(JsonSerializer.Serialize(request with { RequestId = "b",
+                        Before = frame with { Time = frame.Time.AddSeconds(1),
+                            Windows = [right with { Foreground = true, ZOrder = 0 }, left with { Foreground = false, ZOrder = 1 }] },
+                        Signals = first.Signals! with { Main = 2, Companion = 1 } }));
+                }
+                Scenario("verified", actual);
+                Scenario("late", actual with { Time = frame.Time.AddSeconds(2) });
+                Scenario("missing", null);
+                Scenario("truncated", actual with { Truncated = true });
+                Scenario("changed", actual with { Windows = [left, right with { Rect = right.Rect with { X = 961 } }] });
+                Scenario("intervened", actual, "intervened");
+                Scenario("guarded", actual, "guarded");
+            }
+            using var output = new StringWriter();
+            check(LayoutReplayEngine.RunCli(["--session-rollout", path], output) == 0, "keep receipt rollout executes");
+            var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .Where(row => row.TryGetProperty("RequestId", out var id) && id.GetString() == "b").ToArray();
+            check(rows.Length == 7 && rows.All(row => row.GetProperty("SettledSkip").GetBoolean() ==
+                (row.GetProperty("Session").GetString() == "verified")),
+                "only the timely unchanged observed keep settles the next focus flip, even with duplicate request rows");
+        }
+        finally { File.Delete(path); }
     }
 
     private static void VerifiedTaskChecks(Action<bool, string> check)

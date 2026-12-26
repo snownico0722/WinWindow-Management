@@ -9,7 +9,7 @@ namespace NeatWin.App;
 /// <summary>Requested targets are not evidence of successful placement.</summary>
 internal sealed class LayoutRunJournal : IDisposable
 {
-    private readonly WindowManager _manager;
+    private readonly Func<IReadOnlyList<WindowSnapshot>> _capture;
     private readonly LayoutDiagnosticWriter _writer;
     private readonly Action<LayoutDiagnostic>? _diagnosticObserver;
     internal bool WantsDiagnostic => _recorder?.CanWriteDiagnostics == true || _recorder?.SnapshotWantsGestures?.Invoke() == true;
@@ -65,17 +65,17 @@ internal sealed class LayoutRunJournal : IDisposable
     internal event Action<LayoutRunObservation, IReadOnlyList<WindowSnapshot>>? Completed;
     internal event Action? ReplanAroundBlockedWindow;
     internal WindowPlacementFeedback Feedback { get; } = new();
-    internal LayoutRunJournal(WindowManager manager, IntentReferenceStore store, RecorderSession? recorder = null,
+    internal LayoutRunJournal(Func<IReadOnlyList<WindowSnapshot>> capture, IntentReferenceStore store, RecorderSession? recorder = null,
         Action<LayoutRunObservation>? snapshotObserver = null, Action<LayoutDiagnostic>? diagnosticObserver = null)
     {
-        _manager = manager; _writer = new(store); _recorder = recorder; _diagnosticObserver = diagnosticObserver;
+        _capture = capture; _writer = new(store); _recorder = recorder; _diagnosticObserver = diagnosticObserver;
         _snapshotObserver = snapshotObserver;
         _identity = recorder?.Identity ?? new ObservationIdentityTracker();
         _session = recorder?.SessionId ?? Guid.NewGuid().ToString("N");
         _timer.Tick += OnTick;
     }
 
-    private void OnTick(object? sender, EventArgs e) => CompleteDue();
+    private void OnTick(object? sender, EventArgs e) => CompleteDue(Environment.TickCount64);
 
     internal void MarkGesture(nint handle)
     {
@@ -122,7 +122,7 @@ internal sealed class LayoutRunJournal : IDisposable
             bool hasSubmission = targets.Length > 0 || layers.Length > 0 || application.MinimizeRequested != null;
             string outcome = deferred ? "deferred" : application.Guard != null ? "guarded" :
                 refused.Length > 0 ? "submission-failed" : hasSubmission ? "requested-not-yet-verified" :
-                execution?.Length > 0 ? "no-submission" : "kept-original";
+                proposal is { Moves.Count: > 0 } or { Layers.Count: > 0 } ? "no-submission" : "kept-original";
             if (stageTiming != null)
                 stageTiming = stageTiming with { SnapshotObservationMs = System.Diagnostics.Stopwatch.GetElapsedTime(diagnosticStarted).TotalMilliseconds };
 
@@ -193,13 +193,13 @@ internal sealed class LayoutRunJournal : IDisposable
         }));
     }
 
-    private void CompleteDue()
+    internal void CompleteDue(long now)
     {
-        foreach (var pending in _pending.Where(p => Environment.TickCount64 - p.Tick >= 600).ToArray())
+        foreach (var pending in _pending.Where(p => now - p.Tick >= 600).ToArray())
         {
             try
             {
-                var snapshot = _manager.Capture();
+                var snapshot = _capture();
                 var current = snapshot.ToDictionary(w => w.Handle);
                 var frame = _recorder?.Capture(snapshot) ?? _identity.Capture(snapshot);
                 var requested = pending.Observation;
@@ -285,7 +285,7 @@ internal sealed class LayoutRunJournal : IDisposable
             catch { Missing(pending, "verification-error"); }
             _pending.Remove(pending);
         }
-        if (_followup is { } followup && Environment.TickCount64 - followup.Started >= FollowupWindowMs)
+        if (_followup is { } followup && now - followup.Started >= FollowupWindowMs)
             EndFollowup("window-complete");
         if (_pending.Count == 0 && _followup == null) _timer.Stop();
     }
@@ -334,6 +334,8 @@ internal sealed class LayoutRunJournal : IDisposable
                 Layer = e.Layer == "submitted" ? "verification-missing" : e.Layer,
             }).ToArray() };
         if (pending.Recorded) TryAppend(observation, pending.Epoch, pending.Baseline);
+        // 未能回读也要结束对应的会话等待，避免下一次纯保留始终无法登记。
+        Completed?.Invoke(observation, []);
         _snapshotObserver?.Invoke(observation);
     }
 
