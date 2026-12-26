@@ -449,22 +449,27 @@ internal static class AttentionWorkspaceChecks
             using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
             using (var writer = new StreamWriter(zip.CreateEntry("plans-keep.jsonl").Open()))
             {
-                void Scenario(string name, WorkspaceFrame? receipt, string outcome = "kept-original")
+                void Scenario(string name, WorkspaceFrame? receipt, string outcome = "kept-original",
+                    ObservedWindow? next = null, bool reconsider = false)
                 {
                     var request = first with { Session = name };
                     writer.WriteLine(JsonSerializer.Serialize(request));
                     if (receipt != null)
                         writer.WriteLine(JsonSerializer.Serialize(request with { Actual = receipt, Outcome = outcome }));
                     writer.WriteLine(JsonSerializer.Serialize(request with { RequestId = "b",
+                        Rules = reconsider ? new(Version: 8, Scenes: [new("compare", "workspace", ReconsiderSettled: true)]) : null,
                         Before = frame with { Time = frame.Time.AddSeconds(1),
-                            Windows = [right with { Foreground = true, ZOrder = 0 }, left with { Foreground = false, ZOrder = 1 }] },
+                            Windows = [(next ?? right) with { Foreground = true, ZOrder = 0 }, left with { Foreground = false, ZOrder = 1 }] },
                         Signals = first.Signals! with { Main = 2, Companion = 1 } }));
                 }
                 Scenario("verified", actual);
+                Scenario("reconsider", actual, reconsider: true);
+                Scenario("changed-later", actual, next: right with { Rect = right.Rect with { X = 961 } });
                 Scenario("late", actual with { Time = frame.Time.AddSeconds(2) });
                 Scenario("missing", null);
                 Scenario("truncated", actual with { Truncated = true });
-                Scenario("changed", actual with { Windows = [left, right with { Rect = right.Rect with { X = 961 } }] });
+                var shifted = right with { Rect = right.Rect with { X = 961 } };
+                Scenario("changed", actual with { Windows = [left, shifted] }, next: shifted);
                 Scenario("intervened", actual, "intervened");
                 Scenario("guarded", actual, "guarded");
             }
@@ -473,9 +478,11 @@ internal static class AttentionWorkspaceChecks
             var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
                 .Where(row => row.TryGetProperty("RequestId", out var id) && id.GetString() == "b").ToArray();
-            check(rows.Length == 7 && rows.All(row => row.GetProperty("SettledSkip").GetBoolean() ==
+            check(rows.Length == 9 && rows.All(row => row.GetProperty("SettledSkip").GetBoolean() ==
                 (row.GetProperty("Session").GetString() == "verified")),
                 "only the timely unchanged observed keep settles the next focus flip, even with duplicate request rows");
+            check(rows.All(row => !row.GetProperty("PropagatedState").GetBoolean()),
+                "the same keep command cannot overwrite even one pixel of measured change during or after verification");
         }
         finally { File.Delete(path); }
     }

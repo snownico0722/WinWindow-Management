@@ -32,26 +32,34 @@ internal static class SceneModelChecks
                 null, desktop, context);
             var before = new ReferenceExposure(desktop[2], desktop, "protect-notes", lossLimit);
             var (_, lost) = before.Measure(TaskLayoutSession.Project(desktop, plan), w => w.VisualRect, w => w.ZOrder);
-            foreach (var g in plan.Groups.Where(g => g.Portfolio != null))
+            // 边界修复后仍可省掉纵向平移。逐窗核实修复后的水平分界、尺寸和层序，
+            // 只允许 Y 回到原位，不能拿任意一个没有遮住参照窗的方案冒充修复。
+            bool RetainsRepair(LayoutGroupTrace group)
             {
-                var portfolio = g.Portfolio!;
-                foreach (var kind in new[] { "active-boundary-repair", "retain-existing-edges" })
+                if (group.Selected != "retain-existing-edges" || group.Portfolio is not { } p ||
+                    !p.Representatives.TryGetValue("active-boundary-repair", out int index)) return false;
+                var repaired = p.Ballots[index];
+                var chosen = p.Ballots[p.Selected];
+                if (!repaired.Eligible || !chosen.Eligible || !(chosen.Rank <= repaired.Rank) ||
+                    !chosen.Order.SequenceEqual(repaired.Order)) return false;
+                bool restored = false;
+                for (int i = 0; i < group.Handles.Length; i++)
                 {
-                    if (!portfolio.Representatives.TryGetValue(kind, out var index)) continue;
-                    var ballot = portfolio.Ballots[index];
-                    var trace = g.Candidates.Where(c => c.Kind == kind && c.Cost != null && c.Rejection == null).MinBy(c => c.Cost);
-                    Console.WriteLine($"Boundary {kind} {mirrored} {string.Join(" / ", ballot.Frames.Select(i => string.Join(",", portfolio.Rectangles[i])))}");
-                    Console.WriteLine($"Breakdown {trace?.Breakdown}");
+                    var full = p.Rectangles[repaired.Frames[i]];
+                    var final = p.Rectangles[chosen.Frames[i]];
+                    if (full.SequenceEqual(final)) continue;
+                    int y = desktop.Single(w => w.Handle == group.Handles[i]).VisualRect.Y;
+                    if (full[1] == y || final[1] != y || full[0] != final[0] || full[2] != final[2] || full[3] != final[3])
+                        return false;
+                    restored = true;
                 }
+                return restored;
             }
-            check(plan.Groups.Any(g => g.Selected == "active-boundary-repair" ||
-                    mirrored && g.Candidates.Any(c => c.Kind == "active-boundary-repair" && c.Cost.HasValue)) &&
+            check(plan.Groups.Any(g => g.Selected == "active-boundary-repair" || RetainsRepair(g) ||
+                    mirrored && g.Candidates.Any(c => c.Kind == "active-boundary-repair" && c.Cost.HasValue && c.Rejection == null)) &&
                 plan.Groups.SelectMany(g => g.Candidates).Any(c => c.Rejection == "visible-reference:protect-notes") &&
                 lost <= lossLimit + 1e-9,
-                $"boundary retraction rescues a feasible compact arrangement while protecting the reference (mirrored={mirrored}, " +
-                $"selected={string.Join(",", plan.Groups.Select(g => g.Selected))}, lost={lost:F4}, " +
-                $"costs={string.Join(",", plan.Groups.SelectMany(g => g.Candidates).Where(c => c.Cost.HasValue && c.Rejection == null)
-                    .GroupBy(c => c.Kind).OrderBy(s => s.Min(t => t.Cost)).Select(s => $"{s.Key}={s.Min(t => t.Cost):F5}"))})");
+                $"boundary retraction rescues a feasible compact arrangement while protecting the reference (mirrored={mirrored})");
         }
     }
 
