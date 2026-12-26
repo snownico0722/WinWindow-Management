@@ -465,7 +465,7 @@ public sealed class AutomaticLayoutScheduler
 
 internal static class LayoutDispatch
 {
-    internal const string ModelVersion = "Smart v3.12";
+    internal const string ModelVersion = "Smart v3.13";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)

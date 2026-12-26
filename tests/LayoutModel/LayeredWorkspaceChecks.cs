@@ -55,6 +55,14 @@ internal static class LayeredWorkspaceChecks
         CheckBackgroundBrowser(check);
         CheckHorizontalReading(check);
 
+        var full = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
+        var simpler = full with { Interruption = .1 };
+        check(IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { HorizontalSpace = .1 }) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { Goal = full.Goal with { Main = .2 } }) &&
+            !IntentLayoutPlanner.PreservesWorkspaceBenefit(full, simpler with { Goal = full.Goal with { Access = .3 } }),
+            "simplification may remove redundant movement without giving up primary content, access or pair coverage");
+
         var surface = new WorkingSurfaceObjective(1200, 800, 1, .2);
         var screen = new RectI(0, 0, 1920, 1080);
         var background = new RectI(560, 50, 1200, 800);
@@ -97,6 +105,34 @@ internal static class LayeredWorkspaceChecks
                 arranged.Sum(r => r.Width) < crowded.Sum(w => w.VisualRect.Width) &&
                 arranged.Zip(crowded).All(p => p.First.Height >= p.Second.VisualRect.Height),
                 $"two jointly read windows use both sides and give up excess width first (mirrored={mirror})");
+
+            static bool OffersWidthPair(IntentLayoutPlan result) => result.Groups.Any(g =>
+                g.Portfolio?.Ballots.Any(b => b.Sources.Contains("horizontal-reading-pair")) == true);
+            var bothActive = context with { PairHints = null };
+            var justSwitching = bothActive with
+            {
+                Attention = new Dictionary<nint, LayoutAttention> { [1] = new(1, .8, .8, 0, true), [2] = new(.9, .8, 0, 0, false) }
+            };
+            check(OffersWidthPair(Plan(crowded, bothActive)) && !OffersWidthPair(Plan(crowded, justSwitching)) &&
+                !OffersWidthPair(Plan(crowded, context with { PairHints = [new(1, 2, TaskRelation.Alternating)] })) &&
+                !OffersWidthPair(Plan(crowded, context with { LocalPlacementWindow = 1 })),
+                $"strong two-sided input can recover a crowded pair without recruiting a switched or restricted peer (mirrored={mirror})");
+
+            var priorSide = mirror ? "opening-resident-left" : "opening-resident-right";
+            var opening = context with { Focus = new(1, 2, 0, priorSide), FirstPlacementWindow = 1 };
+            var firstPlan = Plan(crowded, opening);
+            var resident = TaskLayoutSession.Project(crowded, firstPlan)[1].VisualRect;
+            check(OffersWidthPair(firstPlan) && AttentionLayout.HorizontalSide(resident, area) == (mirror ? -1 : 1),
+                $"an opening with independent shared reading evidence respects the resident side (mirrored={mirror})");
+
+            WindowSnapshot[] resized = [Window(1, new(0, 72, 830, 840)), Window(2, new(585, 80, 1290, 855))];
+            var release = new ManualWindowGesture(1, Window(1, new(0, 72, 700, 840)).VisualRect, resized[0].VisualRect,
+                area, ManualGestureKind.Resize, [], 280, 80) { ProcessId = 1 };
+            var released = Plan(resized, context with { GestureAnchor = 1, RecentGesture = release, IsWorkspaceObservation = false });
+            check(released.Groups.Any(g => g.Portfolio?.Ballots.Any(b => b.Feasible &&
+                    b.Sources.Contains("horizontal-reading-pair-fixed-peer")) == true) &&
+                TaskLayoutSession.Project(resized, released)[0].VisualRect.Width == release.EndRect.Width,
+                $"a width edited at release can stay fixed while the peer takes the available space (mirrored={mirror})");
 
             WindowSnapshot[] fixedWidth = [Window(1, new(0, 50, 1290, 940), false), Window(2, new(470, 80, 1260, 890), false)];
             var fixedPlan = Plan(fixedWidth, context);

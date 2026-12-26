@@ -670,7 +670,8 @@ internal static partial class IntentLayoutPlanner
             var goals = AttentionLayout.Targets(group, groupContext, options.SmartStrength);
             AttentionLayout.SetRestingCenter(group, goals, beforeObstacles, groupContext);
             var task = trace.Task?.Relations ?? InferTask(group, original, groupContext);
-            var demands = trace.Task?.Objectives ?? CompileObjectives(group, task, groupContext, goals);
+            var horizontalPair = options.SmartStrength == SmartTidyStrength.Gentle ? null : HorizontalReadingPair(group, task, goals, groupContext);
+            var demands = trace.Task?.Objectives ?? CompileObjectives(group, task, groupContext, goals, horizontalPair);
             if (!TaskSafe(group, original, c, area, options, groupContext, afterObstacles, goals: goals, objectives: demands)) return false;
             for (var i = 0; i < group.Length; i++)
                 foreach (var obstacle in afterObstacles)
@@ -678,7 +679,6 @@ internal static partial class IntentLayoutPlanner
                         before[i].Intersect(previousObstacleRects.GetValueOrDefault(obstacle.Handle)).Area) return false;
             var hint = new IntentHint((int)Math.Round(8 * group[0].Window.Dpi / 96.0), 0, 0);
             var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray(), context.InteractionCells);
-            var horizontalPair = options.SmartStrength == SmartTidyStrength.Gentle ? null : HorizontalReadingPair(group, task, goals, groupContext);
             var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles,
                 goals, observedExposure, horizontalPair), options.SmartStrength, task);
             var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext,

@@ -62,8 +62,9 @@ internal static partial class IntentLayoutPlanner
     private static TaskEvidence? HorizontalReadingPair(VisibleWindow[] group, TaskEvidence[] relations,
         AttentionTarget[]? goals, TaskLayoutContext context)
     {
-        if (goals == null || context.GeometryOnlyWindow != 0 || context.GestureAnchor != 0 ||
-            context.Focus is not { OpeningResidentLeft: null } focus ||
+        if (goals == null || context.GeometryOnlyWindow != 0 ||
+            context.GestureAnchor != 0 && (!context.AllowGestureAssist || context.ReleaseIntent == null) ||
+            context.Focus is not { } focus ||
             focus.NavigationAncestors is { Length: > 0 } || focus.Navigation is { Length: > 0 }) return null;
         int main = Array.FindIndex(goals, g => g.Role == AttentionRole.Main);
         if (main < 0) return null;
@@ -76,10 +77,15 @@ internal static partial class IntentLayoutPlanner
             var a = group[main].Window;
             var b = group[peer].Window;
             var area = a.WorkArea;
-            // 已在两侧使用的工作面加上近期共同操作，可以继续分宽。单纯来回切换的同侧叠放保持轮用解释。
+            // 原有两栏即使被挤到重叠，也能按两边各自的近期输入恢复分宽。
+            // 仅有切换次数、开窗碰撞或手势都不足以证明在并读。
+            bool activeOnEachSide = AttentionLayout.HorizontalSide(a.VisualRect, area) *
+                AttentionLayout.HorizontalSide(b.VisualRect, area) < 0 &&
+                context.Attention?.GetValueOrDefault(a.Handle)?.Input >= .35 &&
+                context.Attention?.GetValueOrDefault(b.Handle)?.Input >= .35;
             bool usingBothSides = focus.Companion == b.Handle &&
                 (CenterX(a.VisualRect) - CenterX(area)) * (CenterX(b.VisualRect) - CenterX(area)) < 0 &&
-                a.VisualRect.HorizontalOverlapRatio(b.VisualRect) <= OcclusionMetrics.HorizontalInsetFraction &&
+                (activeOnEachSide || a.VisualRect.HorizontalOverlapRatio(b.VisualRect) <= OcclusionMetrics.HorizontalInsetFraction) &&
                 a.VisualRect.VerticalOverlapRatio(b.VisualRect) >= .5 &&
                 context.Attention?.GetValueOrDefault(b.Handle)?.SharedUse >= .35;
             if (relation.Purpose != "read-together" && !(context.ExplicitArrange && group.Length == 2) && !usingBothSides)
@@ -117,8 +123,12 @@ internal static partial class IntentLayoutPlanner
         int first = relation.First, second = relation.Second;
         if (original[first].VerticalOverlapRatio(original[second]) == 0) return;
         var preference = PairPreferenceFor(group[first].Window.Handle, group[second].Window.Handle, context);
-        int left = preference?.Order switch { -1 => first, 1 => second,
-            _ => CenterX(original[first]) <= CenterX(original[second]) ? first : second };
+        // 新窗可能完全盖住旧窗，此时两个中心相同。仍让原来的工作窗留在已观察到的一侧。
+        int left = context.Focus is { OpeningResidentLeft: bool residentLeft } opening &&
+            (group[first].Window.Handle == opening.Companion || group[second].Window.Handle == opening.Companion)
+            ? (group[first].Window.Handle == opening.Companion) == residentLeft ? first : second
+            : preference?.Order switch { -1 => first, 1 => second,
+                _ => CenterX(original[first]) <= CenterX(original[second]) ? first : second };
         int right = left == first ? second : first;
         // 先保尺寸试平移，再把可读目标交给同一投影。已足够的间距不会因美观被收紧。
         Propose(false, gap);
@@ -143,11 +153,16 @@ internal static partial class IntentLayoutPlanner
         if (preference?.Overlap != null) overlap = Math.Min(overlap, allowance);
         if (overlap > 0) Fill(overlap);
 
+        // 刚改过的宽度本轮视为已知量。先把剩余预算交给搭档，避免求出一个违反手势的分界后整案被废弃。
+        bool CanResizeWidth(int i) => goals[i].Movable && goals[i].Resizable &&
+            (group[i].Window.Handle != context.GestureAnchor ||
+                context.ReleaseIntent?.EditedWidth != true && !context.HoldsTextView(group[i].Window));
+
         HorizontalSlot Slot(int i, bool resize, bool fill)
         {
             var g = goals[i];
             int width = original[i].Width;
-            bool canResize = resize && g.Movable && g.Resizable;
+            bool canResize = resize && CanResizeWidth(i);
             int floor = canResize ? Math.Max(1, Math.Max(fill ? sizeFloors[i].Width : context.MinimumSize(group[i].Window.Handle).Width,
                 g.MinimumFrameWidth)) : width;
             int target = canResize ? (fill ? objectives[i].WorkingSurface?.Width ?? g.Width : Math.Max(g.Width, g.FrameWidth)) : width;
@@ -164,12 +179,33 @@ internal static partial class IntentLayoutPlanner
             if (spare > 0)
             {
                 // 用剩余空间补足可伸展的工作面；需求不对称时沿用各自的宽度比例。
-                int leftShare = !l.Movable || !goals[left].Resizable ? 0 : !r.Movable || !goals[right].Resizable ? spare :
+                int leftShare = !CanResizeWidth(left) ? 0 : !CanResizeWidth(right) ? spare :
                     (int)Math.Round(spare * (double)l.PreferredWidth / (l.PreferredWidth + r.PreferredWidth));
-                if (l.Movable && goals[left].Resizable) l = l with { PreferredWidth = l.PreferredWidth + leftShare };
-                if (r.Movable && goals[right].Resizable) r = r with { PreferredWidth = r.PreferredWidth + spare - leftShare };
+                if (CanResizeWidth(left)) l = l with { PreferredWidth = l.PreferredWidth + leftShare };
+                if (CanResizeWidth(right)) r = r with { PreferredWidth = r.PreferredWidth + spare - leftShare };
             }
             Offer(l, r, -overlap, "horizontal-reading-pair");
+            // 完整分宽也要能保住其中一扇的原框。直接求另一扇的剩余空间，
+            // 否则当共同移动不可行时，后面的逐轴删减根本没有可用的起点。
+            if (CanResizeWidth(right))
+            {
+                int x = original[left].Right - overlap;
+                if (x >= area.Left && area.Right - x >= r.MinimumWidth && overlap < Math.Min(original[left].Width, area.Right - x))
+                    WithNeighbourFixed(right, x, area.Right - x);
+            }
+            if (CanResizeWidth(left))
+            {
+                int width = original[right].Left + overlap - area.Left;
+                if (width <= area.Width && width >= l.MinimumWidth && overlap < Math.Min(original[right].Width, width))
+                    WithNeighbourFixed(left, area.Left, width);
+            }
+        }
+
+        void WithNeighbourFixed(int i, int x, int width)
+        {
+            var frames = (RectI[])original.Clone();
+            frames[i] = frames[i] with { X = x, Width = width };
+            candidates.Add(new("horizontal-reading-pair-fixed-peer", frames, order));
         }
 
         void Propose(bool resize, int separation) =>
@@ -178,8 +214,8 @@ internal static partial class IntentLayoutPlanner
         void Offer(HorizontalSlot l, HorizontalSlot r, int separation, string kind)
         {
             var result = PairWidthProjection.Solve(area.Left, area.Right, l, r, separation);
-            if (result is not { } p || (!goals[left].Movable || !goals[left].Resizable) && p.LeftWidth != original[left].Width ||
-                (!goals[right].Movable || !goals[right].Resizable) && p.RightWidth != original[right].Width) return;
+            if (result is not { } p || !CanResizeWidth(left) && p.LeftWidth != original[left].Width ||
+                !CanResizeWidth(right) && p.RightWidth != original[right].Width) return;
             var frames = (RectI[])original.Clone();
             frames[left] = frames[left] with { X = p.LeftX, Width = p.LeftWidth };
             frames[right] = frames[right] with { X = p.RightX, Width = p.RightWidth };

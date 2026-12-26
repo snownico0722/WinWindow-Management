@@ -139,7 +139,7 @@ internal static partial class IntentLayoutPlanner
     }
 
     private static WindowLayoutObjective[] CompileObjectives(VisibleWindow[] windows, TaskEvidence[] relations,
-        TaskLayoutContext context, AttentionTarget[]? goals)
+        TaskLayoutContext context, AttentionTarget[]? goals, TaskEvidence? horizontalPair)
     {
         var joint = new double[windows.Length];
         var parked = new double[windows.Length];
@@ -186,9 +186,10 @@ internal static partial class IntentLayoutPlanner
                 read = Math.Max(read, .55 * profile.JointVisibilityWeight);
                 incidental = false;
             }
+            bool sharesWidth = horizontalPair != null && (i == horizontalPair.First || i == horizontalPair.Second);
             return new WindowLayoutObjective(incidental ? .25 * read : read, peerExposure,
                 incidental ? .5 * ambiguity[i] : ambiguity[i], incidental ? .6 : 0,
-                MotionFor(visible, context, hint, Math.Max(overlay, goals?[i].PlacementStability ?? 0)), surfaces?[i])
+                MotionFor(visible, context, hint, Math.Max(overlay, goals?[i].PlacementStability ?? 0), sharesWidth), surfaces?[i])
                 { Content = content[i] };
         }).ToArray();
     }
@@ -198,7 +199,8 @@ internal static partial class IntentLayoutPlanner
         TaskWindowHint? hint, double stability = 0) =>
         MotionFor(visible, context, hint, stability).Cost(visible.Window.VisualRect, target);
 
-    private static WindowMotionObjective MotionFor(VisibleWindow visible, TaskLayoutContext context, TaskWindowHint? hint, double stability)
+    private static WindowMotionObjective MotionFor(VisibleWindow visible, TaskLayoutContext context, TaskWindowHint? hint,
+        double stability, bool sharesWidth = false)
     {
         var w = visible.Window;
         if (context.Attention == null && !context.IsWorkspaceObservation &&
@@ -216,8 +218,10 @@ internal static partial class IntentLayoutPlanner
         bool initial = context.FirstPlacementWindow == w.Handle || hint?.InitialTextPlacement == true;
         // 自动整理时，后台正文的换行、列宽与控件会随着宽度一起变。切回用户已经摆好的窗口，这项代价仍然存在。
         bool background = !initial && context.IsAutomaticBackground(w);
-        // 后台改宽仍承担额外的一份换行成本。可见内容按原面积计，少露的正文不会因缩窗而消失在分母里。
-        double reflowSensitivity = (reading ? 1.25 : .55) + (background ? 1 : 0);
+        // 仅当两扇工作窗确实需要分宽时，少收一份后台换行成本。普通轮用时缩掉被挡的
+        // 部分并没有多露出内容，仍按原来的两份计价。两种情况都按原面积核算可见收益。
+        double widthCost = !background ? 0 : sharesWidth ? 1 : 2;
+        double reflowSensitivity = (reading ? 1.25 : .55) + widthCost;
         // 松手和首次落位时用户正在重新定位视线；邻窗仍按自身正在承载的任务计价。
         bool placing = initial || context.ReleaseIntent != null && context.AllowGestureAssist && context.GestureAnchor == w.Handle;
         return new(attention + 12 * stability + 1.8 * repeat, reflowSensitivity, repeat,
