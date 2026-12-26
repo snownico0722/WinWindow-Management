@@ -261,7 +261,6 @@ class Recording:
                                    "LayerOrMinimize": bool(row.get("Layers") or row.get("MinimizeTarget") or
                                                           (row.get("Proposal") or {}).get("Layers")),
                                    "WorkspaceEvent": workspace_event(row["Trigger"], signals),
-                                   "Activities": signals.get("Activities"),
                                    "MainId": (row.get("Signals") or {}).get("Main"),
                                    "ObservedChangeEvents": (row.get("Signals") or {}).get("ObservedChangeEvents"),
                                    "OmittedChanges": (row.get("Signals") or {}).get("OmittedChanges"),
@@ -1710,7 +1709,7 @@ def _manual_trial(adj, stages):
     # 两端都要有真实输入边界。辅助松手只看自动摆放前的终点，不能把程序自己的结果喂回去。
     work = adj["StartWorkArea"]
     if (adj["Evidence"] not in ("stable", "assisted-release") or not adj.get("Time")
-            or not normalized(adj["End"], work) or work != adj["EndWorkArea"] or not adj["Dpi"]
+            or not normalized(adj["Start"], work) or not adj["End"] or work != adj["EndWorkArea"] or not adj["Dpi"]
             or not adj.get("GestureId") or not adj["Before"] or not adj["Before"]["Time"]):
         return False
     for stage, frame, expected in (("start", adj["Before"], adj["Start"]), ("release", adj["AtRelease"], adj["End"])):
@@ -1720,6 +1719,7 @@ def _manual_trial(adj, stages):
         win = matching_window(frame, adj["WindowId"])
         if (not win or not win["Manageable"] or win["LocalSurface"] or win["Topmost"] or win["OwnerId"]
                 or event.get("AutomationMarked") is not False or event["Frame"] != expected
+                or event.get("Prior") and event["Prior"] != adj.get("PriorPlacement")
                 or not _near_box(win["Rect"], expected) or event.get("Dpi") != adj["Dpi"] or win["Dpi"] != adj["Dpi"]
                 or win["WorkArea"] != work or event["WorkArea"] != work or not same_display(adj["Before"], frame, work)):
             return False
@@ -1730,7 +1730,8 @@ def _manual_trial(adj, stages):
 def _correction_votes(record, adj, plan):
     link = adj.get("PriorPlacement") or {}
     req, wid, work = adj["AfterRequest"], adj["WindowId"], adj["EndWorkArea"]
-    if (not req or link.get("RequestId") != req or not 0 <= link.get("ElapsedMs", -1) <= 30000
+    if (not req or link.get("RequestId") != req or not isinstance(link.get("ElapsedMs"), int)
+            or not 0 <= link["ElapsedMs"] <= 30000
             or plan.get("Outcome") != "observed-match" or plan["TargetWindowIds"] != [wid]
             or plan["SubmitGuard"] or plan["Failures"] or plan["LayerOrMinimize"]
             or not plan["ActualTime"] or not plan["Time"]):
@@ -1739,7 +1740,8 @@ def _correction_votes(record, adj, plan):
     original, applied = rect(link.get("Before")), rect(link.get("Submitted"))
     if (not _near_box(rect(plan["SubmittedTargets"][0]["Target"]), applied)
             or not _near_box(applied, adj["Start"])
-            or not stamp(plan["Time"]) <= stamp(plan["ActualTime"]) < stamp(adj["Before"]["Time"])):
+            or not stamp(plan["Time"]) <= stamp(plan["ActualTime"]) < stamp(adj["Before"]["Time"])
+            or stamp(adj["Before"]["Time"]) - stamp(plan["ActualTime"]) > timedelta(seconds=30)):
         return {}
     for frame, box in ((before, original), (actual, applied)):
         win = matching_window(frame, wid)
@@ -1815,12 +1817,15 @@ def _role_observation(record, adj, ticks, start):
                 activities[a["Id"]] = a.get("ActivityHint")
     roles = {w["Id"]: _trial_role(w, usage, activities.get(w["Id"])) for w in windows}
     one, two = roles.get(wid), roles.get(peer)
+    counts = Counter(roles.values())
     if (not one or not two or one == two or {one, two} == {"foreground", "companion"}
-            or any(list(roles.values()).count(role) != 1 for role in (one, two))):
+            or counts[one] != 1 or counts[two] != 1):
         return None
+    left, right = adj["End"], matching_window(before, peer)["Rect"]
+    shared = max(0, min(left[0] + left[2], right[0] + right[2]) - max(left[0], right[0]))
     first, second = sorted((one, two))
     return {"Roles": (first, second), "Apps": (edit["App"], edit["Partner"]) if one == first else
-            (edit["Partner"], edit["App"]), "PeerId": peer, "Overlap": min(1., edit["Overlap"]),
+            (edit["Partner"], edit["App"]), "PeerId": peer, "Overlap": shared / max(1, min(left[2], right[2])),
             "Side": "left" if (one == first) == (edit["Order"] < 0) else "right"}
 
 
@@ -1835,6 +1840,7 @@ def _personal_evidence(sessions):
             stages[ev["GestureId"], ev["WindowId"]][ev["Stage"]].append(ev)
         ticks = sorted(record.activity)
         seen, requests = set(), set()
+        trials = Counter(a["TrialFirstGestureId"] or a["GestureId"] for a in record.adjustments.values())
         for adj in sorted((a for a in record.adjustments.values() if a["Time"]), key=lambda a: stamp(a["Time"])):
             wid, gid = adj["WindowId"], adj["GestureId"]
             trial = adj["TrialFirstGestureId"] or gid
@@ -1847,7 +1853,8 @@ def _personal_evidence(sessions):
             plan = record.plans.get(req, {})
             role = _role_observation(record, adj, ticks, events["start"][0]["Tick"])
             votes = {}
-            if plan.get("WorkspaceEvent") and req not in requests:
+            # 试摆链中间的松手不能表示用户拒绝整次介入，最终方向仍可由记录器已归因的轴学习。
+            if plan.get("WorkspaceEvent") and req not in requests and trials[trial] == 1:
                 if miss:
                     # 搜索没有生成或约束已否决的落点，降低门槛也无法选中。
                     dims = [a["Dimension"] for a in miss["Axes"] if a["HistoricalSearch"] == "feasible-not-selected"]
@@ -1858,7 +1865,9 @@ def _personal_evidence(sessions):
             if not votes and not role:
                 continue
             # 只用可归因的原请求核验角色。无回执的纯手摆仍可提供发现集的方向。
-            if req in requests or not plan.get("Time") or stamp(plan["Time"]) >= stamp(adj["Before"]["Time"]):
+            if (req in requests or not plan.get("Time") or stamp(plan["Time"]) >= stamp(adj["Before"]["Time"])
+                    or not miss and (plan["Outcome"] != "observed-match" or plan["SubmitGuard"] or plan["Failures"]
+                                     or (adj.get("PriorPlacement") or {}).get("RequestId") != req)):
                 req = None
             if req:
                 requests.add(req)
@@ -1869,13 +1878,16 @@ def _personal_evidence(sessions):
     return result
 
 
-def _personal_cutoff(samples, proposed, minimum):
+def _personal_cutoff(samples, proposed, minimum, sessions):
     # 优先留整段后续会话。只有一个会话时把切点挪到首个留出请求之前，保证回放能看到该请求。
     if proposed is None or not samples:
         return proposed, None
     ranges = defaultdict(list)
     for s in samples:
         ranges[s["Session"]].extend([stamp(s["BeforeTime"]), stamp(s["Time"])])
+    # 没有纠正动作的请求也属于这一会话。按首个有效反馈切分会遗漏开头的对照请求。
+    for session, times in ranges.items():
+        times.extend(stamp(t) for t in sessions[session].times)
     starts = sorted(min(times) for times in ranges.values())
     gaps = [t for t in starts[1:] if all(min(times) >= t or max(times) < t for times in ranges.values())
             and sum(stamp(s["Time"]) < t for s in samples) >= minimum]
@@ -1890,7 +1902,7 @@ def _held_target(sample, axes):
             "Axes": axes}
 
 
-def _learn_personal(samples, cutoff, minimum, accepted, rejected):
+def _learn_personal(samples, cutoff, minimum, accepted, rejected, known_apps):
     discovery = [s for s in samples if cutoff is None or stamp(s["Time"]) < cutoff]
     held = [s for s in samples if cutoff is not None and stamp(s["BeforeTime"]) >= cutoff]
     targets = []
@@ -1941,11 +1953,11 @@ def _learn_personal(samples, cutoff, minimum, accepted, rejected):
     for s in discovery:
         if s["Role"]:
             roles[s["Role"]["Roles"]].append(s["Role"])
+            known_apps.update(s["Role"]["Apps"])
     for pair, examples in sorted(roles.items()):
         test = [s for s in held if s["Role"] and s["Role"]["Roles"] == pair]
-        combos = {e["Apps"] for e in examples}
-        known = {app for apps in combos for app in apps}
-        transfer = [s for s in test if set(s["Role"]["Apps"]) - known]
+        combos = {frozenset(e["Apps"]) for e in examples}
+        transfer = [s for s in test if set(s["Role"]["Apps"]) - known_apps]
         side, agree = Counter(e["Side"] for e in examples).most_common(1)[0]
         # 左右和叠放深度可以独立成立。深度按较窄窗口归一化，平铺为 0，允许 10% 的手摆误差。
         overlap = round(_quantile(sorted(e["Overlap"] for e in examples), .5), 4)
@@ -2001,7 +2013,7 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
     if len(timeline) >= min_evidence + 1 and holdout_fraction > 0:
         split_idx = max(min_evidence, int(round(len(timeline) * (1.0 - holdout_fraction))))
         cutoff_time = timeline[min(split_idx, len(timeline) - 1)]
-        cutoff_time, split_unit = _personal_cutoff(personal, cutoff_time, min_evidence)
+        cutoff_time, split_unit = _personal_cutoff(personal, cutoff_time, min_evidence, sessions)
         split_idx = bisect_left([stamp(e["SplitTime"]) for e in events], cutoff_time)
         discovery, holdout = events[:split_idx], events[split_idx:]
         holdout_status = "chronological-holdout"
@@ -2199,15 +2211,19 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
         else:
             accepted.append(summary)
 
-    evidence = _learn_personal(personal, cutoff_time, min_evidence, accepted, rejected)
+    known_apps = {app for e in discovery for app in (e["App"], e["Partner"]) if app}
+    evidence = _learn_personal(personal, cutoff_time, min_evidence, accepted, rejected, known_apps)
     evidence["SplitUnit"] = split_unit
     compiled = {"Version": 8}
     fields = {"AppSlot": "AppSlots", "AppPairRule": "Pairs", "LayoutScene": "Scenes", "RolePairRule": "RolePairs"}
     for kind, field in fields.items():
         limit = 32 if field == "RolePairs" else 64
         # 场景按顺序首次命中。通用成本不能挡住更具体的参照窗保护。
-        ranked = sorted((e for e in accepted if e["Kind"] == kind),
-                        key=lambda e: ("WorkspaceEvent" in e["Rule"], -e["HoldoutConfirmations"], -e["DiscoveryCount"]))
+        def rank(e):
+            rule = e["Rule"]
+            broad = any(rule.get(k) in ("foreground", "companion") for k in ("FirstRole", "SecondRole"))
+            return "WorkspaceEvent" in rule or broad, -e["HoldoutConfirmations"], -e["DiscoveryCount"]
+        ranked = sorted((e for e in accepted if e["Kind"] == kind), key=rank)
         if ranked or field != "RolePairs":
             compiled[field] = [e["Rule"] for e in ranked[:limit]]
         for summary in ranked[limit:]:

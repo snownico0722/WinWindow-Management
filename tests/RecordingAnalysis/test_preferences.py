@@ -201,7 +201,6 @@ class PreferenceTests(unittest.TestCase):
 
     def test_personal_threshold_on_independent_workspace_requests(self):
         # 使用与布局引擎门槛测试相同的宽度缺额。合成用户每次都手动恢复，不能用这个对照推算实际误动率。
-        command = self.model_command()
         rows = []
         for i, (recent, shortage) in enumerate([(0, 50)] * 12 + [
                 (recent, shortage) for recent in (0, .5, 1) for shortage in range(12, 81, 2)]):
@@ -224,10 +223,14 @@ class PreferenceTests(unittest.TestCase):
             path = Path(tmp) / "changes.zip"
             write_archive(path, rows)
             result = analysis.propose([path])
-            self.assertEqual(result["PersonalEvidence"]["Holdout"], 105)
+            # 每档的 12、14、16、18 像素低于 1% 工作区宽度。仍需回放，不能当作拒绝票。
+            self.assertEqual(result["PersonalEvidence"]["Holdout"], 93)
+            self.assertEqual(result["Split"]["CutoffTime"], rows[12]["plans"]["Before"]["Time"])
+            command = self.model_command()
             replay = analysis.replay_proposal([path], result, command)
             session = replay["Comparison"]["Sessions"]["later"]
             actions = session["Assumptions"]["resizable"]["Requests"]
+            self.assertEqual(len(actions), 105)
             default = sum(r["BaselineMoveCount"] for r in actions)
             personal = sum(r["CandidateMoveCount"] for r in actions)
             previous = None
@@ -250,7 +253,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(replay["Status"], "passed")
             self.assertLess(personal, default)
             self.assertGreater(personal, 0)
-            self.assertEqual(replay["RuleCoverage"][0]["Measured"], {"Intervention": 105})
+            self.assertEqual(replay["RuleCoverage"][0]["Measured"], {"Intervention": 93})
 
     def model_command(self):
         dll = Path(__file__).resolve().parents[1] / "LayoutModel" / "bin" / "Release" / "net10.0" / "LayoutModel.dll"
