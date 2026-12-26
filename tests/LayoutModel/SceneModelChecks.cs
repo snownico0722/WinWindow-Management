@@ -36,7 +36,10 @@ internal static class SceneModelChecks
                     mirrored && g.Candidates.Any(c => c.Kind == "active-boundary-repair" && c.Cost.HasValue)) &&
                 plan.Groups.SelectMany(g => g.Candidates).Any(c => c.Rejection == "visible-reference:protect-notes") &&
                 lost <= lossLimit + 1e-9,
-                $"boundary retraction rescues a feasible compact arrangement while protecting the reference (mirrored={mirrored})");
+                $"boundary retraction rescues a feasible compact arrangement while protecting the reference (mirrored={mirrored}, " +
+                $"selected={string.Join(",", plan.Groups.Select(g => g.Selected))}, lost={lost:F4}, " +
+                $"costs={string.Join(",", plan.Groups.SelectMany(g => g.Candidates).Where(c => c.Cost.HasValue && c.Rejection == null)
+                    .GroupBy(c => c.Kind).OrderBy(s => s.Min(t => t.Cost)).Select(s => $"{s.Key}={s.Min(t => t.Cost):F5}"))})");
         }
     }
 

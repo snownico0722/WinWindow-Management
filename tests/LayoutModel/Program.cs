@@ -9,6 +9,7 @@ if (args.Length > 0)
     return;
 }
 
+var failures = new List<string>();
 var area = new RectI(0, 0, 1920, 1040);
 LayeredWorkspaceChecks.Run(Check);
 CoupledDividerChecks.Run(Check);
@@ -43,7 +44,12 @@ WindowSnapshot[] windows = [Window(1, home), Window(2, home with { X = 600 })];
 var now = new DateTimeOffset(2026, 1, 10, 12, 0, 0, TimeSpan.Zero);
 void Check(bool condition, string description)
 {
-    if (!condition) throw new InvalidOperationException(description);
+    if (!condition)
+    {
+        Console.Error.WriteLine("FAIL " + description);
+        failures.Add(description);
+        return;
+    }
     Console.WriteLine("PASS " + description);
 }
 
@@ -1145,3 +1151,4 @@ Check(RoutineTick(22_000, [reopenedHelper with { Foreground = false }, nextTask]
         File.Delete(rulesPath);
     }
 }
+if (failures.Count != 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
