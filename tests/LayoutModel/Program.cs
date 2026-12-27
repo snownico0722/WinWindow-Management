@@ -15,6 +15,7 @@ CoupledDividerChecks.Run(Check);
 ScopedGeometryChecks.Run(Check);
 PlacementShadowChecks.Run(Check);
 SceneModelChecks.Run(Check);
+SessionLearningChecks.Run(Check);
 SceneModelChecks.CheckBoundaryRepair(Check);
 AttentionWorkspaceChecks.Run(Check);
 VideoFitChecks.Run(Check);

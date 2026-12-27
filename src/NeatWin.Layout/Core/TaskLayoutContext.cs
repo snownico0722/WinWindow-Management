@@ -170,8 +170,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         if (followsGesture) return .85;
         // 同一桌面切焦点时，零碎的舒适度收益不值得一次打断。新成员更可能真正挤占工作区。
         // 平衡档下的通用起点分别为 .12 和 .045，鼠标相位与场景权重仍在此基础上修正。
-        double weight = Decision.Occasion == LayoutOccasion.Opening ? .40 :
-            IsWorkspaceObservation || GestureAnchor != 0 ? .15 : 1;
+        double weight = !IsAutomaticLayout ? 1 : GestureAnchor != 0 ? .15 : Decision.Authority;
         return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
     }
 
