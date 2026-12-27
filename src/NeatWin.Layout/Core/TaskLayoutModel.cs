@@ -329,10 +329,13 @@ internal static partial class IntentLayoutPlanner
             original[mouseSource], candidate.Rects[mouseSource]);
         var mouseReach = mouse?.ComfortSwitchRadiusDip == null || mouseOrigin == null ? null : new double?[windows.Length];
         var front = new List<RectI>();
+        int affected = 0;
         for (var rank = 0; rank < candidate.Order.Length; rank++)
         {
             var i = candidate.Order[rank];
             var w = windows[i].Window; var a = original[i]; var b = candidate.Rects[i];
+            // 求解和后处理共用一次计价。位置、尺寸和层序同时改变也只影响一扇窗。
+            if (i != rank || a != b) affected++;
             var scale = w.Dpi / 96.0;
             var intent = objectives[i];
             double simultaneous = intent.WorkingSurface?.Simultaneous ?? 1;
@@ -620,9 +623,20 @@ internal static partial class IntentLayoutPlanner
             }
             personal += error;
         }
+        // 首窗已付介入代价。开窗和切换要防止拆分位移，明确并读则需要同时给两窗分宽。
+        // 经验附加费从 .035 起，开窗约 .09、切换约 .23。鼠标状态和个人成本不在这里重复缩放。
+        double disruption = 0;
+        if (context.IsAutomaticLayout && affected > 1)
+        {
+            var decision = context.Decision;
+            double authority = decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
+                context.Scene?.Settings?.Intent == null ? decision.Authority : 1;
+            disruption = .035 * (affected - 1) / authority;
+        }
         return new(information, switching, continuity, reflow, peripheral, alignment, uncertainty, feedback, personal, pairCost,
             new(mainDeficit, accessDeficit, comfortDeficit), interruption)
-            { HorizontalSpace = HorizontalSpaceLoss(candidate.Rects, area, horizontalPair) };
+            { HorizontalSpace = HorizontalSpaceLoss(candidate.Rects, area, horizontalPair),
+                AffectedWindows = affected, AdditionalDisruption = disruption };
     }
 
     internal static bool TaskRefinementAcceptable(IReadOnlyList<VisibleWindow> visible,

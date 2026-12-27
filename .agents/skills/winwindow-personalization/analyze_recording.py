@@ -261,6 +261,10 @@ class Recording:
                                    "LayerOrMinimize": bool(row.get("Layers") or row.get("MinimizeTarget") or
                                                           (row.get("Proposal") or {}).get("Layers")),
                                    "WorkspaceEvent": workspace_event(row["Trigger"], signals),
+                                   "DecisionKind": signals.get("DecisionKind"), "CompanionId": signals.get("Companion"),
+                                   "GestureAnchor": signals.get("GestureAnchor"),
+                                   "NavigationIds": sorted({hop[k] for hop in (signals.get("Navigation") or {}).get("Hops") or []
+                                                            for k in ("Source", "Target") if hop.get(k)}),
                                    "MainId": (row.get("Signals") or {}).get("Main"),
                                    "ObservedChangeEvents": (row.get("Signals") or {}).get("ObservedChangeEvents"),
                                    "OmittedChanges": (row.get("Signals") or {}).get("OmittedChanges"),
@@ -351,6 +355,7 @@ class Recording:
                 "Identities": {k: {"Identity": self.identity(k), **{f: sorted(vals) for f, vals in attrs.items()}}
                                for k, attrs in sorted(self.ids.items())},
                 **use, "MissedAssistance": missed, "InterventionAssessment": interventions, "PlanTriggers": field_counts(self.plans.values(), "Trigger"),
+                "ProductMetrics": product_metrics(self, missed),
                 "LayoutCoverage": self.layout_coverage(), "StreamCoverage": self.stream_coverage,
                 "LayoutLifecycle": sorted(self.lifecycle, key=lambda row: row["Tick"]),
                 "Plans": self.plans, "AdjustmentEvidence": field_counts(self.adjustments.values(), "Evidence"),
@@ -552,6 +557,103 @@ def intervention_assessment(record, missed):
     return {"Requests": len(record.plans), "RequestsWithSubmittedChanges": sum(p["SubmittedChange"] for p in record.plans.values()),
             "ReceiptOutcomes": field_counts(record.plans.values(), "Outcome"), "LinkedCorrectionAxes": corrections,
             "CorrectionDiagnoses": field_counts(corrections, "Diagnosis"), "MissedGestureStatuses": missed["StatusCounts"]}
+
+
+def product_metrics(record, missed):
+    # 分母按请求去重。只统计能由前后桌面核对的自动几何动作，不能用「没拖回」推断满意。
+    trials = defaultdict(lambda: defaultdict(list))
+    for ev in record.gestures.values():
+        trials[ev["GestureId"], ev["WindowId"]][ev["Stage"]].append(ev)
+    manual = sorted(stamp(a["Before"]["Time"]) for a in record.adjustments.values()
+                    if a.get("Before") and a["Before"].get("Time"))
+    verified, searched, corrected, returned, undone = set(), set(), set(), set(), set()
+    followups = {e["Detail"]["RequestId"] for e in record.lifecycle if e.get("Stage") == "followup-ended"
+                 and (e.get("Detail") or {}).get("Reason") == "window-complete" and e["Detail"].get("RequestId")}
+    last = None
+    outside, scoped, repeated, durations, sequences = 0, 0, [], [], []
+    automatic = ("automatic-workspace", "automatic-opening")
+    ordered = sorted(((stamp(p["Time"]), req, p) for req, p in record.plans.items() if p.get("Time")),
+                     key=lambda row: row[0])
+    for when, req, p in ordered:
+        if p["Trigger"] == "undo" and p.get("UndoOfRequest") and p["Outcome"] == "observed-match" and p["ActualObserved"]:
+            undone.add(p["UndoOfRequest"])
+        if (p["Trigger"] not in automatic or not p["ActualTime"] or p.get("SubmitGuard")
+                or p["Failures"] or p["LayerOrMinimize"] or p["Truncated"] is not False):
+            last = None
+            continue
+        receipt = stamp(p["ActualTime"])
+        before, actual = record.plan_evidence[req]
+        main = p.get("MainId") or p.get("ForegroundId")
+        seen = matching_window(actual, main) if main else None
+        if receipt < when or not seen:
+            last = None
+            continue
+        if not p["SubmittedChange"]:
+            if (_verified_keep(p, main) and matching_window(before, main) and matching_window(before, main)["Rect"] == seen["Rect"]
+                    and any(main in (g.get("Ids") or []) and g["Selected"] == "keep" and g["AxisCoverage"]
+                            for g in p["CandidateGroups"])):
+                searched.add(req)
+            if last and main not in last[0]:
+                last = None
+            continue
+        targets = {t["Id"]: rect(t["Target"]) for t in p["SubmittedTargets"] or []}
+        if (p["Outcome"] != "observed-match" or not targets or any(not matching_window(before, i)
+                or not matching_window(actual, i) or not _near_box(matching_window(actual, i)["Rect"], box)
+                for i, box in targets.items())):
+            last = None
+            continue
+        moved = {i for i in targets if matching_window(before, i)["Rect"] != matching_window(actual, i)["Rect"]}
+        if not moved:
+            continue
+        verified.add(req)
+        durations.append(round(1000 * (receipt - when).total_seconds()))
+        if not p.get("MainId"):
+            last = None
+            continue
+        scoped += 1
+        task = {i for i in (main, p.get("CompanionId"), p.get("GestureAnchor")) if i}
+        task.update(p.get("NavigationIds", []))
+        outside += len(moved - task)
+        # 同一组窗口可互换主副位置。遇到另一个任务、手动调整或明确命令，连续操作即结束。
+        start = when
+        if (last and task == last[0] and 0 <= (when - last[1]).total_seconds() <= 30
+                and bisect_left(manual, when) == bisect_left(manual, last[1])):
+            start = last[2]
+            repeated.append(req)
+            sequences[-1] = round(1000 * (receipt - start).total_seconds())
+        else:
+            sequences.append(durations[-1])
+        last = task, receipt, start
+
+    for adj in record.adjustments.values():
+        req, wid, gid = adj.get("AfterRequest"), adj["WindowId"], adj["GestureId"]
+        if req not in verified or not _manual_trial(adj, trials[gid, wid]):
+            continue
+        p = record.plans[req]
+        votes = _correction_votes(record, adj, p)
+        if votes.get("Intervention", [None])[0] == -1:
+            returned.add(req)
+        link = adj.get("PriorPlacement") or {}
+        actual = matching_window(record.plan_evidence[req][1], wid)
+        if (wid in p["TargetWindowIds"] and actual and _near_box(actual["Rect"], adj["Start"])
+                and link.get("RequestId") == req and isinstance(link.get("ElapsedMs"), int) and 0 <= link["ElapsedMs"] <= 30000
+                and 0 < (stamp(adj["Before"]["Time"]) - stamp(p["ActualTime"])).total_seconds() <= 30):
+            corrected.add((req, adj["TrialFirstGestureId"] or gid))
+    feasible = {e["RequestId"] for e in missed["Gestures"] if e.get("RequestId") in searched
+                and e["Status"] == "no-system-placement"
+                and any(a.get("HistoricalSearch") == "feasible-not-selected" for a in e.get("Axes", []))}
+    reversals = verified & (returned | undone)
+    gestures = "gestures" in record.versions and "adjustments" in record.versions
+    return {"VerifiedGeometryRequests": len(verified), "SearchedKeeps": len(searched),
+            "GestureStreamsPresent": gestures, "FullFollowupRequests": len(verified & followups),
+            "ReversedRequests": sorted(reversals), "ObservedReversalPercent": percent(len(reversals), len(verified))
+            if gestures or reversals else None,
+            "FeasibleMissRequests": sorted(feasible), "ObservedFeasibleMissPercent": percent(len(feasible), len(searched))
+            if gestures else None,
+            "ManualCorrectionTrials": len(corrected) if gestures else None,
+            "TaskScopedRequests": scoped, "OutsideTaskWindowMoves": outside if scoped else None,
+            "RepeatWindowSeconds": 30, "RepeatedRequests": repeated, "RequestToReceiptMs": percentiles(durations),
+            "FirstRequestToLastReceiptMs": percentiles(sequences)}
 
 
 def axis_field(dimension):

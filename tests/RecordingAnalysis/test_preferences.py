@@ -85,6 +85,63 @@ def propose(trials, **options):
 
 
 class PreferenceTests(unittest.TestCase):
+    def test_automatic_event_evidence_excludes_departures_and_uncertain_snapshots(self):
+        event = lambda **signals: analysis.workspace_event("automatic-workspace", signals)
+        for cause in ("Membership", "Membership, Focus", "Membership, Added", "Membership, Removed, Focus",
+                      "Membership, Added, Removed, ForegroundAdded", "Restored, ForegroundAdded", "Geometry", "Order"):
+            self.assertIsNone(event(WorkspaceCause=cause))
+        self.assertIsNone(event(DecisionKind="Restore", WorkspaceCause="Focus"))
+        self.assertIsNone(event(DecisionKind="Departure", WorkspaceCause="Focus"))
+        self.assertEqual(event(WorkspaceCause="Order, Focus"), "ongoing")
+        self.assertEqual(event(WorkspaceCause="Membership, Added, ForegroundAdded"), "opening")
+        self.assertEqual(event(FirstPlacementWindow=7, WorkspaceCause="Membership"), "opening")
+
+    def test_product_metrics_count_verified_requests_once_and_keep_missing_evidence_unknown(self):
+        def report(*rows):
+            recording = analysis.Recording()
+            for row in rows:
+                for name, sample in row.items():
+                    recording.add(name, sample)
+            return recording.report()["ProductMetrics"]
+
+        failed = trial(3)
+        failed["plans"]["Outcome"] = "intervened"
+        metrics = report(trial(0), trial(1, kind="partial"), failed)
+        self.assertEqual(metrics["VerifiedGeometryRequests"], 2)
+        self.assertEqual(metrics["ReversedRequests"], ["r0"])
+        self.assertEqual(metrics["ObservedReversalPercent"], 50)
+        self.assertEqual(metrics["ManualCorrectionTrials"], 2)
+        kept = report(trial(2, kind="keep"))
+        self.assertEqual(kept["SearchedKeeps"], 1)
+        self.assertEqual(kept["FeasibleMissRequests"], ["r2"])
+        self.assertEqual(kept["ObservedFeasibleMissPercent"], 100)
+        self.assertEqual(metrics["OutsideTaskWindowMoves"], 0)
+        self.assertEqual(metrics["RequestToReceiptMs"]["P95"], 600)
+        self.assertIsNone(report({"plans": trial(1)["plans"]})["ObservedReversalPercent"])
+        self.assertIsNone(report(failed)["FirstRequestToLastReceiptMs"])
+
+    def test_repeat_scope_and_unrelated_moves_are_measured_from_actual_geometry(self):
+        from copy import deepcopy
+        first = trial(0)["plans"]
+        again = deepcopy(first)
+        again["RequestId"] = "again"
+        again["Before"] = deepcopy(first["Actual"])
+        again["Before"]["Time"] = "2026-01-01T00:00:03+00:00"
+        again["Actual"]["Time"] = "2026-01-01T00:00:04+00:00"
+        for frame in (again["Before"], again["Actual"]):
+            third = deepcopy(frame["Windows"][1])
+            third.update(Id=3, ZOrder=2)
+            frame["Windows"].append(third)
+        again["Actual"]["Windows"][2]["Rect"] = box(740)
+        again["Targets"] = [{"Id": 3, "Target": box(740)}]
+        r = analysis.Recording()
+        for plan in (again, first, deepcopy(first)):
+            r.add("plans", plan)
+        m = r.report()["ProductMetrics"]
+        self.assertEqual(m["OutsideTaskWindowMoves"], 1)
+        self.assertEqual(m["RepeatedRequests"], ["again"])
+        self.assertEqual(m["FirstRequestToLastReceiptMs"], {"Count": 1, "P50": 2900, "P95": 2900})
+
     def test_reversals_and_missed_assistance_are_opposite_and_event_specific(self):
         trials = [trial(i, kind="keep" if i % 2 else "undo", cause="Membership, Added, ForegroundAdded" if i % 2 else "Focus")
                   for i in range(8)]
@@ -323,8 +380,12 @@ class PreferenceTests(unittest.TestCase):
             checks = replay.get("RuleCoverage", []) + replay.get("PendingRules", [])
             change = replay["Comparison"]["Sessions"]["s3"]["Assumptions"]["resizable"]["Requests"][0]
             print(f"Role transfer on unseen pair: {checks}, moves={change['ChangedTargets']}")
-            self.assertFalse(any(t["Id"] == adj["WindowId"] + 1 and t["CandidateTarget"] for t in change["ChangedTargets"]),
-                             "the reader can stay in place while the editor moves right")
+            editor = rows[-1]["adjustments"]["WindowId"]
+            for assumption in ("fixed", "resizable"):
+                actual = replay["Comparison"]["Sessions"]["s3"]["Assumptions"][assumption]["Requests"][0]
+                self.assertEqual(actual["CandidateMoveCount"], 1)
+                self.assertEqual([t["Id"] for t in actual["ChangedTargets"] if t["CandidateTarget"]], [editor],
+                                 "the reader can stay in place while the editor moves right")
             self.assertEqual(replay["Status"], "passed")
             self.assertEqual(checks[0]["Measured"], {"Relation": 1})
             self.assertLess(checks[0]["HeldRequests"][0]["WorstDelta"], 0)

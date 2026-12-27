@@ -72,7 +72,7 @@ internal readonly record struct LayoutDecision(LayoutOccasion Occasion, nint Onl
         LayoutOccasion.Opening => "opening", LayoutOccasion.Switch => "ongoing", _ => null
     };
     internal bool AllowsReclaim => OnlyWindow == 0 &&
-        Occasion is not (LayoutOccasion.Restore or LayoutOccasion.Departure or LayoutOccasion.Unknown);
+        Occasion is LayoutOccasion.Explicit or LayoutOccasion.Release or LayoutOccasion.Switch or LayoutOccasion.Opening;
 }
 
 public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDisplay[]? Displays = null,

@@ -303,6 +303,9 @@ public sealed class AutomaticLayoutScheduler
             _cause &= ~(WorkspaceChangeCause.Restored | WorkspaceChangeCause.ForegroundAdded);
         if (restoring && (changed & (WorkspaceChangeCause.ForegroundAdded | WorkspaceChangeCause.Focus)) != 0)
             changed |= WorkspaceChangeCause.Restored;
+        else if (restoring && _pending && _release == null &&
+            (_cause & (WorkspaceChangeCause.ForegroundAdded | WorkspaceChangeCause.Focus)) != 0)
+            _cause |= WorkspaceChangeCause.Restored; // 原生恢复通知可晚于首帧到达，不因此重启等待。
         if (now >= _ownUntil) _own.Clear();
         bool menuOpen = Surfaces.HasOpenMenu(snapshot, _foreground);
         bool learn = Personalize?.Invoke() == true;
@@ -494,6 +497,9 @@ internal static class LayoutDispatch
         }
         if (context != null)
         {
+            if (context.Decision is { Occasion: LayoutOccasion.Restore } restore &&
+                (restore.OnlyWindow == 0 || !desktop.Any(w => w.Handle == restore.OnlyWindow && w.IsForeground)))
+                return new([], [], []);
             if (context.VideoHint is { } video && !desktop.Any(w =>
                 w.Handle == video.WindowHandle && VideoViewportFit.From(w.VisualRect, video) != null))
                 context = context with { VideoHint = null };

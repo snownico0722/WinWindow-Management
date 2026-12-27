@@ -38,16 +38,21 @@ internal static class SessionLearningChecks
             var trial = learning.Take(a);
             if (learning.Take(a) != null) throw new InvalidOperationException("a receipt cannot vote twice");
             if (invalid == "reset") learning.Reset();
+            var start = Frame(2, applied);
+            if (invalid == "moved-peer") start.Windows[1] = start.Windows[1] with { Rect = peer with { X = 200 } };
             var edit = new WindowAdjustmentObservation(now.AddSeconds(3), "desktop", a, applied, end, area, area,
-                96, 450, [], invalid == "assisted" ? "assisted-release" : "stable", StartContext: Frame(2, applied),
+                96, 450, [], invalid == "assisted" ? "assisted-release" : "stable", StartContext: start,
                 EndContext: Frame(3, end), SettledContext: Frame(4, end), AfterRequest: keep ? null : id,
                 PriorPlacement: keep ? null : new(id, 1200, origin, shifted),
                 StartUsage: new(a, b, true, [], [b]));
             learning.Learn(trial, edit, LayoutHabits.Coalesce([edit])[0]);
         }
 
-        foreach (string excluded in new[] { "stale", "failed", "blocked", "assisted", "reset" })
+        foreach (string excluded in new[] { "stale", "failed", "blocked", "assisted", "moved-peer", "reset" })
+        {
             for (int i = 0; i < 4; i++) Adjust(origin, invalid: excluded);
+            check(learning.Apply(defaults) == defaults, $"local learning excludes {excluded} from feedback");
+        }
         for (int i = 0; i < 4; i++) Adjust(origin, kind: "Restore");
         check(learning.Apply(defaults) == defaults, "missing, late, blocked, assisted and restored placements cannot teach local prices");
         for (int i = 0; i < 3; i++) Adjust(origin);

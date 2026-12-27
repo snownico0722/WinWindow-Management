@@ -5,7 +5,7 @@ internal sealed class SessionLayoutLearning
 {
     internal sealed record Trial(int Epoch, string Request, string Event, DateTimeOffset Verified, int Main,
         RectI Before, RectI Applied, RectI Area, uint Dpi, int Peer, RectI PeerRect, string? MainUse,
-        string? PeerUse, RectI[]? Alternatives);
+        string? PeerUse, RectI[]? Alternatives, Dictionary<int, RectI> Desktop);
 
     private sealed record Vote(string Event, string Cost, int Direction, int Main, int Peer,
         string? First = null, string? Second = null, double? Depth = null);
@@ -61,9 +61,16 @@ internal sealed class SessionLayoutLearning
                 run.Proposal is { Targets.Length: > 0 } or { Layers.Length: > 0 } ||
                 run.Groups.FirstOrDefault(g => g.Selected == "keep" && g.Ids.Contains(main)) is not { Portfolio: { } portfolio } group) return;
             int index = Array.IndexOf(group.Ids, main);
-            alternatives = portfolio.Ballots.Where(b => b.Feasible && b.Order.Select((i, k) => i == k).All(v => v) &&
-                group.Ids.Select((id, i) => id == main || actual.Windows.Any(w => w.Id == id &&
-                    w.Rect == SolverFeedbackSession.Box(portfolio, b, i))).All(v => v))
+            var frames = group.Ids.Select(id => actual.Windows.FirstOrDefault(w => w.Id == id)?.Rect).ToArray();
+            bool SingleWindow(SolverBallot ballot)
+            {
+                if (!ballot.Feasible) return false;
+                for (int i = 0; i < group.Ids.Length; i++)
+                    if (ballot.Order[i] != i || i != index && frames[i] != SolverFeedbackSession.Box(portfolio, ballot, i))
+                        return false;
+                return true;
+            }
+            alternatives = portfolio.Ballots.Where(SingleWindow)
                 .Select(b => SolverFeedbackSession.Box(portfolio, b, index)).Where(r => r != front.Rect).Distinct().Take(64).ToArray();
         }
         var peer = signals is { Switches: >= 2, FocusEvidence: "recent-switch-pair", Companion: > 0 }
@@ -71,7 +78,8 @@ internal sealed class SessionLayoutLearning
                 !w.Topmost && w.WorkArea == front.WorkArea && w.OwnerId == 0) : null;
         _ready = new(_epoch, run.RequestId, signals.DecisionKind == "Opening" ? "opening" : "ongoing",
             actual.Time, main, before.Rect, front.Rect, front.WorkArea, front.Dpi, peer?.Id ?? 0, peer?.Rect ?? default,
-            signals.InstanceUses?.GetValueOrDefault(main), signals.InstanceUses?.GetValueOrDefault(peer?.Id ?? 0), alternatives);
+            signals.InstanceUses?.GetValueOrDefault(main), signals.InstanceUses?.GetValueOrDefault(peer?.Id ?? 0), alternatives,
+            actual.Windows.Where(w => w.Manageable && !w.LocalSurface).ToDictionary(w => w.Id, w => w.Rect));
     }
 
     // 在用户接手时消费一次。后续松手辅助可能先于稳定回执到达，不能拿它替换用户开始拖动时的现场。
@@ -91,6 +99,15 @@ internal sealed class SessionLayoutLearning
             !start.Windows.Any(w => w.Id == trial.Main && w.Foreground && w.Rect == edit.Start) ||
             !settled.Windows.Any(w => w.Id == trial.Main && WindowStateRules.Near(w.Rect, edit.End)) ||
             WindowStateRules.Near(edit.Start, edit.End)) return;
+        // 期间另开或移动了独立窗口，补摆就可能是在解决新问题。主窗位置相同仍不足以归因。
+        int visible = 0;
+        foreach (var w in start.Windows)
+        {
+            if (!w.Manageable || w.LocalSurface) continue;
+            if (!trial.Desktop.TryGetValue(w.Id, out var rect) || !WindowStateRules.Near(rect, w.Rect)) return;
+            visible++;
+        }
+        if (visible != trial.Desktop.Count) return;
 
         int count = _votes.Count;
         void Cost(string cost, int direction) => _votes.Add(new(trial.Event, cost, direction, trial.Main, trial.Peer));

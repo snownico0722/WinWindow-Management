@@ -80,6 +80,16 @@ void Check(bool condition, string description)
         WorkspaceChangeCause.ForegroundAdded) == true, "the queued change keeps the foreground restore evidence");
     restoreHistory.Retire(3);
     Check(!restoreHistory.IsRestoring(back, 3900), "a reused handle cannot inherit the last restore");
+    scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
+    scheduler.Observe(back, 100, false);
+    Check(scheduler.Observe(back, 650, false, restoring: true)?.Cause.HasFlag(WorkspaceChangeCause.Restored) == true,
+        "native restore arriving between the first frame and dispatch still restricts the same visit");
+    scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
+    scheduler.Observe(back, 100, false, restoring: true);
+    scheduler.Observe(added, 190, false);
+    var newVisit = scheduler.Observe(added, 900, false)?.Cause;
+    Check(newVisit.HasValue && (newVisit.Value & (WorkspaceChangeCause.Restored | WorkspaceChangeCause.ForegroundAdded)) == 0,
+        "another foreground cannot inherit restore authority or the previous admission");
 
     scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
     scheduler.Observe([], 500, false, desktopFocused: true);

@@ -580,6 +580,7 @@ internal sealed partial class RecorderSession : IDisposable
 
     private void ResetActivity()
     {
+        SessionLearning.Next(null);
         ResetSurfaceObservations();
         _latest = null; _sampleTextFocus = 0; _savedGeometry = null; _sampleTick = 0; _lastPlan.Clear(); _activity.Reset(); _usage.Reset();
     }
@@ -744,7 +745,8 @@ internal sealed partial class RecorderSession : IDisposable
     internal WorkingPairRule[] BindRules(CompiledLayoutRules rules, IReadOnlyList<WindowSnapshot> windows,
         IReadOnlyList<TaskWindowHint> hints, IReadOnlyDictionary<nint, string> activities, LayoutFocus? focus, IReadOnlyDictionary<nint, string>? uses) =>
         (rules.Pairs is { Length: > 0 } || rules.RolePairs is { Length: > 0 })
-            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w, RuleAppKey(w, rules))),
+            ? rules.Bind(windows.Where(w => w.IsManageable).Select(w => (w,
+                rules.Pairs is { Length: > 0 } ? RuleAppKey(w, rules) : null)),
                 hints, activities, focus, uses)
             : [];
 

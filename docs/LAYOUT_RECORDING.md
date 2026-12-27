@@ -376,3 +376,22 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 在 `PersonalEvidence` 检查发现和留出会话、可归因的请求及人工落点。默认至少需要三次独立发现样本。角色验证要求发现阶段有不同的应用组合，留出阶段有新应用。检查 `AcceptedCandidates` 和 `RejectedCandidates` 的支持度与反例。导入前以 `ReplayValidation.ValidatedRules` 为准。
 
 回放以同一会话、请求、输入指纹及缩放假设配对。对每条新规则再关闭该条重算，核对 `RuleBindings` 或 `SceneEffects`。在 `RuleCoverage[].HeldRequests` 查看相对两组对照中较优者的误差变化 `WorstDelta`。负值表示更接近手动落点。两种缩放假设取较差值，只算一次。角色换边或深度不符在 `RoleConflicts` 中列出。没有改善或测量不足的条目进入 `PendingRules`，剩余组合重新回放。实际减少的拖动次数仍需使用后续真实记录核对。
+
+## Smart v3.15 的事件和会话指标
+
+`Signals.WorkspaceCause` 保留旧标记，增记 `Added`、`Removed`、`ForegroundAdded` 和 `Restored`。新增的 `Signals.DecisionKind` 表示提交前的判断。只有 `Opening` 和 `Switch` 分别进入个人定价的 `opening` 和 `ongoing`。另有 `Departure`、`Restore`、`Navigation`、`Release`、`Explicit`、`Structural`、`Unknown`。旧记录缺少方向时保留未知，独立的首次落位或开窗来源仍可采用。混合变化不推定是谁打开或关闭了窗口。
+
+`Groups[].Candidates[].Breakdown.AffectedWindows` 按组内位置、尺寸或层序改变的窗口去重，`AdditionalDisruption` 是纳入总分的额外代价。两项为零时省略。这里记录候选预计影响，实际结果还需核对回执。
+
+分析报告每个会话的 `ProductMetrics` 只统计有前后桌面可核对的自动工作区或开窗请求，几何动作与层序、最小化分开分析。
+
+| 想核对的问题 | 字段和分母 | 解释边界 |
+| --- | --- | --- |
+| 哪些动作被拒绝 | `ReversedRequests`、`ObservedReversalPercent`，分母为 `VerifiedGeometryRequests` | 已确认撤销或可归因的单窗完整拖回，同一请求只算一次。用户没动不表示满意 |
+| 原位后哪些任务仍需帮助 | `FeasibleMissRequests`、`ObservedFeasibleMissPercent`，分母为 `SearchedKeeps` | 只计主窗实际保持且有搜索覆盖的请求。手动补摆至少有一轴可行而未选，无法保证整套落点都可行 |
+| 补摆多少次 | `ManualCorrectionTrials` | 手势首尾可核实且有 30 秒内因果链接。按请求和试摆链去重 |
+| 有没有动到任务之外 | `OutsideTaskWindowMoves`，覆盖 `TaskScopedRequests` | 实际坐标变化且不属于主窗、搭档、手势窗或导航路径的目标数。可能包含确实需要避让的窗口 |
+| 是否反复重排 | `RepeatedRequests` | 同一组窗口连续两次已验证移动相隔不超过 30 秒，之间无已记录手摆。主副互换仍视为同一组 |
+| 什么时候读到了最后一次落位 | `RequestToReceiptMs`、`FirstRequestToLastReceiptMs` | 分别按请求和连续操作统计 P50 与 P95。含回读等待，无法直接测出用户感知的稳定时间 |
+
+结合 `GestureStreamsPresent`、`FullFollowupRequests`、`StreamCoverage` 查看覆盖。缺失分母或缺少手势流时百分比可能为 null。只有已核实撤销时仍可列出观察到的下限。按请求去重，不能把两种尺寸假设当两次真实使用。
