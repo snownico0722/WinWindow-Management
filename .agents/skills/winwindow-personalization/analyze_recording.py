@@ -565,10 +565,18 @@ def workspace_event(trigger, signals):
             or (signals.get("Navigation") or {}).get("Hops") or signals.get("FocusEvidence") == "handoff"):
         return None
     causes = set((signals.get("WorkspaceCause") or "").replace(" ", "").split(","))
-    if (signals.get("FirstPlacementWindow") or "Membership" in causes
+    if signals.get("DecisionKind"):
+        return {"Opening": "opening", "Switch": "ongoing"}.get(signals["DecisionKind"])
+    if "Restored" in causes:
+        return None
+    if (signals.get("FirstPlacementWindow")
             or signals.get("FocusEvidence") in ("opening-resident-left", "opening-resident-right")):
         return "opening"
-    return "ongoing" if causes <= {"Focus", "Geometry", "Order", "WindowState", "Requested"} else None
+    if "Removed" in causes:
+        return None
+    if "ForegroundAdded" in causes:
+        return "opening"
+    return "ongoing" if "Focus" in causes and causes <= {"Focus", "Geometry", "Order", "WindowState", "Requested"} else None
 
 
 def _verified_keep(plan, window):

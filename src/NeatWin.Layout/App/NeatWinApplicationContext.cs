@@ -771,7 +771,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             // An interrupted opening may still expose the resident by adjusting it on
             // its own side. Only an idle input queue authorizes moving the incoming frame.
             bool firstPlacement = localOnly;
-            if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
+            if (trigger == "automatic-workspace" && !cause.HasFlag(WorkspaceChangeCause.Restored) &&
+                front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
             {
                 if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
                 else
@@ -927,7 +928,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;
             if ((explicitSmart || AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode)) &&
-                onlyWindow == 0 && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
+                taskContext.Decision.AllowsReclaim && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
                 proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count)
                 reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, taskContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
             if (reclaimed != 0)

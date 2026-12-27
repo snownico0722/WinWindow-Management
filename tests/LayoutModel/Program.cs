@@ -64,6 +64,19 @@ void Check(bool condition, string description)
     scheduler.Observe(added, 1400, false);
     Check(scheduler.Observe(added, 2000, false)?.Cause.HasFlag(WorkspaceChangeCause.Membership) == true,
         "a real app opened from the notification area still generates a membership change");
+    scheduler.Observe(windows, 2600, false);
+    Check(scheduler.Observe(windows, 3200, false)?.Cause == (WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed),
+        "removing a background window records a departure without an arrival");
+    var back = added.Select(w => w with { IsForeground = w.Handle == 3 }).ToArray();
+    var restoreHistory = new ForegroundHistory();
+    restoreHistory.MinimizeChanged(3, 3, 3700, true);
+    Check(restoreHistory.IsRestoring(back, 3800) && !restoreHistory.IsRestoring(windows, 3800) &&
+        !restoreHistory.IsRestoring(back, 5600), "native restore needs a recent foreground match even without a saved rectangle");
+    scheduler.Observe(back, 3800, false, restoring: true);
+    Check(scheduler.Observe(back, 4400, false)?.Cause.HasFlag(WorkspaceChangeCause.Restored |
+        WorkspaceChangeCause.ForegroundAdded) == true, "the queued change keeps the foreground restore evidence");
+    restoreHistory.Retire(3);
+    Check(!restoreHistory.IsRestoring(back, 3900), "a reused handle cannot inherit the last restore");
 
     scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
     scheduler.Observe([], 500, false, desktopFocused: true);

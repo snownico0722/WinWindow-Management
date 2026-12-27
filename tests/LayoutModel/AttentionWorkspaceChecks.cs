@@ -382,7 +382,16 @@ internal static class AttentionWorkspaceChecks
         var ordinary = new TaskLayoutContext(Focus: new(1, 0, 0), Attention: new Dictionary<nint, LayoutAttention>
             { [1] = new(1, 1, .9, 0, true) })
             { IsWorkspaceObservation = true, AllowGestureAssist = false, WorkspaceCause = WorkspaceChangeCause.Focus };
-        var added = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership };
+        var added = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership |
+            WorkspaceChangeCause.Added | WorkspaceChangeCause.ForegroundAdded };
+        var departure = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed };
+        var restore = added with { WorkspaceCause = added.WorkspaceCause | WorkspaceChangeCause.Restored };
+        check(departure.Decision.Occasion == LayoutOccasion.Departure && departure.WorkspaceEvent == null &&
+            !departure.Decision.AllowsReclaim && departure.InterventionWeight(false) == ordinary.InterventionWeight(false) &&
+            restore.Decision.Occasion == LayoutOccasion.Restore && restore.GeometryOnlyWindow == 1 &&
+            restore.WorkspaceEvent == null && !restore.Decision.AllowsReclaim &&
+            (added with { WorkspaceCause = added.WorkspaceCause | WorkspaceChangeCause.Removed }).WorkspaceEvent == null,
+            "departures, restores and replacements do not inherit new-window pricing or reclaim authority");
         var opening = ordinary with { FirstPlacementWindow = 1 };
         var manual = ordinary with { ExplicitArrange = true };
         check(ordinary.InterventionWeight(false) < added.InterventionWeight(false) &&

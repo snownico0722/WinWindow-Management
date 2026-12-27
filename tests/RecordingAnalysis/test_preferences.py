@@ -86,7 +86,7 @@ def propose(trials, **options):
 
 class PreferenceTests(unittest.TestCase):
     def test_reversals_and_missed_assistance_are_opposite_and_event_specific(self):
-        trials = [trial(i, kind="keep" if i % 2 else "undo", cause="Membership, Focus" if i % 2 else "Focus")
+        trials = [trial(i, kind="keep" if i % 2 else "undo", cause="Membership, Added, ForegroundAdded" if i % 2 else "Focus")
                   for i in range(8)]
         result = propose(trials)
         costs = {s["WorkspaceEvent"]: s["Weights"] for s in result["CompiledRules"]["Scenes"]}
@@ -323,6 +323,8 @@ class PreferenceTests(unittest.TestCase):
             checks = replay.get("RuleCoverage", []) + replay.get("PendingRules", [])
             change = replay["Comparison"]["Sessions"]["s3"]["Assumptions"]["resizable"]["Requests"][0]
             print(f"Role transfer on unseen pair: {checks}, moves={change['ChangedTargets']}")
+            self.assertFalse(any(t["Id"] == 8 and t["CandidateTarget"] for t in change["ChangedTargets"]),
+                             "the reader can stay in place while the editor moves right")
             self.assertEqual(replay["Status"], "passed")
             self.assertEqual(checks[0]["Measured"], {"Relation": 1})
             self.assertLess(checks[0]["HeldRequests"][0]["WorstDelta"], 0)

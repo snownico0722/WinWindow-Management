@@ -67,7 +67,7 @@ internal static partial class IntentLayoutPlanner
             return context with { Focus = new(primary, companion, 0, configured ? "configured-pair" : "learned-working-pair") };
         }
         var members = windows.Select(w => w.Window.Handle).ToHashSet();
-        var rules = context.RulePairs?.Where(r => members.Contains(r.First) && members.Contains(r.Second) &&
+        var rules = context.RulePairs?.Where(r => !r.OnlyWhenPaired && members.Contains(r.First) && members.Contains(r.Second) &&
             CanJoin(r.First) && CanJoin(r.Second) &&
             (mainHandle == 0 || r.First == mainHandle || r.Second == mainHandle)).Take(2).ToArray();
         if (rules is { Length: 1 })

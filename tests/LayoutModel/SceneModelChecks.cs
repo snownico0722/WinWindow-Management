@@ -45,7 +45,10 @@ internal static class SceneModelChecks
         var ctx = new TaskLayoutContext(Focus: focus, Rules: rules) { IsWorkspaceObservation = true,
             WorkspaceCause = WorkspaceChangeCause.Focus, AllowGestureAssist = false };
         LayoutScene? Match(TaskLayoutContext c) => ActiveLayoutScene.Resolve([front, peer], c)?.Settings;
-        check(Match(ctx) == ordinary && Match(ctx with { WorkspaceCause = WorkspaceChangeCause.Membership }) == opened &&
+        check(Match(ctx) == ordinary && Match(ctx with { WorkspaceCause = WorkspaceChangeCause.Membership |
+            WorkspaceChangeCause.Added | WorkspaceChangeCause.ForegroundAdded }) == opened &&
+            Match(ctx with { WorkspaceCause = WorkspaceChangeCause.Membership }) == null &&
+            Match(ctx with { WorkspaceCause = WorkspaceChangeCause.Geometry }) == null &&
             Match(ctx with { FirstPlacementWindow = 1 }) == opened && Match(ctx with { GestureAnchor = 1 }) == null &&
             Match(ctx with { WorkspaceCause = WorkspaceChangeCause.None }) == null &&
             Match(ctx with { ExplicitArrange = true }) == null && Match(ctx with { Focus = new(1, 2, 1, "handoff") }) == null,

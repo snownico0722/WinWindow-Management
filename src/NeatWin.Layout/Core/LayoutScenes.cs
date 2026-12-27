@@ -146,7 +146,7 @@ internal sealed record AttentionLane(WindowSnapshot Front, nint Source, int Side
             if (staggeredSevereOverlap ||
                 ctx.PairHints?.Any(h => h.Relation == TaskRelation.JointView && matches(h.First, h.Second)) == true ||
                 focus.Evidence == "recent-switch-pair" && focus.Switches >= 2 &&
-                (ctx.RulePairs?.Any(p => p.FirstSide != "either" && matches(p.First, p.Second)) == true ||
+                (ctx.RulePairs?.Any(p => !p.OnlyWhenPaired && p.FirstSide != "either" && matches(p.First, p.Second)) == true ||
                  focus.Switches >= 3 && ctx.Attention?.GetValueOrDefault(front.Handle)?.Input >= .35 &&
                  ctx.Attention?.GetValueOrDefault(source.Handle)?.Input >= .35)) return null;
         }

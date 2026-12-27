@@ -240,7 +240,13 @@ internal static partial class IntentLayoutPlanner
                         cost = cost with { Uncertainty = .5 * cost.Uncertainty + .5 * task[0].Uncertainty *
                             alternative.ExpectedLoss(c, goals!, area) };
                     }
-                    return weights?.Apply(cost) ?? cost;
+                    // 距离相同也可能多打扰一扇窗。按改变位置、尺寸或层序的窗口去重，避免逐轴重复计价。
+                    int affected = 0;
+                    for (int i = 0; i < original.Length; i++)
+                        if (original[i] != c.Rects[i] || c.Order[i] != i) affected++;
+                    // 首窗已付介入代价。每多动一扇窗，先要求略低于一次切换的额外收益，保留多窗解困的空间。
+                    return (weights?.Apply(cost) ?? cost) with { AffectedWindows = affected,
+                        AdditionalDisruption = groupContext.IsAutomaticLayout ? .035 * Math.Max(0, affected - 1) : 0 };
                 }
                 var viewingModel = groupContext.Calibration?.Matches(area, group[0].Window.Dpi) == true
                     ? "calibrated-flat-screen-angle" : "normalized-distance-not-gaze";

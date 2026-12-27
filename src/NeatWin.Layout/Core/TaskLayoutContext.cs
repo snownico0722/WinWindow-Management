@@ -58,6 +58,19 @@ public sealed record WindowSizeFloor(nint Handle, int MinWidth, int MinHeight);
 // 诊断只观察候选。会改变生成和排序的 ShadowAxes 以及求解时间归求解上下文所有。
 internal readonly record struct LayoutDiagnostics(bool TraceCandidateAxes = false, ShadowReplayProbe? ShadowProbe = null);
 
+internal enum LayoutOccasion { Unknown, Explicit, Release, Navigation, Opening, Departure, Restore, Switch, Structural }
+
+// 一次请求只有一个意图。允许调整的范围、学习分组和回收权限都从相同的事前证据推导。
+internal readonly record struct LayoutDecision(LayoutOccasion Occasion, nint OnlyWindow)
+{
+    internal string? PricingEvent => Occasion switch
+    {
+        LayoutOccasion.Opening => "opening", LayoutOccasion.Switch => "ongoing", _ => null
+    };
+    internal bool AllowsReclaim => OnlyWindow == 0 &&
+        Occasion is not (LayoutOccasion.Restore or LayoutOccasion.Departure or LayoutOccasion.Unknown);
+}
+
 public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDisplay[]? Displays = null,
     ViewingCalibration? Calibration = null, TaskPairHint[]? PairHints = null,
     TaskWindowHint[]? WindowHints = null, ManualWindowGesture? RecentGesture = null,
@@ -98,9 +111,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal nint LocalPlacementWindow { get; init; }
     internal bool StandardWorkspace { get; init; }
     // 这次松手直接推翻了系统刚做的动作。辅助最多再动用户接手的窗，免得一次试摆牵动整组。
-    internal nint GeometryOnlyWindow => LocalPlacementWindow != 0 ? LocalPlacementWindow :
-        !ExplicitArrange && AllowGestureAssist && RecentGesture is { } g && GestureAnchor == g.WindowHandle &&
-        Attention?.GetValueOrDefault(GestureAnchor)?.RecentReturn?.MatchesRelease(g) == true ? GestureAnchor : 0;
+    internal nint GeometryOnlyWindow => Decision.OnlyWindow;
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
@@ -117,13 +128,36 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal MouseHabitProfile? MouseProfile { get; init; }
     internal double MouseDamping => IsWorkspaceObservation && !ExplicitArrange ? MousePhase?.Damping ?? 1 : 1;
 
-    private bool NewWorkspaceMember => FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null ||
-        WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership);
+    internal LayoutDecision Decision
+    {
+        get
+        {
+            nint only = LocalPlacementWindow;
+            if (ExplicitArrange) return new(LayoutOccasion.Explicit, only);
+            if (GestureAnchor != 0)
+            {
+                if (only == 0 && AllowGestureAssist && RecentGesture is { } g && GestureAnchor == g.WindowHandle &&
+                    Attention?.GetValueOrDefault(GestureAnchor)?.RecentReturn?.MatchesRelease(g) == true) only = GestureAnchor;
+                return new(LayoutOccasion.Release, only);
+            }
+            if (!IsWorkspaceObservation) return new(LayoutOccasion.Unknown, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Restored))
+                return new(LayoutOccasion.Restore, Focus?.Main ?? only);
+            if (Focus?.Evidence == "handoff" || Focus?.Navigation is { Length: > 0 } || Focus?.NavigationAncestors is { Length: > 0 })
+                return new(LayoutOccasion.Navigation, only);
+            if (FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null) return new(LayoutOccasion.Opening, only);
+            // 同一轮既进又出、只有后台新增或旧版只记成员变化时，均不能推定前台开启了新任务。
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Removed))
+                return new(WorkspaceCause.HasFlag(WorkspaceChangeCause.Added) ? LayoutOccasion.Unknown : LayoutOccasion.Departure, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.ForegroundAdded)) return new(LayoutOccasion.Opening, only);
+            if ((WorkspaceCause & (WorkspaceChangeCause.Membership | WorkspaceChangeCause.Added)) != 0)
+                return new(LayoutOccasion.Unknown, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Focus)) return new(LayoutOccasion.Switch, only);
+            return new(WorkspaceCause == WorkspaceChangeCause.None ? LayoutOccasion.Unknown : LayoutOccasion.Structural, only);
+        }
+    }
 
-    // 训练时也只用请求发生前的信号分组。导航、松手与显式命令不能借用普通切窗的介入偏好。
-    internal string? WorkspaceEvent => !IsWorkspaceObservation || ExplicitArrange || GestureAnchor != 0 ||
-        Focus?.Evidence == "handoff" || Focus?.Navigation is { Length: > 0 } || Focus?.NavigationAncestors is { Length: > 0 }
-        ? null : NewWorkspaceMember ? "opening" : WorkspaceCause == WorkspaceChangeCause.None ? null : "ongoing";
+    internal string? WorkspaceEvent => Decision.PricingEvent;
 
     // 这些系数决定相对原位要多少净收益才值得提交，不代替窗口实际几何变化的感知成本。
     internal double InterventionWeight(bool followsGesture)
@@ -132,7 +166,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         if (followsGesture) return .85;
         // 同一桌面切焦点时，零碎的舒适度收益不值得一次打断。新成员更可能真正挤占工作区。
         // 平衡档下的通用起点分别为 .12 和 .045，鼠标相位与场景权重仍在此基础上修正。
-        double weight = NewWorkspaceMember ? .40 :
+        double weight = Decision.Occasion == LayoutOccasion.Opening ? .40 :
             IsWorkspaceObservation || GestureAnchor != 0 ? .15 : 1;
         return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
     }

@@ -333,9 +333,10 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
             var navigation = _scheduler.PendingRelease == null ? _focus.NavigationFor(snapshot, tick) : null;
             var mouse = _scheduler.PendingRelease == null ? ReadMousePhase?.Invoke(tick, snapshot) : null;
             var (navigationDepth, quiet) = Timing.AssessNavigation(navigation, tick, _personalize?.Invoke() == true);
-            var opening = AutomaticLayoutPolicy.WatchesWorkspace(Mode) && navigation == null && _scheduler.PendingRelease == null
+            bool restoring = _focus.IsRestoring(snapshot, tick);
+            var opening = !restoring && AutomaticLayoutPolicy.WatchesWorkspace(Mode) && navigation == null && _scheduler.PendingRelease == null
                 ? _focus.OpeningFor(snapshot, tick) : null;
-            var localOpening = AutomaticLayoutPolicy.WatchesOpenings(Mode) ? _focus.NewTaskOpeningFor(snapshot, tick) : null;
+            var localOpening = !restoring && AutomaticLayoutPolicy.WatchesOpenings(Mode) ? _focus.NewTaskOpeningFor(snapshot, tick) : null;
             if (localOpening != null && (localOpening.Visit < _modeSince || marked.Contains(localOpening.Incoming.Handle)))
                 localOpening = null;
             if ((_openingRetry != null && (localOpening == null || localOpening.Visit != _retryOpeningVisit)) ||
@@ -345,14 +346,15 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
             if (localOpening != null && _openingRetry == null && _openingProbe == null)
             {
                 var entry = new LayoutScheduleEvent(Guid.NewGuid(), 1, tick, Math.Min(tick, localOpening.Visit), "queued",
-                    WorkspaceChangeCause.Membership);
+                    WorkspaceChangeCause.Membership | WorkspaceChangeCause.Added | WorkspaceChangeCause.ForegroundAdded);
                 _openingProbe = (localOpening.Visit, localOpening.Incoming.Handle, entry);
                 _recordSchedule?.Invoke(entry);
             }
             // 独立开窗沿用快速路径。只有提交前能确认会影响预计点击时，才沿用一次指针重试。
             bool openingReady = localOpening != null && (_openingRetry?.Due ?? 0) <= tick;
             var request = _scheduler.Observe(snapshot, tick, _busy() || NativeWindowActivity.PointerBusy, marked,
-                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady, navigationDepth: navigationDepth, mouse: mouse);
+                navigationSettleUntil: quiet, openingReady: opening != null, newTaskOpeningReady: openingReady,
+                navigationDepth: navigationDepth, mouse: mouse, restoring: restoring);
             if (!snapshot.Any(w => w.IsForeground && _scheduler.Surfaces.IsLocal(w)))
                 _focus.ObserveWorkingSide(snapshot, tick);
             if (request?.Trigger == LayoutTrigger.NewTaskOpening)

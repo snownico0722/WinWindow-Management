@@ -163,7 +163,7 @@ internal static class AttentionLayout
             focus.Evidence is not ("handoff" or "recent-switch-pair") ||
             context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic &&
                 (h.First == focus.Main && h.Second == focus.Companion || h.Second == focus.Main && h.First == focus.Companion)) == true ||
-            context.RulePairs?.Any(p => p.Matches(focus.Main, focus.Companion)) == true ||
+            context.RulePairs?.Any(p => !p.OnlyWhenPaired && p.Matches(focus.Main, focus.Companion)) == true ||
             context.Attention?.GetValueOrDefault(focus.Main) is not { Foreground: true, Input: > 0, Dwell: < 1 } active ||
             context.Attention.GetValueOrDefault(focus.Companion) is not { Recency: > 0 } recent) return 0;
         var primary = group.FirstOrDefault(v => v.Window.Handle == focus.Main);
@@ -486,7 +486,7 @@ internal static class AttentionLayout
             var a = group[readers[0]].Window.Handle; var b = group[readers[1]].Window.Handle;
             shareEdges = context.Placement?.Any(p => p.InnerOverlap.HasValue &&
                 (p.Window == a && p.Partner == b || p.Window == b && p.Partner == a)) != true &&
-                context.RulePairs?.Any(p => p.Matches(a, b) && p.Overlap.HasValue) != true;
+                context.RulePairs?.Any(p => !p.OnlyWhenPaired && p.Matches(a, b) && p.Overlap.HasValue) != true;
         }
         double missing = horizontalDemand - available;
         double shared = shareEdges ? Math.Min(missing, readers.Min(i => allocated[i]) * OcclusionMetrics.HorizontalInsetFraction / 2) : 0;

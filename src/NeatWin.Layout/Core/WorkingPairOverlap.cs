@@ -35,6 +35,25 @@ internal static partial class IntentLayoutPlanner
     {
         var a = seed[main]; var b = seed[peer];
         var preference = PairPreferenceFor(windows[main].Window.Handle, windows[peer].Window.Handle, context);
+        // 两窗各退一步和只动一窗都能达到同一露出深度。沿用另一窗的真实边界，交给相同的安全检查和评分。
+        if (preference != null && Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) >= Math.Min(a.Height, b.Height) / 2)
+        {
+            int depth = (int)Math.Round(Math.Min(a.Width, b.Width) * (preference.Overlap ?? 0));
+            foreach (int side in new[] { -1, 1 })
+            {
+                if (preference.Order != 0 && side != preference.Order) continue;
+                int left = side < 0 ? main : peer, right = side < 0 ? peer : main;
+                Slide(left, seed[right].Left - seed[left].Width + depth);
+                Slide(right, seed[left].Right - depth);
+            }
+            void Slide(int index, int x)
+            {
+                if (x < area.Left || x + seed[index].Width > area.Right || x == seed[index].X) return;
+                var frames = windows.Select(w => w.Window.VisualRect).ToArray();
+                frames[index] = seed[index] with { X = x };
+                candidates.Add(new("working-single", frames, order));
+            }
+        }
         if (preference?.Overlap is not double target || target <= 0) return;
         var floorA = context.MinimumSize(windows[main].Window.Handle);
         var floorB = context.MinimumSize(windows[peer].Window.Handle);
