@@ -63,6 +63,10 @@ internal enum LayoutOccasion { Unknown, Explicit, Release, Navigation, Opening, 
 // 一次请求只有一个意图。允许调整的范围、学习分组和回收权限都从相同的事前证据推导。
 internal readonly record struct LayoutDecision(LayoutOccasion Occasion, nint OnlyWindow)
 {
+    internal double Authority => Occasion switch
+    {
+        LayoutOccasion.Explicit => 1, LayoutOccasion.Release => .85, LayoutOccasion.Opening => .40, _ => .15
+    };
     internal string? PricingEvent => Occasion switch
     {
         LayoutOccasion.Opening => "opening", LayoutOccasion.Switch => "ongoing", _ => null

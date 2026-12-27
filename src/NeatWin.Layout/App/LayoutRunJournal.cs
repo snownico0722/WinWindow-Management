@@ -148,7 +148,9 @@ internal sealed class LayoutRunJournal : IDisposable
                 return (result, System.Diagnostics.Stopwatch.GetElapsedTime(baselineStart).TotalMilliseconds);
             });
             var recorded = TryAppend(observation, epoch, background);
-            if ((recorded || _recorder?.SnapshotWantsGestures?.Invoke() == true) && (plan.Moves.Count > 0 || trigger == "undo"))
+            // Applied 自行检查录制或本机感知权限。未开诊断也要在内存中关联这次系统位移，避免误学回拖。
+            _recorder?.BeginLearningRequest(observation.RequestId);
+            if (plan.Moves.Count > 0 || trigger == "undo")
                 _recorder?.Applied(observation.RequestId, trigger, application, submissionRecordedAt);
             if (deferred) return observation.RequestId;
             if (hasSubmission)

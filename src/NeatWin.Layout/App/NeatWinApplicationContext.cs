@@ -370,6 +370,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _workspaceMonitor.Timing.Cancel(Environment.TickCount64);
             if (!value.UseReference) SaveWorkspaceTiming();
             _referenceStore.SetEnabled(value.UseReference);
+            _recorder.SessionLearning.Reset();
             _useTimingPersonalization = value.UseReference;
         }
         if (value.UseImportedPlacement != _useImportedPlacement)
@@ -684,6 +685,10 @@ internal sealed class NeatWinApplicationContext : IDisposable
             ForegroundReading? initialReading = null, workspaceReading = null;
             _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
             var rules = _referenceStore.Rules.Read();
+            var plannerRules = _useImportedPlacement ? rules :
+                rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null };
+            if (_referenceStore.Enabled && workspaceObservation)
+                plannerRules = _recorder.SessionLearning.Apply(plannerRules);
             _surfaceRuleSource = rules;
             _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
             var activities = _recorder.LiveActivities(snapshot);
@@ -748,7 +753,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
             var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
             var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
-            var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
+            var pairs = pairSmart ? _recorder.BindRules(plannerRules, snapshot, liveHints, activities, focus, instanceUses) : [];
             if ((trigger == "automatic-gesture" || explicitSmart) && focus.Main != 0 && focus.Companion == 0)
             {
                 // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
@@ -826,7 +831,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 BrowserBarSample = browserBars,
                 VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
                     ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
-                Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null }, Activities = activities, InstanceUses = instanceUses,
+                Rules = plannerRules, Activities = activities, InstanceUses = instanceUses,
                 AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
                     rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
                     .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
@@ -1082,6 +1087,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private void OnLayoutVerified(LayoutRunObservation observation, IReadOnlyList<WindowSnapshot> snapshot)
     {
         if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening")) return;
+        if (_referenceStore.Enabled) _recorder.SessionLearning.Verified(observation);
         _taskSession.CompleteRequest(observation, observation.Outcome is "observed-match" or "kept-original"
             ? _surfaces.PrepareForLayout(snapshot) : []);
         if (observation.Actual is null || observation.Outcome == "intervened") return;

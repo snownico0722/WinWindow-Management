@@ -244,9 +244,11 @@ internal static partial class IntentLayoutPlanner
                     int affected = 0;
                     for (int i = 0; i < original.Length; i++)
                         if (original[i] != c.Rects[i] || c.Order[i] != i) affected++;
-                    // 首窗已付介入代价。每多动一扇窗，先要求略低于一次切换的额外收益，保留多窗解困的空间。
+                    // 首窗已付介入代价。多动一窗的代价随意图变化，切换时约 .23，开窗约 .09，松手约 .04。
+                    // 只按通用授权缩放，鼠标和个人敏感度仍然只影响已有的动作门槛。
                     return (weights?.Apply(cost) ?? cost) with { AffectedWindows = affected,
-                        AdditionalDisruption = groupContext.IsAutomaticLayout ? .035 * Math.Max(0, affected - 1) : 0 };
+                        AdditionalDisruption = groupContext.IsAutomaticLayout && affected > 1 ?
+                            .035 * (affected - 1) / groupContext.Decision.Authority : 0 };
                 }
                 var viewingModel = groupContext.Calibration?.Matches(area, group[0].Window.Dpi) == true
                     ? "calibrated-flat-screen-angle" : "normalized-distance-not-gaze";

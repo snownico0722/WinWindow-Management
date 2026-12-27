@@ -36,7 +36,7 @@ internal sealed class SolverFeedbackSession
             applied.Moves.Select(m => m.Window.Handle).Concat(applied.Layers.SelectMany(l => l.FrontToBack.Select(w => w.Handle))).ToHashSet());
     }
 
-    private static RectI Box(SolverPortfolio p, SolverBallot b, int i)
+    internal static RectI Box(SolverPortfolio p, SolverBallot b, int i)
     {
         var r = p.Rectangles[b.Frames[i]];
         return new(r[0], r[1], r[2], r[3]);

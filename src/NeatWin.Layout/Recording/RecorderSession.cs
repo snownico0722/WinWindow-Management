@@ -45,6 +45,9 @@ internal sealed partial class RecorderSession : IDisposable
     private long _senseUntil;
     private bool LiveSensing => _senseUntil > Environment.TickCount64;
     internal WindowSizeMemory SizeMemory { get; } = new();
+    internal SessionLayoutLearning SessionLearning { get; } = new();
+    internal void BeginLearningRequest(string request) =>
+        SessionLearning.Next(_store.Enabled && LiveSensing ? request : null);
 
     internal void SetLiveSensing(AutomaticLayoutMode mode, bool manualRequest = false)
     {
@@ -262,6 +265,7 @@ internal sealed partial class RecorderSession : IDisposable
         _interactionBatch.Clear(); _droppedInteractions = 0; InputHistory.Clear();
         _pointerBatch.Clear(); _droppedPointerStrokes = 0; _pointerWindows = null;
         _store.Clear();
+        SessionLearning.Reset();
         SizeMemory.Clear();
         _instanceHabits = [];
         ResetActivity();
@@ -330,7 +334,8 @@ internal sealed partial class RecorderSession : IDisposable
                 }
                 // 用事件发生前的采样，避开鼠标拖动导致的焦点变化和松手后的辅助摆位。
                 var usage = context == null ? null : ObservePlacementUse(snapshot, tick - 1);
-                _active = new(start, pid, tick, context, AutomationGuard.Stamp(hwnd), ++_gestureSequence, instance, batch, prior, usage);
+                _active = new(start, pid, tick, context, AutomationGuard.Stamp(hwnd), ++_gestureSequence, instance, batch, prior, usage)
+                    { Trial = SessionLearning.Take(instance) };
                 if (ObserveGestures)
                     QueueGesture(new(_active.Number, instance, "start", tick, start.VisualRect, start.WorkArea, start.Dpi,
                         AutomationGuard.IsMarked(hwnd), prior));
@@ -367,6 +372,7 @@ internal sealed partial class RecorderSession : IDisposable
                 _pending.Add(new(hwnd, pid, end.MonitorHandle, observation, released, active.Batch)
                 {
                     Automated = automated, ManualRelease = !automated,
+                    Trial = active.Trial,
                     AutomationStamp = AutomationGuard.Stamp(hwnd),
                 });
                 _contextDirty = true;
@@ -408,6 +414,9 @@ internal sealed partial class RecorderSession : IDisposable
                     try
                     {
                         var eligible = selected[i] != HabitAxes.None;
+                        // 回到原位的轴已被 Coalesce 排除出正向偏好，但仍是这次介入可能多余的反证。
+                        if (_store.Enabled && pending.Length == 1 && !item.Superseded && item.ManualRelease)
+                            SessionLearning.Learn(item.Trial, candidate, selected[i]);
                         var durable = CanWriteDiagnostics && eligible ? LayoutHabits.Observe(candidate, false, selected[i]) : null;
                         if (CanWriteDiagnostics)
                         {
@@ -827,6 +836,7 @@ internal sealed partial class RecorderSession : IDisposable
         WorkspaceFrame? Context, nint AutomationStamp, int Number, int Instance, int Batch, RecordedPlacementLink? Prior, PlacementUseObservation? Usage)
     {
         internal List<GesturePoint> Path { get; } = [];
+        internal SessionLayoutLearning.Trial? Trial { get; init; }
         internal long? LastSample { get; set; }
         internal int Omitted { get; set; }
     }
@@ -843,6 +853,7 @@ internal sealed partial class RecorderSession : IDisposable
         internal WindowAdjustmentObservation? Continuation { get; set; }
         internal bool Automated { get; init; }
         internal bool ManualRelease { get; init; }
+        internal SessionLayoutLearning.Trial? Trial { get; init; }
         internal RectI? AssistedTarget { get; set; }
         internal nint AutomationStamp { get; init; }
     }
