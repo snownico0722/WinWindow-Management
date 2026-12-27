@@ -323,7 +323,7 @@ class PreferenceTests(unittest.TestCase):
             checks = replay.get("RuleCoverage", []) + replay.get("PendingRules", [])
             change = replay["Comparison"]["Sessions"]["s3"]["Assumptions"]["resizable"]["Requests"][0]
             print(f"Role transfer on unseen pair: {checks}, moves={change['ChangedTargets']}")
-            self.assertFalse(any(t["Id"] == 8 and t["CandidateTarget"] for t in change["ChangedTargets"]),
+            self.assertFalse(any(t["Id"] == adj["WindowId"] + 1 and t["CandidateTarget"] for t in change["ChangedTargets"]),
                              "the reader can stay in place while the editor moves right")
             self.assertEqual(replay["Status"], "passed")
             self.assertEqual(checks[0]["Measured"], {"Relation": 1})

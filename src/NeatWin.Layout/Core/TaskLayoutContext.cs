@@ -251,8 +251,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
         bool Allow(WorkingPairRule rule) => !rule.OnlyWhenPaired ||
             Decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
             Focus is { IsConfirmedWorkingPair: true } focus && rule.Matches(focus.Main, focus.Companion) &&
-            Attention?.GetValueOrDefault(rule.First)?.Correction == null &&
-            Attention?.GetValueOrDefault(rule.Second)?.Correction == null;
+            !Corrected(rule.First) && !Corrected(rule.Second);
+        bool Corrected(nint window) => Attention?.GetValueOrDefault(window) is
+            { Correction: not null } or { RecentReturn: not null } or { RepeatedReversal: not null };
         return RulePairs.All(Allow) ? this : this with { RulePairs = RulePairs.Where(Allow).ToArray() };
     }
 

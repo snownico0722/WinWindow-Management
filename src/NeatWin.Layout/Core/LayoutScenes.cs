@@ -143,7 +143,11 @@ internal sealed record AttentionLane(WindowSnapshot Front, nint Source, int Side
             int freeOuter = Math.Max(Math.Min(a.Left, b.Left) - area.Left, area.Right - Math.Max(a.Right, b.Right));
             bool staggeredSevereOverlap = focus.Switches >= 2 && Math.Abs((a.X + a.Width / 2d) - (b.X + b.Width / 2d)) >= area.Width * .13 &&
                 a.Intersect(b).Area >= Math.Min(a.Area, b.Area) * .45 && freeOuter >= area.Width * .18;
-            if (staggeredSevereOverlap ||
+            // 两个独立任务已经反复切换，来源窗正文几乎全被盖住，而外侧足够完整放下一窗。
+            // 此时同侧约束会挡住单窗解困。七成是保守经验起点，不用程序名或历史方向决定是否放行。
+            bool blockedPair = focus.IsConfirmedWorkingPair && a.Intersect(b).Area >= b.Area * .70 &&
+                freeOuter >= Math.Min(a.Width, b.Width) && a.Area > 0 && b.Area > 0;
+            if (staggeredSevereOverlap || blockedPair ||
                 ctx.PairHints?.Any(h => h.Relation == TaskRelation.JointView && matches(h.First, h.Second)) == true ||
                 focus.Evidence == "recent-switch-pair" && focus.Switches >= 2 &&
                 (ctx.RulePairs?.Any(p => !p.OnlyWhenPaired && p.FirstSide != "either" && matches(p.First, p.Second)) == true ||
