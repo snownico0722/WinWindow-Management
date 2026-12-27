@@ -101,8 +101,8 @@ internal static partial class IntentLayoutPlanner
                 var task = InferTask(group, original, groupContext);
                 var goals = AttentionLayout.Targets(group, groupContext, strength);
                 var alternative = AmbiguousPair.Create(group, task, goals, groupContext);
-                var demands = CompileObjectives(group, task, groupContext, goals);
                 var horizontalPair = localOnly ? null : HorizontalReadingPair(group, task, goals, groupContext);
+                var demands = CompileObjectives(group, task, groupContext, goals, horizontalPair);
                 var order = Enumerable.Range(0, group.Length).ToArray();
                 int localPlacement = groupContext.GeometryOnlyWindow == 0 ? -1 :
                     Array.FindIndex(group, v => v.Window.Handle == groupContext.GeometryOnlyWindow);
@@ -350,7 +350,8 @@ internal static partial class IntentLayoutPlanner
                 var axes = groupContext.Diagnostics.TraceCandidateAxes ? new LayoutAxisEvidence() : null;
                 axes?.Observe(original, true);
                 HeldLayoutAxes? hold = null;
-                double fullRank = double.NegativeInfinity;
+                var bestBreakdown = baselineBreakdown;
+                TaskCostBreakdown? beforeSimplifying = null;
                 foreach (var candidate in candidates.Skip(1)) Evaluate(candidate, 0);
                 if (shadowAxes.Any(axis => axis.Change == ShadowChange.Generate))
                 {
@@ -393,9 +394,7 @@ internal static partial class IntentLayoutPlanner
                 // 纯几何调用没有打断的观察依据，保留其对明确整理命令选出的完整方案。
                 if (best.Kind != "keep" && group.Length <= 8 && groupContext.Attention != null)
                 {
-                    fullRank = bestScore;
-                    Candidate? measured = null;
-                    double withCost = 0;
+                    beforeSimplifying = bestBreakdown;
                     foreach (int i in order.Reverse())
                     {
                         var start = original[i];
@@ -407,12 +406,7 @@ internal static partial class IntentLayoutPlanner
                             var simpler = new RectI(mask.Contains('X') ? start.X : target.X, mask.Contains('Y') ? start.Y : target.Y,
                                 mask.Contains('W') ? start.Width : target.Width, mask.Contains('H') ? start.Height : target.Height);
                             if (simpler == target || !compared.Add((target, simpler))) continue;
-                            if (axes != null && !ReferenceEquals(measured, best))
-                            {
-                                measured = best;
-                                withCost = Breakdown(best).Total;
-                            }
-                            hold = new(i, mask, withCost, null);
+                            hold = new(i, mask, bestBreakdown.Total, null);
                             if (order.Any(j => j != i && (demands[i].WorkingSurface == null || demands[j].WorkingSurface == null) &&
                                 simpler.Intersect(best.Rects[j]).Area > target.Intersect(best.Rects[j]).Area))
                             {
@@ -426,18 +420,13 @@ internal static partial class IntentLayoutPlanner
                                 }
                                 continue;
                             }
-                            // 禁止 retain-existing-edges 在死守旧内缩左/右缘（浪费 >96 DIP 屏幕外侧留白）的同时把窗口压窄到低于目标阅读宽度的 85%。
-                            double edgeScale = (group[i].Window.Dpi == 0 ? 96 : group[i].Window.Dpi) / 96d;
-                            int wastedOuter = Math.Min(simpler.Left - area.Left, area.Right - simpler.Right);
-                            if (goals != null && simpler.Width < target.Width && simpler.Width < goals[i].Width * .85 &&
-                                wastedOuter > (int)Math.Round(96 * edgeScale))
-                                continue;
                             var frames = (RectI[])best.Rects.Clone();
                             frames[i] = simpler;
                             Evaluate(new("retain-existing-edges", frames, best.Order), 1);
                         }
                     }
                     hold = null;
+                    beforeSimplifying = null;
                 }
 
                 void Evaluate(Candidate candidate, int generation)
@@ -536,6 +525,14 @@ internal static partial class IntentLayoutPlanner
                     }
                     var breakdown = Breakdown(candidate, referenceCost);
                     var score = breakdown.Total;
+                    // 删减只能省去附带动作。所有轴共用完整方案的工作目标，
+                    // 防止逐轴退让把刚露出的正文、返回入口或双窗覆盖重新抹掉。
+                    if (beforeSimplifying != null && !PreservesWorkspaceBenefit(beforeSimplifying, breakdown))
+                    {
+                        audits.Add(new(candidate.Kind, score, "simplification-loses-benefit", breakdown, generation,
+                            Held: axes != null && hold != null ? hold with { GainFromMoving = score - hold.OriginalCost } : null));
+                        return;
+                    }
                     axes?.Observe(candidate.Rects, breakdown.Feedback == 0);
                     groupContext.Diagnostics.ShadowProbe?.Observe(group, candidate.Rects, breakdown.Feedback);
                     // 松手位置提供摆放意图。补齐落点的收益依然要和原位比较，不能给整组窗口无条件让位。
@@ -556,14 +553,13 @@ internal static partial class IntentLayoutPlanner
                     double rank = score + (centerTieCost ?? 0) - (matchesShadowRank ? baseThreshold * .5 : 0);
                     minimumThreshold = Math.Min(minimumThreshold, threshold);
                     if (breakdown.Feedback == 0) portfolio.Scored(candidate, rank, score < baseline - threshold);
-                    // 对未经手势点名的附带位移，若省下该轴仍有几乎相同的净收益，保留原边界。
-                    // 所有删减共同使用完整方案的一份余量，避免逐轴放宽后把本来要解决的问题丢掉。
+                    // 动作代价已计入总分。仅在真正平局时偏向少动，不用介入门槛为删减再次让分。
                     bool sameBenefit = hold != null && candidate.Kind == "retain-existing-edges" &&
                         groupContext.IsWorkspaceObservation && candidate.Order.SequenceEqual(best.Order) &&
-                        rank <= fullRank + Math.Min(threshold * .10, baseThreshold * .25);
+                        rank == bestScore;
                     if (breakdown.Feedback == 0 && (score < baseline - threshold && (best.Kind == "keep" || rank < bestScore || sameBenefit) ||
                         best.Kind == "keep" && needsRescue && candidate.Kind == "rescue"))
-                    { best = candidate; bestScore = rank; }
+                    { best = candidate; bestScore = rank; bestBreakdown = breakdown; }
                 }
 
                 // 这个可选的 partial 方法只在离线回放项目中实现。桌面构建会消除整个调用。
@@ -575,9 +571,12 @@ internal static partial class IntentLayoutPlanner
                 if (group.Length >= 3) reputationContext = "multi-window";
                 var continuation = alternative == null ? null :
                     PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
-                var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * minimumThreshold,
+                // 提高介入门槛只应淘汰小收益。限制近似平局的范围，避免信誉和后续可达性也随之放大。
+                // 上限约为原普通观察下的门槛，主动整理和跟手仍用各自更小的余量。
+                double tieBudget = Math.Min(minimumThreshold, 3 * baseThreshold);
+                var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
                     groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
-                    continuation, continuationBudget: .25 * minimumThreshold,
+                    continuation, continuationBudget: .25 * tieBudget,
                     audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
                 best = decision.Chosen;
                 for (var i = 0; i < group.Length; i++)
@@ -625,6 +624,11 @@ internal static partial class IntentLayoutPlanner
             .OrderBy(v => v.Window.ZOrder).FirstOrDefault();
         return main == null ? context : context with { Focus = new(main.Window.Handle, 0, 0, "explicit-front-window") };
     }
+
+    internal static bool PreservesWorkspaceBenefit(TaskCostBreakdown full, TaskCostBreakdown reduced) =>
+        reduced.Goal.Main <= full.Goal.Main && reduced.Goal.Access <= full.Goal.Access &&
+        reduced.Goal.Gesture <= full.Goal.Gesture &&
+        reduced.HorizontalSpace <= full.HorizontalSpace;
 
     internal static TaskCostBreakdown EffectiveBreakdown(TaskCostBreakdown breakdown, SmartTidyStrength strength,
         TaskEvidence[]? relations = null)

@@ -67,7 +67,7 @@ internal static partial class IntentLayoutPlanner
             return context with { Focus = new(primary, companion, 0, configured ? "configured-pair" : "learned-working-pair") };
         }
         var members = windows.Select(w => w.Window.Handle).ToHashSet();
-        var rules = context.RulePairs?.Where(r => members.Contains(r.First) && members.Contains(r.Second) &&
+        var rules = context.RulePairs?.Where(r => !r.OnlyWhenPaired && members.Contains(r.First) && members.Contains(r.Second) &&
             CanJoin(r.First) && CanJoin(r.Second) &&
             (mainHandle == 0 || r.First == mainHandle || r.Second == mainHandle)).Take(2).ToArray();
         if (rules is { Length: 1 })
@@ -329,10 +329,13 @@ internal static partial class IntentLayoutPlanner
             original[mouseSource], candidate.Rects[mouseSource]);
         var mouseReach = mouse?.ComfortSwitchRadiusDip == null || mouseOrigin == null ? null : new double?[windows.Length];
         var front = new List<RectI>();
+        int affected = 0;
         for (var rank = 0; rank < candidate.Order.Length; rank++)
         {
             var i = candidate.Order[rank];
             var w = windows[i].Window; var a = original[i]; var b = candidate.Rects[i];
+            // 求解和后处理共用一次计价。位置、尺寸和层序同时改变也只影响一扇窗。
+            if (i != rank || a != b) affected++;
             var scale = w.Dpi / 96.0;
             var intent = objectives[i];
             double simultaneous = intent.WorkingSurface?.Simultaneous ?? 1;
@@ -620,9 +623,20 @@ internal static partial class IntentLayoutPlanner
             }
             personal += error;
         }
+        // 首窗已付介入代价。开窗和切换要防止拆分位移，明确并读则需要同时给两窗分宽。
+        // 经验附加费从 .035 起，开窗约 .09、切换约 .23。鼠标状态和个人成本不在这里重复缩放。
+        double disruption = 0;
+        if (context.IsAutomaticLayout && affected > 1)
+        {
+            var decision = context.Decision;
+            double authority = decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
+                context.Scene?.Settings?.Intent == null ? decision.Authority : 1;
+            disruption = .035 * (affected - 1) / authority;
+        }
         return new(information, switching, continuity, reflow, peripheral, alignment, uncertainty, feedback, personal, pairCost,
             new(mainDeficit, accessDeficit, comfortDeficit), interruption)
-            { HorizontalSpace = HorizontalSpaceLoss(candidate.Rects, area, horizontalPair) };
+            { HorizontalSpace = HorizontalSpaceLoss(candidate.Rects, area, horizontalPair),
+                AffectedWindows = affected, AdditionalDisruption = disruption };
     }
 
     internal static bool TaskRefinementAcceptable(IReadOnlyList<VisibleWindow> visible,
@@ -670,7 +684,8 @@ internal static partial class IntentLayoutPlanner
             var goals = AttentionLayout.Targets(group, groupContext, options.SmartStrength);
             AttentionLayout.SetRestingCenter(group, goals, beforeObstacles, groupContext);
             var task = trace.Task?.Relations ?? InferTask(group, original, groupContext);
-            var demands = trace.Task?.Objectives ?? CompileObjectives(group, task, groupContext, goals);
+            var horizontalPair = options.SmartStrength == SmartTidyStrength.Gentle ? null : HorizontalReadingPair(group, task, goals, groupContext);
+            var demands = trace.Task?.Objectives ?? CompileObjectives(group, task, groupContext, goals, horizontalPair);
             if (!TaskSafe(group, original, c, area, options, groupContext, afterObstacles, goals: goals, objectives: demands)) return false;
             for (var i = 0; i < group.Length; i++)
                 foreach (var obstacle in afterObstacles)
@@ -678,7 +693,6 @@ internal static partial class IntentLayoutPlanner
                         before[i].Intersect(previousObstacleRects.GetValueOrDefault(obstacle.Handle)).Area) return false;
             var hint = new IntentHint((int)Math.Round(8 * group[0].Window.Dpi / 96.0), 0, 0);
             var observedExposure = MeasureBeforeExposure(group, original, area, desktop.Where(w => !trace.Handles.Contains(w.Handle)).ToArray(), context.InteractionCells);
-            var horizontalPair = options.SmartStrength == SmartTidyStrength.Gentle ? null : HorizontalReadingPair(group, task, goals, groupContext);
             var changed = EffectiveBreakdown(TaskCost(group, original, c, task, demands, area, groupContext, hint, afterObstacles,
                 goals, observedExposure, horizontalPair), options.SmartStrength, task);
             var plannedCost = EffectiveBreakdown(TaskCost(group, original, new("planned", before, order), task, demands, area, groupContext,

@@ -182,7 +182,9 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     PointI? MousePoint = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    MouseHabitProfile? MouseProfile = null)
+    MouseHabitProfile? MouseProfile = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? DecisionKind = null)
 {
     internal static RecordedTaskSignals From(TaskLayoutContext context, IReadOnlyDictionary<nint, int> ids, IReadOnlyList<WindowSnapshot>? snapshot = null)
     {
@@ -247,7 +249,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.InteractionCells is { Count: > 0 } cells
                 ? cells.Where(e => Id(e.Key) != 0 && UserCellWeights.IsValid(e.Value)).ToDictionary(e => Id(e.Key), e => e.Value)
                 : null, Id(context.HandoffScorePeer),
-            context.MouseFeatures, context.MousePhase, context.MousePoint, context.MouseProfile);
+            context.MouseFeatures, context.MousePhase, context.MousePoint, context.MouseProfile, context.Decision.Occasion.ToString());
     }
 
     private static ShadowAxis? ReadShadowRule(RecordedShadowRule value) =>

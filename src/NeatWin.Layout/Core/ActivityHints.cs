@@ -45,13 +45,14 @@ internal static class ActivityHints
         return foreground ? "foreground" : "visible-background";
     }
 
-    internal static bool MatchesRole(string role, WindowSnapshot window, TaskWindowHint? hint, string? activity) =>
+    internal static bool MatchesRole(string role, WindowSnapshot window, TaskWindowHint? hint, string? activity, string? use = null) =>
         role switch
         {
             "any" => true,
             "game" => activity == "game-like-interaction" ||
                 (window.IsForeground && !window.IsResizable && window.VisualRect.Area >= window.WorkArea.Area * .42),
-            "media" => hint?.MediaCompanion == true ||
+            "editing" or "reading" => use == role,
+            "media" => use == "playback" || hint?.MediaCompanion == true ||
                 activity is "media-with-motion" or "audible-with-motion" or "audible-media-session",
             "passive" => hint?.PassiveVisual == true || activity == "background-motion",
             "foreground" => window.IsForeground || activity == "foreground",

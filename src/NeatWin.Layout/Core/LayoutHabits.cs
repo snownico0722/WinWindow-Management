@@ -192,6 +192,7 @@ public sealed class ForegroundHistory
             if (_visits.Count > 0)
             {
                 var previous = _visits[^1];
+                if (_restoreEvent.Handle == previous.Handle && _restoreEvent.Tick <= now) _restoreEvent = default;
                 if (_returning.TryGetValue(previous.Handle, out var priorReturn) && priorReturn.Restored <= now)
                     _returning.Remove(previous.Handle);
                 if (_created.TryGetValue((previous.Handle, previous.Pid), out var left) && !left.PlacementSeen)
@@ -287,16 +288,27 @@ public sealed class ForegroundHistory
     // 同一进程内两份文档也可能分居左右。仅保留这个窗口实例上次在前台可用的矩形。
     private readonly Dictionary<nint, (WindowSnapshot Frame, long Seen)> _workingFrames = [];
     private readonly Dictionary<nint, (WindowSnapshot Frame, long Minimized, long? Restored)> _returning = [];
+    private (nint Handle, uint Pid, long Tick) _restoreEvent;
+
+    internal bool IsRestoring(IReadOnlyList<WindowSnapshot> snapshot, long now)
+    {
+        // 即便没存过旧坐标，MINIMIZEEND 也能排除首次开窗。与 ReturnFrame 共用同一前台关联时限。
+        lock (_visits)
+            return _restoreEvent.Handle != 0 && now - _restoreEvent.Tick is >= 0 and <= 1500 &&
+                snapshot.Any(w => w.IsForeground && w.Handle == _restoreEvent.Handle && w.ProcessId == _restoreEvent.Pid);
+    }
 
     internal void ResetRestoreMemory()
     {
-        lock (_visits) { _workingFrames.Clear(); _returning.Clear(); }
+        lock (_visits) { _workingFrames.Clear(); _returning.Clear(); _restoreEvent = default; }
     }
 
     public void MinimizeChanged(nint handle, uint pid, long now, bool restoring)
     {
         lock (_visits)
         {
+            if (restoring && handle != 0 && pid != 0) _restoreEvent = (handle, pid, now);
+            else if (_restoreEvent.Handle == handle) _restoreEvent = default;
             if (restoring)
             {
                 if (_returning.TryGetValue(handle, out var old) && old.Frame.ProcessId == pid && now >= old.Minimized && old.Restored == null)
@@ -457,6 +469,7 @@ public sealed class ForegroundHistory
             if (_rememberedNavigation?.Path.Hops.Any(hop => hop.Source == handle) == true) _rememberedNavigation = null;
             _workingFrames.Remove(handle);
             _returning.Remove(handle);
+            if (_restoreEvent.Handle == handle) _restoreEvent = default;
             _manualPlaces.Remove(handle);
             _reversals.Remove(handle);
             _submitted.Remove(handle);

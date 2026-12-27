@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.Json;
 using NeatWin.Core;
 
 internal static class AttentionWorkspaceChecks
@@ -5,6 +7,8 @@ internal static class AttentionWorkspaceChecks
     internal static void Run(Action<bool, string> check)
     {
         VerifiedTaskChecks(check);
+        ReplayKeepChecks(check);
+        AutomaticCostChecks(check);
         var area = new RectI(1920, 0, 1920, 1040);
         WindowSnapshot Window(int id, int x, int y, int width, int height) =>
             new(id, new(area.Left + x, y, width, height), new(area.Left + x, y, width, height),
@@ -373,6 +377,125 @@ internal static class AttentionWorkspaceChecks
 
     }
 
+    private static void AutomaticCostChecks(Action<bool, string> check)
+    {
+        var ordinary = new TaskLayoutContext(Focus: new(1, 0, 0), Attention: new Dictionary<nint, LayoutAttention>
+            { [1] = new(1, 1, .9, 0, true) })
+            { IsWorkspaceObservation = true, AllowGestureAssist = false, WorkspaceCause = WorkspaceChangeCause.Focus };
+        var added = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership |
+            WorkspaceChangeCause.Added | WorkspaceChangeCause.ForegroundAdded };
+        var departure = ordinary with { WorkspaceCause = WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed };
+        var restore = added with { WorkspaceCause = added.WorkspaceCause | WorkspaceChangeCause.Restored };
+        check(departure.Decision.Occasion == LayoutOccasion.Departure && departure.WorkspaceEvent == null &&
+            !departure.Decision.AllowsReclaim && departure.InterventionWeight(false) == ordinary.InterventionWeight(false) &&
+            restore.Decision.Occasion == LayoutOccasion.Restore && restore.GeometryOnlyWindow == 1 &&
+            restore.WorkspaceEvent == null && !restore.Decision.AllowsReclaim &&
+            (added with { WorkspaceCause = added.WorkspaceCause | WorkspaceChangeCause.Removed }).WorkspaceEvent == null,
+            "departures, restores and replacements do not inherit new-window pricing or reclaim authority");
+        var opening = ordinary with { FirstPlacementWindow = 1 };
+        var manual = ordinary with { ExplicitArrange = true };
+        check(ordinary.InterventionWeight(false) < added.InterventionWeight(false) &&
+            opening.InterventionWeight(false) == added.InterventionWeight(false) &&
+            added.InterventionWeight(false) < ordinary.InterventionWeight(true) &&
+            ordinary.InterventionWeight(true) < manual.InterventionWeight(false),
+            "incidental focus needs more gain than a new member, a release or an explicit request");
+
+        // 对同一批候选只改变介入权重，重现上一版普通观察门槛。两组共用新动作代价。
+        int previous = 0, current = 0, unchanged = 0, probes = 0;
+        foreach (double recent in new[] { 0d, .5, 1d })
+        foreach (int dpi in new[] { 96, 144 })
+        foreach (bool mirror in new[] { false, true })
+        for (int shortage = 12; shortage <= 80; shortage += 2)
+        {
+            probes++;
+            int Scale(int value) => value * dpi / 96;
+            var area = new RectI(-Scale(1920), 0, Scale(1920), Scale(1080));
+            var rect = new RectI(area.Left + Scale(50), Scale(45), Scale(941 - shortage), Scale(710));
+            if (mirror) rect = rect with { X = area.Right - Scale(50) - rect.Width };
+            var window = new WindowSnapshot(1, rect, rect, area, 1, default, true, true, true, 0, (uint)dpi);
+            var visible = new VisibilityAnalyzer().SelectForManualArrange([window], true);
+            IntentLayoutPlan Compare(double weight)
+            {
+                var settings = new LayoutScene("sweep", "workspace", Weights: new(Intervention: weight), ReconsiderSettled: true);
+                return LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, [window], ordinary with
+                {
+                    Rules = new(Version: 8, Scenes: [settings]),
+                    Attention = new Dictionary<nint, LayoutAttention> { [1] = ordinary.Attention![1] with { RecentSystemPlacement = recent } },
+                });
+            }
+            var oldGate = Compare(.35 / ordinary.InterventionWeight(false));
+            var newGate = Compare(1);
+            if (oldGate.Moves.Count != 0) previous++;
+            if (newGate.Moves.Count != 0) current++;
+            if (oldGate.Moves.Count != 0 && newGate.Moves.Count != 0 &&
+                oldGate.Moves.Single().TargetVisualRect == newGate.Moves.Single().TargetVisualRect) unchanged++;
+        }
+        check(current > 0 && previous > current && unchanged == current,
+            $"automatic gain sweep, {probes} probes: previous threshold moved {previous}, current {current}, same surviving targets {unchanged}");
+        var frame = new RectI(40, 140, 1000, 700);
+        var motion = new WindowMotionObjective(1, 1, 0, 1, null, null) { PriceLargeChanges = true };
+        var tiny = frame with { X = 50 };
+        var large = frame with { X = 540 };
+        var linear = motion with { PriceLargeChanges = false };
+        check(motion.Cost(frame, tiny) == linear.Cost(frame, tiny) && motion.Cost(frame, large) > linear.Cost(frame, large) &&
+            motion.Cost(frame, large) < linear.Cost(frame, large) + 2d / 9,
+            "a half-width move still pays an extra interruption cost, below the previous double quadratic surcharge");
+    }
+
+    private static void ReplayKeepChecks(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1080);
+        var left = new ObservedWindow(1, new(0, 0, 960, 1080), area, 96, 0, true, false, true, 1);
+        var right = left with { Id = 2, Rect = left.Rect with { X = 960 }, Foreground = false, ZOrder = 1 };
+        var frame = new WorkspaceFrame(DateTimeOffset.UnixEpoch, [left, right]);
+        var actual = frame with { Time = frame.Time.AddMilliseconds(600) };
+        var first = new LayoutRunObservation(LayoutRunObservation.CurrentVersion, "keep", "a", "automatic-workspace",
+            frame, [], [], [new([1, 2], "keep", 0, [])], null, "kept-original", [],
+            Signals: new(1, 2, 4, "recent-switch-pair", [], [], Attention: new(), WorkspaceCause: "Focus"));
+        var path = Path.Combine(Path.GetTempPath(), $"keep-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(zip.CreateEntry("plans-keep.jsonl").Open()))
+            {
+                void Scenario(string name, WorkspaceFrame? receipt, string outcome = "kept-original",
+                    ObservedWindow? next = null, bool reconsider = false)
+                {
+                    var request = first with { Session = name };
+                    writer.WriteLine(JsonSerializer.Serialize(request));
+                    if (receipt != null)
+                        writer.WriteLine(JsonSerializer.Serialize(request with { Actual = receipt, Outcome = outcome }));
+                    writer.WriteLine(JsonSerializer.Serialize(request with { RequestId = "b",
+                        Rules = reconsider ? new(Version: 8, Scenes: [new("compare", "workspace", ReconsiderSettled: true)]) : null,
+                        Before = frame with { Time = frame.Time.AddSeconds(1),
+                            Windows = [(next ?? right) with { Foreground = true, ZOrder = 0 }, left with { Foreground = false, ZOrder = 1 }] },
+                        Signals = first.Signals! with { Main = 2, Companion = 1 } }));
+                }
+                Scenario("verified", actual);
+                Scenario("reconsider", actual, reconsider: true);
+                Scenario("changed-later", actual, next: right with { Rect = right.Rect with { X = 961 } });
+                Scenario("late", actual with { Time = frame.Time.AddSeconds(2) });
+                Scenario("missing", null);
+                Scenario("truncated", actual with { Truncated = true });
+                var shifted = right with { Rect = right.Rect with { X = 961 } };
+                Scenario("changed", actual with { Windows = [left, shifted] }, next: shifted);
+                Scenario("intervened", actual, "intervened");
+                Scenario("guarded", actual, "guarded");
+            }
+            using var output = new StringWriter();
+            check(LayoutReplayEngine.RunCli(["--session-rollout", path], output) == 0, "keep receipt rollout executes");
+            var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .Where(row => row.TryGetProperty("RequestId", out var id) && id.GetString() == "b").ToArray();
+            check(rows.Length == 9 && rows.All(row => row.GetProperty("SettledSkip").GetBoolean() ==
+                (row.GetProperty("Session").GetString() == "verified")),
+                "only the timely unchanged observed keep settles the next focus flip, even with duplicate request rows");
+            check(rows.All(row => !row.GetProperty("PropagatedState").GetBoolean()),
+                "the same keep command cannot overwrite even one pixel of measured change during or after verification");
+        }
+        finally { File.Delete(path); }
+    }
+
     private static void VerifiedTaskChecks(Action<bool, string> check)
     {
         var area = new RectI(0, 0, 1920, 1040);
@@ -467,6 +590,17 @@ internal static class AttentionWorkspaceChecks
         session.Verify(arrangedThree);
         check(Capture(arrangedThree, repeat with { Focus = new(6, 2, 3) }).VerifiedTaskRepeat,
             "a verified three-window group holds when a third member takes focus before its receipt");
+        var survivors = arrangedThree.Take(2).Select(w => w with { IsForeground = w.Handle == 1 }).ToArray();
+        var departure = repeat with { WorkspaceCause = WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed };
+        check(Capture(survivors, departure).VerifiedTaskRepeat && Capture(survivors).VerifiedTaskRepeat &&
+            !Capture(arrangedThree, repeat with { Focus = new(6, 2, 3) }).VerifiedTaskRepeat,
+            "losing a third participant preserves a readable verified pair but rejoining needs a new decision");
+        session.Requested(three, triplePlan, start, context: requested);
+        session.Verify(arrangedThree);
+        session.Retire(6);
+        check(Capture(survivors, departure).VerifiedTaskRepeat &&
+            !Capture([survivors[0], survivors[1] with { VisualRect = survivors[1].VisualRect with { X = 626 } }], departure).VerifiedTaskRepeat,
+            "destroying a companion retains survivors only while every remaining frame matches exactly");
 
         WindowSnapshot[] solo = [left];
         var soloPlan = new IntentLayoutPlan([new(left, left.VisualRect with { Width = 1050 })], [], []);

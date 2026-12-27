@@ -89,7 +89,7 @@ def context(frame):
         exposure = w.get("Exposure") or {}
         windows.append({"Id": w["Id"], "AppKey": w.get("AppKey"), "Foreground": w.get("Foreground"),
                         "Dpi": w.get("Dpi"), "ZOrder": w.get("ZOrder"), "Rect": box, "WorkArea": area,
-                        "Topmost": w.get("Topmost"),
+                        "Topmost": w.get("Topmost"), "OwnerId": w.get("OwnerId"), "Resizable": w.get("Resizable"),
                         "Manageable": w.get("Manageable"), "LocalSurface": w.get("LocalSurface"),
                         "WorkAreaFraction": normalized(box, area), "VisibleRatio": ratio(w),
                         "OffscreenRatio": exposure.get("Offscreen"), "VisibleCells": exposure.get("Cells"),
@@ -245,6 +245,7 @@ class Recording:
                 before = row.get("Before") or {}
                 active = next((w for w in before.get("Windows", []) if w.get("Foreground")), {})
                 targets = [move["Id"] for move in row.get("Targets") or []]
+                signals = row.get("Signals") or {}
                 self.plan_evidence[key] = context(before), context(row.get("Actual"))
                 self.plans[key] = {"Version": row["Version"], "Trigger": row["Trigger"],
                                    "Outcome": row.get("Outcome"), "ActualObserved": has_actual,
@@ -257,6 +258,13 @@ class Recording:
                                    "Time": before.get("Time"), "ForegroundId": active.get("Id"),
                                    "ActualTime": (row.get("Actual") or {}).get("Time"),
                                    "SubmittedChange": bool(targets or row.get("Layers") or row.get("MinimizeTarget")),
+                                   "LayerOrMinimize": bool(row.get("Layers") or row.get("MinimizeTarget") or
+                                                          (row.get("Proposal") or {}).get("Layers")),
+                                   "WorkspaceEvent": workspace_event(row["Trigger"], signals),
+                                   "DecisionKind": signals.get("DecisionKind"), "CompanionId": signals.get("Companion"),
+                                   "GestureAnchor": signals.get("GestureAnchor"),
+                                   "NavigationIds": sorted({hop[k] for hop in (signals.get("Navigation") or {}).get("Hops") or []
+                                                            for k in ("Source", "Target") if hop.get(k)}),
                                    "MainId": (row.get("Signals") or {}).get("Main"),
                                    "ObservedChangeEvents": (row.get("Signals") or {}).get("ObservedChangeEvents"),
                                    "OmittedChanges": (row.get("Signals") or {}).get("OmittedChanges"),
@@ -315,8 +323,7 @@ class Recording:
             return next(iter(keys))
         return f"window:{window}"
 
-    def report(self):
-        use = activity_report(self)
+    def label_adjustments(self):
         releases = {(event["GestureId"], event["WindowId"]): event for event in self.gestures.values()
                     if event["Stage"] == "release"}
         for row in self.adjustments.values():
@@ -326,6 +333,10 @@ class Recording:
             row["AutomationMarked"] = marked
             row["Evidence"] = ("automation-marked" if marked else row["Outcome"] if row["Outcome"] in
                                ("stable", "assisted-release") else "unconfirmed")
+
+    def report(self):
+        use = activity_report(self)
+        self.label_adjustments()
         surface_events = sorted(self.surfaces.values(), key=lambda row: row["Tick"])
         local_since = {}
         for event in surface_events:
@@ -344,6 +355,7 @@ class Recording:
                 "Identities": {k: {"Identity": self.identity(k), **{f: sorted(vals) for f, vals in attrs.items()}}
                                for k, attrs in sorted(self.ids.items())},
                 **use, "MissedAssistance": missed, "InterventionAssessment": interventions, "PlanTriggers": field_counts(self.plans.values(), "Trigger"),
+                "ProductMetrics": product_metrics(self, missed),
                 "LayoutCoverage": self.layout_coverage(), "StreamCoverage": self.stream_coverage,
                 "LayoutLifecycle": sorted(self.lifecycle, key=lambda row: row["Tick"]),
                 "Plans": self.plans, "AdjustmentEvidence": field_counts(self.adjustments.values(), "Evidence"),
@@ -547,9 +559,136 @@ def intervention_assessment(record, missed):
             "CorrectionDiagnoses": field_counts(corrections, "Diagnosis"), "MissedGestureStatuses": missed["StatusCounts"]}
 
 
+def product_metrics(record, missed):
+    # 分母按请求去重。只统计能由前后桌面核对的自动几何动作，不能用「没拖回」推断满意。
+    trials = defaultdict(lambda: defaultdict(list))
+    for ev in record.gestures.values():
+        trials[ev["GestureId"], ev["WindowId"]][ev["Stage"]].append(ev)
+    manual = sorted(stamp(a["Before"]["Time"]) for a in record.adjustments.values()
+                    if a.get("Before") and a["Before"].get("Time"))
+    verified, searched, corrected, returned, undone = set(), set(), set(), set(), set()
+    followups = {e["Detail"]["RequestId"] for e in record.lifecycle if e.get("Stage") == "followup-ended"
+                 and (e.get("Detail") or {}).get("Reason") == "window-complete" and e["Detail"].get("RequestId")}
+    last = None
+    outside, scoped, repeated, durations, sequences = 0, 0, [], [], []
+    automatic = ("automatic-workspace", "automatic-opening")
+    ordered = sorted(((stamp(p["Time"]), req, p) for req, p in record.plans.items() if p.get("Time")),
+                     key=lambda row: row[0])
+    for when, req, p in ordered:
+        if p["Trigger"] == "undo" and p.get("UndoOfRequest") and p["Outcome"] == "observed-match" and p["ActualObserved"]:
+            undone.add(p["UndoOfRequest"])
+        if (p["Trigger"] not in automatic or not p["ActualTime"] or p.get("SubmitGuard")
+                or p["Failures"] or p["LayerOrMinimize"] or p["Truncated"] is not False):
+            last = None
+            continue
+        receipt = stamp(p["ActualTime"])
+        before, actual = record.plan_evidence[req]
+        main = p.get("MainId") or p.get("ForegroundId")
+        seen = matching_window(actual, main) if main else None
+        if receipt < when or not seen:
+            last = None
+            continue
+        if not p["SubmittedChange"]:
+            if (_verified_keep(p, main) and matching_window(before, main) and matching_window(before, main)["Rect"] == seen["Rect"]
+                    and any(main in (g.get("Ids") or []) and g["Selected"] == "keep" and g["AxisCoverage"]
+                            for g in p["CandidateGroups"])):
+                searched.add(req)
+            if last and main not in last[0]:
+                last = None
+            continue
+        targets = {t["Id"]: rect(t["Target"]) for t in p["SubmittedTargets"] or []}
+        if (p["Outcome"] != "observed-match" or not targets or any(not matching_window(before, i)
+                or not matching_window(actual, i) or not _near_box(matching_window(actual, i)["Rect"], box)
+                for i, box in targets.items())):
+            last = None
+            continue
+        moved = {i for i in targets if matching_window(before, i)["Rect"] != matching_window(actual, i)["Rect"]}
+        if not moved:
+            continue
+        verified.add(req)
+        durations.append(round(1000 * (receipt - when).total_seconds()))
+        if not p.get("MainId"):
+            last = None
+            continue
+        scoped += 1
+        task = {i for i in (main, p.get("CompanionId"), p.get("GestureAnchor")) if i}
+        task.update(p.get("NavigationIds", []))
+        outside += len(moved - task)
+        # 同一组窗口可互换主副位置。遇到另一个任务、手动调整或明确命令，连续操作即结束。
+        start = when
+        if (last and task == last[0] and 0 <= (when - last[1]).total_seconds() <= 30
+                and bisect_left(manual, when) == bisect_left(manual, last[1])):
+            start = last[2]
+            repeated.append(req)
+            sequences[-1] = round(1000 * (receipt - start).total_seconds())
+        else:
+            sequences.append(durations[-1])
+        last = task, receipt, start
+
+    for adj in record.adjustments.values():
+        req, wid, gid = adj.get("AfterRequest"), adj["WindowId"], adj["GestureId"]
+        if req not in verified or not _manual_trial(adj, trials[gid, wid]):
+            continue
+        p = record.plans[req]
+        votes = _correction_votes(record, adj, p)
+        if votes.get("Intervention", [None])[0] == -1:
+            returned.add(req)
+        link = adj.get("PriorPlacement") or {}
+        actual = matching_window(record.plan_evidence[req][1], wid)
+        if (wid in p["TargetWindowIds"] and actual and _near_box(actual["Rect"], adj["Start"])
+                and link.get("RequestId") == req and isinstance(link.get("ElapsedMs"), int) and 0 <= link["ElapsedMs"] <= 30000
+                and 0 < (stamp(adj["Before"]["Time"]) - stamp(p["ActualTime"])).total_seconds() <= 30):
+            corrected.add((req, adj["TrialFirstGestureId"] or gid))
+    feasible = {e["RequestId"] for e in missed["Gestures"] if e.get("RequestId") in searched
+                and e["Status"] == "no-system-placement"
+                and any(a.get("HistoricalSearch") == "feasible-not-selected" for a in e.get("Axes", []))}
+    reversals = verified & (returned | undone)
+    gestures = "gestures" in record.versions and "adjustments" in record.versions
+    return {"VerifiedGeometryRequests": len(verified), "SearchedKeeps": len(searched),
+            "GestureStreamsPresent": gestures, "FullFollowupRequests": len(verified & followups),
+            "ReversedRequests": sorted(reversals), "ObservedReversalPercent": percent(len(reversals), len(verified))
+            if gestures or reversals else None,
+            "FeasibleMissRequests": sorted(feasible), "ObservedFeasibleMissPercent": percent(len(feasible), len(searched))
+            if gestures else None,
+            "ManualCorrectionTrials": len(corrected) if gestures else None,
+            "TaskScopedRequests": scoped, "OutsideTaskWindowMoves": outside if scoped else None,
+            "RepeatWindowSeconds": 30, "RepeatedRequests": repeated, "RequestToReceiptMs": percentiles(durations),
+            "FirstRequestToLastReceiptMs": percentiles(sequences)}
+
+
 def axis_field(dimension):
     return {"horizontal-position": ("X", 0), "vertical-position": ("Y", 1),
             "width": ("Width", 2), "height": ("Height", 3)}[dimension]
+
+
+def workspace_event(trigger, signals):
+    # 与 TaskLayoutContext.WorkspaceEvent 同源。缺失切换原因的旧记录不能自动归为普通切窗。
+    if (trigger not in ("automatic-workspace", "automatic-opening") or signals.get("GestureAnchor")
+            or (signals.get("Navigation") or {}).get("Hops") or signals.get("FocusEvidence") == "handoff"):
+        return None
+    causes = set((signals.get("WorkspaceCause") or "").replace(" ", "").split(","))
+    if signals.get("DecisionKind"):
+        return {"Opening": "opening", "Switch": "ongoing"}.get(signals["DecisionKind"])
+    if "Restored" in causes:
+        return None
+    if (signals.get("FirstPlacementWindow")
+            or signals.get("FocusEvidence") in ("opening-resident-left", "opening-resident-right")):
+        return "opening"
+    if "Removed" in causes:
+        return None
+    if "ForegroundAdded" in causes:
+        return "opening"
+    return "ongoing" if "Focus" in causes and causes <= {"Focus", "Geometry", "Order", "WindowState", "Requested"} else None
+
+
+def _verified_keep(plan, window):
+    if (plan["SubmittedChange"] or plan.get("SubmitGuard") or plan.get("Failures")
+            or plan.get("ProposedTargets") or plan.get("LayerOrMinimize")):
+        return False
+    # 旧版空提交也记作 observed-match。新版还需要确认这个窗口确实参与了搜索。
+    return plan["Outcome"] == "observed-match" or plan["Outcome"] == "kept-original" and any(
+        window in (g.get("Ids") or []) and g.get("Selected") == "keep" and g.get("AxisCoverage")
+        for g in plan.get("CandidateGroups") or [])
 
 
 def missed_opportunities(record):
@@ -634,7 +773,7 @@ def missed_opportunities(record):
                     or len(recent) > 1 and recent[-2][0] == plan_time
                     or not actual_time or not plan_time <= stamp(actual_time) < strict_before):
                 return "unknown-request-verification", {"RequestId": request}
-            if plan["Outcome"] != "observed-match":
+            if not _verified_keep(plan, window_id):
                 return "unknown-request-verification", {"RequestId": request}
             source = record.plan_evidence[request][0]
             actual = record.plan_evidence[request][1]
@@ -1527,6 +1666,7 @@ def _edit_evidence(adj, app):
     twins = [w for w in others if (w.get("AppKey") or "").upper() == app and w.get("WorkAreaFraction")]
     return {
         "Time": adj["Time"], "App": app, "Partner": peer["AppKey"].upper() if peer else None,
+        "PeerId": peer["Id"] if peer else None,
         "Center": center if "position" in axes else None, "Width": fw if "width" in axes else None,
         "Height": fh if "height" in axes else None, "Order": order, "Overlap": overlap,
         "TwinWidths": (fw, twins[0]["WorkAreaFraction"][2]) if len(twins) == 1 else None,
@@ -1671,21 +1811,320 @@ def _collect_propose_observations(sessions, archive_habits):
     return deduped, triad_frames, cell_events
 
 
+def _near_box(a, b):
+    return a and b and all(abs(x - y) <= 3 for x, y in zip(a, b))
+
+
+def _manual_trial(adj, stages):
+    # 两端都要有真实输入边界。辅助松手只看自动摆放前的终点，不能把程序自己的结果喂回去。
+    work = adj["StartWorkArea"]
+    if (adj["Evidence"] not in ("stable", "assisted-release") or not adj.get("Time")
+            or not normalized(adj["Start"], work) or not adj["End"] or work != adj["EndWorkArea"] or not adj["Dpi"]
+            or not adj.get("GestureId") or not adj["Before"] or not adj["Before"]["Time"]):
+        return False
+    for stage, frame, expected in (("start", adj["Before"], adj["Start"]), ("release", adj["AtRelease"], adj["End"])):
+        if len(stages[stage]) != 1:
+            return False
+        event = stages[stage][0]
+        win = matching_window(frame, adj["WindowId"])
+        if (not win or not win["Manageable"] or win["LocalSurface"] or win["Topmost"] or win["OwnerId"]
+                or event.get("AutomationMarked") is not False or event["Frame"] != expected
+                or event.get("Prior") and event["Prior"] != adj.get("PriorPlacement")
+                or not _near_box(win["Rect"], expected) or event.get("Dpi") != adj["Dpi"] or win["Dpi"] != adj["Dpi"]
+                or win["WorkArea"] != work or event["WorkArea"] != work or not same_display(adj["Before"], frame, work)):
+            return False
+    start, release = stages["start"][0]["Tick"], stages["release"][0]
+    return start < release["Tick"] and release.get("StartTick") in (None, start)
+
+
+def _correction_votes(record, adj, plan):
+    link = adj.get("PriorPlacement") or {}
+    req, wid, work = adj["AfterRequest"], adj["WindowId"], adj["EndWorkArea"]
+    if (not req or link.get("RequestId") != req or not isinstance(link.get("ElapsedMs"), int)
+            or not 0 <= link["ElapsedMs"] <= 30000
+            or plan.get("Outcome") != "observed-match" or plan["TargetWindowIds"] != [wid]
+            or plan["SubmitGuard"] or plan["Failures"] or plan["LayerOrMinimize"]
+            or not plan["ActualTime"] or not plan["Time"]):
+        return {}
+    before, actual = record.plan_evidence[req]
+    original, applied = rect(link.get("Before")), rect(link.get("Submitted"))
+    if (not _near_box(rect(plan["SubmittedTargets"][0]["Target"]), applied)
+            or not _near_box(applied, adj["Start"])
+            or not stamp(plan["Time"]) <= stamp(plan["ActualTime"]) < stamp(adj["Before"]["Time"])
+            or stamp(adj["Before"]["Time"]) - stamp(plan["ActualTime"]) > timedelta(seconds=30)):
+        return {}
+    for frame, box in ((before, original), (actual, applied)):
+        win = matching_window(frame, wid)
+        if (not win or not _near_box(win["Rect"], box) or win["Dpi"] != adj["Dpi"] or win["WorkArea"] != work
+                or not same_display(frame, adj["Before"], work) or not win["Manageable"] or win["LocalSurface"]
+                or win["AppKey"] != matching_window(adj["Before"], wid)["AppKey"]):
+            return {}
+    # 一次动作只提供一份证据。完整拉回原位说明这次介入多余，不能同时拿它抬高移动与缩放成本。
+    end = adj["End"]
+    auto = set(changed_dimensions(original, applied, work))
+    edited = set(changed_dimensions(adj["Start"], end, work))
+    if not edited or not edited <= auto:
+        return {}
+    if not list(changed_dimensions(original, end, work)):
+        return {"Intervention": (-1, sorted(auto))}
+    # 在同一方向上回拉说明动作过大，继续推远说明动作偏小。跨过起点时无法区分方向错和幅度错。
+    changes = defaultdict(list)
+    for dim in sorted(edited):
+        _, i = axis_field(dim)
+        value = lambda box: box[i] + box[i + 2] / 2 if i < 2 else box[i]
+        step = value(applied) - value(original)
+        fraction = (value(end) - value(original)) / step
+        if fraction <= 0 or abs(fraction - 1) < .01:
+            continue
+        changes["Continuity" if i < 2 else "Reflow"].append((max(-1., 1 - fraction), dim))
+    return {name: (sum(v for v, _ in votes) / len(votes), [d for _, d in votes])
+            for name, votes in changes.items() if all(v * votes[0][0] > 0 for v, _ in votes)}
+
+
+def _trial_role(w, usage, activity):
+    # 与 PlacementUseObservation.UseOf / ActivityHints.MatchesRole 同步，程序名不参与分类。
+    wid = w["Id"]
+    if wid in (usage.get("Playing") or []):
+        return "media"
+    if wid == usage.get("Foreground") and usage.get("TextFocus"):
+        return "editing"
+    if wid in (usage.get("Scrolling") or []):
+        return "reading"
+    fraction = w.get("WorkAreaFraction")
+    if (activity == "game-like-interaction" or w["Foreground"] and w["Resizable"] is False
+            and fraction and fraction[2] * fraction[3] >= .42):
+        return "game"
+    if activity in ("media-with-motion", "audible-with-motion", "audible-media-session"):
+        return "media"
+    if activity == "background-motion":
+        return "passive"
+    return "foreground" if w["Foreground"] else "companion"
+
+
+def _role_observation(record, adj, ticks, start):
+    wid = adj["WindowId"]
+    app = record.identity(wid)
+    edit = _edit_evidence(adj, app.upper()) if _is_hex_app_key(app) else None
+    if (not edit or not edit["Order"] or edit["Overlap"] is None or not 0 <= edit["Overlap"] <= 1.0001
+            or "horizontal-position" not in changed_dimensions(adj["Start"], adj["End"], adj["EndWorkArea"])):
+        return None
+    peer = edit["PeerId"]
+    usage = adj["StartUsage"]
+    before = adj["Before"]
+    windows = [w for w in before["Windows"] if w["Manageable"] and not w["LocalSurface"] and not w["Topmost"]
+               and not w["OwnerId"] and w["WorkArea"] == adj["StartWorkArea"]]
+    if [w["Id"] for w in windows if w["Foreground"]] != [usage.get("Foreground")]:
+        return None
+    # 只取手势之前的活动采样。沿用在线八秒有效期，并核对位置和前台，避免把旧角色套给新任务。
+    activities = {}
+    index = bisect_left(ticks, start) - 1
+    if index >= 0 and start - ticks[index] <= 8000:
+        sample = record.activity[ticks[index]]
+        geometry = record.geometry.get(sample.get("GeometryTick"))
+        for a in sample.get("Windows") or []:
+            old, now = matching_window(geometry, a["Id"]), matching_window(before, a["Id"])
+            if old and now and old["Foreground"] == now["Foreground"] and old["Rect"] == now["Rect"]:
+                activities[a["Id"]] = a.get("ActivityHint")
+    roles = {w["Id"]: _trial_role(w, usage, activities.get(w["Id"])) for w in windows}
+    one, two = roles.get(wid), roles.get(peer)
+    counts = Counter(roles.values())
+    if (not one or not two or one == two or {one, two} == {"foreground", "companion"}
+            or counts[one] != 1 or counts[two] != 1):
+        return None
+    left, right = adj["End"], matching_window(before, peer)["Rect"]
+    shared = max(0, min(left[0] + left[2], right[0] + right[2]) - max(left[0], right[0]))
+    first, second = sorted((one, two))
+    return {"Roles": (first, second), "Apps": (edit["App"], edit["Partner"]) if one == first else
+            (edit["Partner"], edit["App"]), "Windows": [wid, peer] if one == first else [peer, wid],
+            "Overlap": shared / max(1, min(left[2], right[2])),
+            "Side": "left" if (one == first) == (edit["Order"] < 0) else "right"}
+
+
+def _personal_evidence(sessions):
+    result = []
+    for session, record in sorted(sessions.items()):
+        record.label_adjustments()
+        missed = {e["GestureId"]: e for e in missed_opportunities(record)["Gestures"]
+                  if e["Status"] == "no-system-placement"}
+        stages = defaultdict(lambda: defaultdict(list))
+        for ev in record.gestures.values():
+            stages[ev["GestureId"], ev["WindowId"]][ev["Stage"]].append(ev)
+        ticks = sorted(record.activity)
+        seen, requests = set(), set()
+        trials = Counter(a["TrialFirstGestureId"] or a["GestureId"] for a in record.adjustments.values())
+        for adj in sorted((a for a in record.adjustments.values() if a["Time"]), key=lambda a: stamp(a["Time"])):
+            wid, gid = adj["WindowId"], adj["GestureId"]
+            trial = adj["TrialFirstGestureId"] or gid
+            events = stages[gid, wid]
+            if trial in seen or not _manual_trial(adj, events):
+                continue
+            seen.add(trial)
+            miss = missed.get(gid, {})
+            req = adj["AfterRequest"] or miss.get("RequestId")
+            plan = record.plans.get(req, {})
+            role = _role_observation(record, adj, ticks, events["start"][0]["Tick"])
+            votes = {}
+            # 试摆链中间的松手不能表示用户拒绝整次介入，最终方向仍可由记录器已归因的轴学习。
+            if plan.get("WorkspaceEvent") and req not in requests and trials[trial] == 1:
+                if miss:
+                    # 搜索没有生成或约束已否决的落点，降低门槛也无法选中。
+                    dims = [a["Dimension"] for a in miss["Axes"] if a["HistoricalSearch"] == "feasible-not-selected"]
+                    if dims:
+                        votes = {"Intervention": (1, dims)}
+                else:
+                    votes = _correction_votes(record, adj, plan)
+            if not votes and not role:
+                continue
+            # 只用可归因的原请求核验角色。无回执的纯手摆仍可提供发现集的方向。
+            if (req in requests or not plan.get("Time") or stamp(plan["Time"]) >= stamp(adj["Before"]["Time"])
+                    or not miss and (plan["Outcome"] != "observed-match" or plan["SubmitGuard"] or plan["Failures"]
+                                     or (adj.get("PriorPlacement") or {}).get("RequestId") != req)):
+                req = None
+            if req:
+                requests.add(req)
+            result.append({"Session": session, "Time": adj["Time"], "RequestId": req,
+                           "BeforeTime": plan["Time"] if req else adj["Before"]["Time"], "WindowId": wid,
+                           "ManualRelease": adj["End"], "WorkArea": adj["EndWorkArea"],
+                           "Event": plan.get("WorkspaceEvent"), "Votes": votes, "Role": role})
+    return result
+
+
+def _personal_cutoff(samples, proposed, minimum, sessions):
+    # 优先留整段后续会话。只有一个会话时把切点挪到首个留出请求之前，保证回放能看到该请求。
+    if proposed is None or not samples:
+        return proposed, None
+    ranges = defaultdict(list)
+    for s in samples:
+        ranges[s["Session"]].extend([stamp(s["BeforeTime"]), stamp(s["Time"])])
+    # 没有纠正动作的请求也属于这一会话。按首个有效反馈切分会遗漏开头的对照请求。
+    for session, times in ranges.items():
+        times.extend(stamp(t) for t in sessions[session].times)
+    starts = sorted(min(times) for times in ranges.values())
+    gaps = [t for t in starts[1:] if all(min(times) >= t or max(times) < t for times in ranges.values())
+            and sum(stamp(s["Time"]) < t for s in samples) >= minimum]
+    if gaps:
+        return min(gaps, key=lambda t: abs(t - proposed)), "session"
+    crossing = [stamp(s["BeforeTime"]) for s in samples if stamp(s["BeforeTime"]) < proposed <= stamp(s["Time"])]
+    return min(crossing, default=proposed), "chronological"
+
+
+def _held_target(sample, axes):
+    return {**{key: sample[key] for key in ("Session", "RequestId", "WindowId", "WorkArea", "ManualRelease")},
+            "Axes": axes}
+
+
+def _learn_personal(samples, cutoff, minimum, accepted, rejected, known_apps):
+    discovery = [s for s in samples if cutoff is None or stamp(s["Time"]) < cutoff]
+    held = [s for s in samples if cutoff is not None and stamp(s["BeforeTime"]) >= cutoff]
+    targets = []
+    # 80% 是保守的一致性门槛。按独立动作计票，按样本量向默认成本 1 收缩，避免几次小修正导致频繁重排。
+    for event in ("ongoing", "opening"):
+        train = [s for s in discovery if s["Event"] == event and s["Votes"]]
+        test = [s for s in held if s["Event"] == event and s["Votes"]]
+        if not train:
+            continue
+        scene = {"Id": "auto-" + event, "Trigger": "workspace", "WorkspaceEvent": event, "Weights": {}}
+        weights = scene["Weights"]
+        counts = {}
+        for axis in ("Intervention", "Continuity", "Reflow"):
+            votes = [s["Votes"][axis][0] for s in train if axis in s["Votes"]]
+            checks = [s["Votes"][axis][0] for s in test if axis in s["Votes"]]
+            if not votes:
+                continue
+            strength = sum(votes)
+            matches = sum(v * strength > 0 for v in votes)
+            conflicts = sum(v * strength <= 0 for v in checks)
+            counts[axis] = {"Discovery": len(votes), "Agree": matches, "Holdout": len(checks), "Conflicts": conflicts}
+            if len(votes) >= minimum and matches >= .8 * len(votes) and checks and not conflicts:
+                value = round(2 ** (strength / (len(votes) + minimum)), 4)
+                if value != 1:
+                    weights[axis] = value
+        # 位移和缩放都印证同一种敏感度时，取两者共同部分作为整体打断成本，避免重复计价。
+        axes = set(weights)
+        if {"Continuity", "Reflow"} <= axes and (weights["Continuity"] - 1) * (weights["Reflow"] - 1) > 0:
+            common = min((weights["Continuity"], weights["Reflow"]), key=lambda v: abs(v - 1))
+            weights["Interruption"] = common
+            for name in ("Continuity", "Reflow"):
+                residual = round(weights.pop(name) / common, 4)
+                if residual != 1:
+                    weights[name] = residual
+        summary = {"Kind": "LayoutScene", "Rule": scene, "DiscoveryCount": len(train), "HoldoutCount": len(test),
+                   "HoldoutConfirmations": sum(bool(axes & s["Votes"].keys()) for s in test),
+                   "HoldoutCounterexamples": sum(c["Conflicts"] for c in counts.values()), "Evidence": counts}
+        if not weights:
+            rejected.append(dict(summary, RejectionReason="insufficient-or-conflicting-cost-evidence"))
+            continue
+        accepted.append(summary)
+        for s in test:
+            observed = {axis: s["Votes"][axis][1] for axis in sorted(axes & s["Votes"].keys())}
+            if observed and s["RequestId"]:
+                targets.append(dict(_held_target(s, observed), Scene=scene["Id"]))
+
+    roles = defaultdict(list)
+    for s in discovery:
+        if s["Role"]:
+            roles[s["Role"]["Roles"]].append(s["Role"])
+            known_apps.update(s["Role"]["Apps"])
+    for pair, examples in sorted(roles.items()):
+        test = [s for s in held if s["Role"] and s["Role"]["Roles"] == pair]
+        combos = {frozenset(e["Apps"]) for e in examples}
+        transfer = [s for s in test if set(s["Role"]["Apps"]) - known_apps]
+        side, agree = Counter(e["Side"] for e in examples).most_common(1)[0]
+        # 左右和叠放深度可以独立成立。深度按较窄窗口归一化，平铺为 0，允许 10% 的手摆误差。
+        overlap = round(_quantile(sorted(e["Overlap"] for e in examples), .5), 4)
+        rule = {"FirstRole": pair[0], "SecondRole": pair[1], "OnlyWhenPaired": True,
+                "FirstSide": side if agree >= .8 * len(examples) else "either"}
+        if sum(abs(e["Overlap"] - overlap) <= .10 for e in examples) >= .8 * len(examples):
+            rule["Overlap"] = overlap
+        conflicts = sum((rule["FirstSide"] != "either" and s["Role"]["Side"] != side) or
+                        ("Overlap" in rule and abs(s["Role"]["Overlap"] - overlap) > .10) for s in test)
+        summary = {"Kind": "RolePairRule", "Rule": rule, "DiscoveryCount": len(examples),
+                   "DistinctAppPairs": len(combos), "HoldoutCount": len(test), "UnseenAppTrials": len(transfer),
+                   "HoldoutConfirmations": len(test) - conflicts, "HoldoutCounterexamples": conflicts}
+        reason = None
+        if len(examples) < minimum or len(combos) < 2:
+            reason = "insufficient-cross-app-evidence"
+        elif rule["FirstSide"] == "either" and "Overlap" not in rule:
+            reason = "inconsistent-role-layout"
+        elif not transfer:
+            reason = "no-unseen-app-in-holdout"
+        elif conflicts:
+            reason = "contradictory-role-holdout"
+        if reason:
+            rejected.append(dict(summary, RejectionReason=reason))
+            continue
+        accepted.append(summary)
+        for s in transfer:
+            if s["RequestId"]:
+                targets.append(dict(_held_target(s, {"Relation": ["horizontal-position"]}),
+                                    Roles=list(pair), Windows=s["Role"]["Windows"]))
+    return {"Discovery": len(discovery), "Holdout": len(held), "HeldTargets": targets,
+            "DiscoveryBySession": field_counts(discovery, "Session"), "HoldoutBySession": field_counts(held, "Session")}
+
+
+def _rules_version(rules):
+    return 9 if rules.get("RolePairs") or any(s.get("WorkspaceEvent") for s in rules.get("Scenes", [])) else 8
+
+
 def propose(paths, holdout_fraction=0.30, min_evidence=3):
-    """Synthesize Version 8 CompiledLayoutRules from Discovery split and filter regressions on Holdout split."""
+    """Learn from independent discovery trials, reserving later requests for validation."""
     if not (0.0 <= holdout_fraction < 0.8):
         raise ValueError("holdout_fraction must be in [0.0, 0.8)")
     min_evidence = max(2, int(min_evidence))
     sessions, archives, _, _ = read_recordings(paths)
     archive_habits = _read_placement_habits_from_archives(paths)
     events, triad_frames, cell_events = _collect_propose_observations(sessions, archive_habits)
+    personal = _personal_evidence(sessions)
+    split_unit = None
 
     # 有重复共同操作的用户即使从未手摆，也能留下独立的场景验证段。按独立时间点切分，
     # 避免同一次试摆产生的多个轴或多张快照挤占留出集。
-    timeline = sorted({stamp(e["SplitTime"]) for e in events} | {f["EpisodeEnd"] for f in triad_frames})
+    timeline = sorted({stamp(e["SplitTime"]) for e in events} | {f["EpisodeEnd"] for f in triad_frames}
+                      | {stamp(s["Time"]) for s in personal})
     if len(timeline) >= min_evidence + 1 and holdout_fraction > 0:
         split_idx = max(min_evidence, int(round(len(timeline) * (1.0 - holdout_fraction))))
         cutoff_time = timeline[min(split_idx, len(timeline) - 1)]
+        cutoff_time, split_unit = _personal_cutoff(personal, cutoff_time, min_evidence, sessions)
         split_idx = bisect_left([stamp(e["SplitTime"]) for e in events], cutoff_time)
         discovery, holdout = events[:split_idx], events[split_idx:]
         holdout_status = "chronological-holdout"
@@ -1883,22 +2322,33 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
         else:
             accepted.append(summary)
 
+    known_apps = {app for e in discovery for app in (e["App"], e["Partner"]) if app}
+    evidence = _learn_personal(personal, cutoff_time, min_evidence, accepted, rejected, known_apps)
+    evidence["SplitUnit"] = split_unit
     compiled = {"Version": 8}
-    for field, kind in (("AppSlots", "AppSlot"), ("Pairs", "AppPairRule"), ("Scenes", "LayoutScene")):
-        ranked = sorted((e for e in accepted if e["Kind"] == kind),
-                        key=lambda e: (-e["HoldoutConfirmations"], -e["DiscoveryCount"]))
-        compiled[field] = [e["Rule"] for e in ranked[:64]]
-        for summary in ranked[64:]:
+    fields = {"AppSlot": "AppSlots", "AppPairRule": "Pairs", "LayoutScene": "Scenes", "RolePairRule": "RolePairs"}
+    for kind, field in fields.items():
+        limit = 32 if field == "RolePairs" else 64
+        # 场景按顺序首次命中。通用成本不能挡住更具体的参照窗保护。
+        def rank(e):
+            rule = e["Rule"]
+            broad = any(rule.get(k) in ("foreground", "companion") for k in ("FirstRole", "SecondRole"))
+            return "WorkspaceEvent" in rule or broad, -e["HoldoutConfirmations"], -e["DiscoveryCount"]
+        ranked = sorted((e for e in accepted if e["Kind"] == kind), key=rank)
+        if ranked or field != "RolePairs":
+            compiled[field] = [e["Rule"] for e in ranked[:limit]]
+        for summary in ranked[limit:]:
             accepted.remove(summary)
             rejected.append(dict(summary, RejectionReason="import-limit"))
 
     while len(json.dumps(compiled, separators=(",", ":")).encode("utf-8")) >= 65536:
         removed = min(accepted, key=lambda e: (e["HoldoutConfirmations"], e["DiscoveryCount"]))
-        field = {"AppSlot": "AppSlots", "AppPairRule": "Pairs", "LayoutScene": "Scenes"}[removed["Kind"]]
+        field = fields[removed["Kind"]]
         compiled[field].remove(removed["Rule"])
         accepted.remove(removed)
         rejected.append(dict(removed, RejectionReason="import-size-limit"))
 
+    compiled["Version"] = _rules_version(compiled)
     return {
         "ReportVersion": 1,
         "Archives": archives,
@@ -1911,6 +2361,7 @@ def propose(paths, holdout_fraction=0.30, min_evidence=3):
             "CutoffTime": cutoff_time.isoformat() if cutoff_time else None,
         },
         "CompiledRules": compiled,
+        "PersonalEvidence": evidence,
         "HoldoutInteractionSamples": dict(held_cells),
         "AcceptedCandidates": accepted,
         "RejectedCandidates": rejected,
@@ -1974,6 +2425,8 @@ def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interact
         empirical_b = b.get("EmpiricalVisibility") or {}
         for binding in b.get("RuleBindings") or []:
             field, index, ids = binding["Field"], binding["Index"], binding["Windows"]
+            if field == "RolePairs":
+                continue
             axes = set(binding.get("Axes") or ())
             hit = field, index
             for edit in edits_a.keys() & edits_b.keys():
@@ -2002,6 +2455,8 @@ def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interact
     result = []
     for field in ("AppSlots", "Pairs", "Scenes"):
         for index, rule in enumerate(rules.get(field, [])):
+            if rule.get("WorkspaceEvent"):
+                continue
             if field == "AppSlots":
                 required = set()
                 if rule.get("Side", "either") != "either" or "CenterBand" in rule:
@@ -2027,6 +2482,96 @@ def _replay_rule_coverage(rules, baseline_path, candidate_path, holdout_interact
     return result
 
 
+def _projected(row, window):
+    return rect(next((w["Rect"] for w in row.get("ProjectedWindows") or [] if w["Id"] == window), None))
+
+
+def _matches_role(rule, row, windows):
+    first, second = (_projected(row, wid) for wid in windows)
+    if not first or not second or min(first[2], second[2], first[3], second[3]) <= 0:
+        return False
+    distance = first[0] + first[2]/2 - second[0] - second[2]/2
+    overlap = max(0, min(first[0]+first[2], second[0]+second[2]) - max(first[0], second[0]))
+    shared_height = min(first[1] + first[3], second[1] + second[3]) - max(first[1], second[1])
+    return (shared_height >= .5 * min(first[3], second[3])
+            and (rule["FirstSide"] == "either" or (distance < 0 if rule["FirstSide"] == "left" else distance > 0))
+            and ("Overlap" not in rule or abs(overlap / min(first[2], second[2]) - rule["Overlap"]) <= .10))
+
+
+def _measure_personal_rule(field, index, rule, targets, default, without, candidate):
+    # 同一次请求的两种缩放假设只算一票。相对默认及去掉本条后的组合都要更好，排除搭别条规则的便车。
+    if field == "RolePairs":
+        required = {"Relation"}
+        samples = [t for t in targets if t.get("Roles") == [rule["FirstRole"], rule["SecondRole"]]]
+    else:
+        required = set(rule["Weights"])
+        if "Interruption" in required:
+            required.remove("Interruption")
+            required.update(("Continuity", "Reflow"))
+        samples = [t for t in targets if t.get("Scene") == rule["Id"]]
+    measured = defaultdict(list)
+    evidence = []
+    conflicts = []
+    for target in samples:
+        request = target["Session"], target["RequestId"]
+        wid = target["WindowId"]
+        errors = defaultdict(list)
+        for assume in (True, False):
+            key = (*request, assume)
+            rows = [data.get(key) for data in (default, without, candidate)]
+            new = rows[-1]
+            if (any(not r or r.get("Truncated") is not False or not r.get("InputFingerprint") for r in rows)
+                    or len({r["InputFingerprint"] for r in rows}) != 1):
+                continue
+            if field == "RolePairs":
+                # 仅窗口集合相同仍可能对调了用途。已经绑定却排错边的结果是反例，不能当作缺失样本跳过。
+                applied = any(b["Field"] == field and b["Index"] == index and b["Windows"] == target["Windows"]
+                              and "Relation" in b["Axes"] for b in new.get("RuleBindings") or [])
+                if applied and not _matches_role(rule, new, target["Windows"]):
+                    conflicts.append({"Session": request[0], "RequestId": request[1], "Resizable": assume})
+            else:
+                applied = any(e["Rule"] == rule["Id"] for e in new.get("SceneEffects") or [])
+            boxes = [_projected(r, wid) for r in rows]
+            if not applied or not all(boxes):
+                continue
+            for name, dimensions in target["Axes"].items():
+                for dim in dimensions:
+                    distances = [axis_error(box, target["ManualRelease"], target["WorkArea"], dim) for box in boxes]
+                    errors[name].append(round(distances[2] - min(distances[:2]), 6))
+        for name, deltas in errors.items():
+            if len(deltas) == 2 * len(target["Axes"][name]):
+                delta = max(deltas)
+                measured[name].append(delta)
+                evidence.append({"Session": request[0], "RequestId": request[1], "Axis": name, "WorstDelta": delta})
+    # 无实际改善的参数保留在报告里，不写入个人文件。某个请求变差时禁止用其他请求的收益抵消。
+    missing = [k for k in sorted(required) if not measured[k] or min(measured[k]) >= -1e-6]
+    regressed = [k for k in sorted(required) if measured[k] and max(measured[k]) > 1e-6]
+    if conflicts and "Relation" not in regressed:
+        regressed.append("Relation")
+    return {"Field": field, "Index": index, "Rule": rule, "Measured": {a: len(v) for a, v in measured.items()},
+            "MissingEvidence": missing, "Regressed": regressed, "HeldRequests": evidence, "RoleConflicts": conflicts}
+
+
+def _compare_personal(rules, targets, default_path, candidate_path, ablate):
+    if rules["Version"] < 9:
+        return []
+    default, _, _ = read_replay(default_path, allow_empty=True)
+    candidate, _, _ = read_replay(candidate_path, allow_empty=True)
+    checks = []
+    for field in ("Scenes", "RolePairs"):
+        for index, rule in enumerate(rules.get(field, [])):
+            if field == "Scenes" and not rule.get("WorkspaceEvent"):
+                continue
+            reduced = dict(rules)
+            reduced[field] = [item for i, item in enumerate(rules[field]) if i != index]
+            reduced["Version"] = _rules_version(reduced)
+            without, _, duplicates = read_replay(ablate(reduced), allow_empty=True)
+            if duplicates or without.keys() != candidate.keys():
+                raise ValueError("Personal rule replay returned mismatched requests")
+            checks.append(_measure_personal_rule(field, index, rule, targets, default, without, candidate))
+    return checks
+
+
 def replay_proposal(paths, report, command):
     def run(*args, output):
         result = subprocess.run([*command, *map(str, args)], stdout=output, stderr=subprocess.PIPE, timeout=300)
@@ -2047,6 +2592,14 @@ def replay_proposal(paths, report, command):
         holdout = root / "holdout.zip"
         write_holdout(paths, stamp(cutoff), holdout)
         old_path, new_path = root / "default.jsonl", root / "candidate.jsonl"
+
+        def ablate(reduced):
+            file, result = root / "without.json", root / "without.jsonl"
+            write_rules(file, reduced)
+            with result.open("wb") as output:
+                run(holdout, file, "*", candidate, output=output)
+            return result
+
         pending = []
         while True:
             write_rules(candidate, rules)
@@ -2057,6 +2610,8 @@ def replay_proposal(paths, report, command):
             if not comparison["CompletePairing"]:
                 return {"Status": "unpaired", "Comparison": comparison, "PendingRules": pending}
             checked = _replay_rule_coverage(rules, old_path, new_path, report.get("HoldoutInteractionSamples", {}))
+            checked.extend(_compare_personal(rules, report.get("PersonalEvidence", {}).get("HeldTargets", []),
+                                             old_path, new_path, ablate))
             missing = [entry for entry in checked if entry["MissingEvidence"]]
             if not missing:
                 break
@@ -2068,6 +2623,9 @@ def replay_proposal(paths, report, command):
             for entry in checked:
                 if not entry["MissingEvidence"]:
                     rules.setdefault(entry["Field"], []).append(entry["Rule"])
+            rules["Version"] = _rules_version(rules)
+            write_rules(candidate, rules)
+            run("--validate", candidate, output=subprocess.DEVNULL)
 
         rows = [row for session in comparison["Sessions"].values()
                 for view in session["Assumptions"].values() for row in view["Requests"]]
@@ -2347,7 +2905,7 @@ def fit_mouse(paths, base_rules=None):
     else:
         with ZipFile(paths[0]) as archive:
             rules = json.loads(archive.read("compiled-rules.json")) if "compiled-rules.json" in archive.namelist() else {}
-    rules.update(Version=8, Mouse=profile)
+    rules.update(Version=max(8, rules.get("Version", 1)), Mouse=profile)
     return rules, {"Split": split, "Archives": archives,
                    "DiscoverySessions": [name for name, _ in discovery], "HoldoutSessions": [name for name, _ in holdout],
                    "Discovery": {"Landing": len(landings), "Switch": len(radii), "Phase": dict(Counter(k for k, _ in phases))},
@@ -2371,17 +2929,17 @@ def main():
     check = commands.add_parser("compare", help="pair baseline and candidate LayoutModel replay stdout")
     check.add_argument("baseline")
     check.add_argument("candidate")
-    synth = commands.add_parser("propose", help="synthesize holdout-validated Version 8 CompiledLayoutRules from recording ZIPs")
+    synth = commands.add_parser("propose", help="synthesize holdout-validated placement, role and action cost rules")
     synth.add_argument("archives", nargs="+")
     synth.add_argument("--holdout-fraction", type=float, default=0.30, help="chronological holdout split fraction (default: 0.30)")
     synth.add_argument("--min-evidence", type=int, default=3, help="minimum independent discovery observations per rule (default: 3)")
     synth.add_argument("--rules-output", help="write ready-to-import compiled-rules.json to this file")
     synth.add_argument("--replay-command", action="append", help="one argv item per option, e.g. --replay-command WinWindow.exe --replay-command=--replay")
-    fit = commands.add_parser("fit-mouse", help="fit Version 8 mouse settings using recorded pointer strokes")
+    fit = commands.add_parser("fit-mouse", help="fit mouse settings using recorded pointer strokes")
     fit.add_argument("archives", nargs="+")
     fit.add_argument("--base-rules", help="starting rules to preserve when adding the mouse profile")
     fit.add_argument("--report", help="write split coverage and validation metrics as JSON")
-    fit.add_argument("-o", "--output", required=True, help="write Version 8 compiled-rules.json")
+    fit.add_argument("-o", "--output", required=True, help="write Version 8 or later compiled-rules.json")
     for command in (collect, check, synth):
         command.add_argument("-o", "--output", help="write JSON to this file instead of stdout")
     args = parser.parse_args()

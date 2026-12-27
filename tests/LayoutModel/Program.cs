@@ -15,6 +15,7 @@ CoupledDividerChecks.Run(Check);
 ScopedGeometryChecks.Run(Check);
 PlacementShadowChecks.Run(Check);
 SceneModelChecks.Run(Check);
+SessionLearningChecks.Run(Check);
 SceneModelChecks.CheckBoundaryRepair(Check);
 AttentionWorkspaceChecks.Run(Check);
 VideoFitChecks.Run(Check);
@@ -64,6 +65,31 @@ void Check(bool condition, string description)
     scheduler.Observe(added, 1400, false);
     Check(scheduler.Observe(added, 2000, false)?.Cause.HasFlag(WorkspaceChangeCause.Membership) == true,
         "a real app opened from the notification area still generates a membership change");
+    scheduler.Observe(windows, 2600, false);
+    var removal = scheduler.Observe(windows, 3200, false)?.Cause ?? WorkspaceChangeCause.None;
+    Check(removal.HasFlag(WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed) &&
+        !removal.HasFlag(WorkspaceChangeCause.Added),
+        "removing a background window records a departure without an arrival");
+    var back = added.Select(w => w with { IsForeground = w.Handle == 3 }).ToArray();
+    var restoreHistory = new ForegroundHistory();
+    restoreHistory.MinimizeChanged(3, 3, 3700, true);
+    Check(restoreHistory.IsRestoring(back, 3800) && !restoreHistory.IsRestoring(windows, 3800) &&
+        !restoreHistory.IsRestoring(back, 5600), "native restore needs a recent foreground match even without a saved rectangle");
+    scheduler.Observe(back, 3800, false, restoring: true);
+    Check(scheduler.Observe(back, 4400, false)?.Cause.HasFlag(WorkspaceChangeCause.Restored |
+        WorkspaceChangeCause.ForegroundAdded) == true, "the queued change keeps the foreground restore evidence");
+    restoreHistory.Retire(3);
+    Check(!restoreHistory.IsRestoring(back, 3900), "a reused handle cannot inherit the last restore");
+    scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
+    scheduler.Observe(back, 100, false);
+    Check(scheduler.Observe(back, 650, false, restoring: true)?.Cause.HasFlag(WorkspaceChangeCause.Restored) == true,
+        "native restore arriving between the first frame and dispatch still restricts the same visit");
+    scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
+    scheduler.Observe(back, 100, false, restoring: true);
+    scheduler.Observe(added, 190, false);
+    var newVisit = scheduler.Observe(added, 900, false)?.Cause;
+    Check(newVisit.HasValue && (newVisit.Value & (WorkspaceChangeCause.Restored | WorkspaceChangeCause.ForegroundAdded)) == 0,
+        "another foreground cannot inherit restore authority or the previous admission");
 
     scheduler.Reset(AutomaticLayoutMode.AutoFullAssist, windows, 0);
     scheduler.Observe([], 500, false, desktopFocused: true);

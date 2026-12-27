@@ -133,7 +133,7 @@
 
 ### 手势过程、晚于 30 秒的调整与观察空档
 
-离线分析报告的 `Evidence` 描述松手确认状态。即使端点是 `stable`，也要联查同一实例的试摆和 `PriorPlacement`，避免把回拖端点当作正向样本。分析工具不从端点生成个人规则。
+离线分析报告的 `Evidence` 描述松手确认状态。即使端点是 `stable`，也要联查同一实例的试摆和 `PriorPlacement`，避免把回拖端点当作正向样本。仅有端点无法生成个人规则。
 
 开启布局记录后，导出包里的 `gestures-*.jsonl` 保存逐次手势事件。用 `Session + GestureId` 关联同一次手势，用 `WindowId` 关联会话内的窗口实例。按住后原地松开、只动一两个像素、尚未通过稳定性确认的操作也会留下原始记录。窗口在松手前销毁、失去可用状态，或遇到暂停和退出时，已观察到的开始和结束原因可以保留。单有开始事件时，结束状态未知。
 
@@ -354,3 +354,44 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 按时间分开的发现集和留出集默认占约 70% 和 30%。报告保留每个候选的样本数和反例。只有实际移动或缩放过的轴才能为对应字段投票。同一次试摆在时间切分前合并。提供引擎时，先用 `--validate` 校验规则，再用同一批留出请求和参照测量比较默认和候选的结果。报告状态为 `passed` 时只写出留出回放中命中且有对应测量的规则。证据缺口记录在 `ReplayValidation.PendingRules`，移除这些规则后重新验证可导入的组合。多窗保护的候选需要在重复的主任务中观测到每个参照窗的实际操作，并在独立的留出段观察到同类共同工作。单纯同时可见的窗只为几何提供背景。省略引擎时，报告带有待评审候选，`ReplayValidation.Status` 为 `not-run`，`--rules-output` 需要引擎验证通过才产生文件。
 
 静态和连续回放中的 `RecordedLayerReturns` 仅统计按会话与请求 ID 关联的历史切回，可用来查看用户在实际布局上做过的后续动作。
+
+## Smart v3.13 的原位回执与分宽
+
+- 同一 RequestId 的首条记录表示请求。存在 Actual 时使用完整回执及其最终 Outcome。kept-original 仍表示没有提交移动，不能计作移动成功。只有可读的原位任务在实际回读之后才可能复用。回放到下一步时，晚于该步的回执尚未生效。
+- 连续回放只在模拟落点不同于历史命令时传播假设坐标。与实际提交不同的候选没有相应的原生回执，不能凭模拟坐标登记为已验证。旧记录缺失回读或发生截断时也保留这种不确定性。SettledSkip 只统计规划器确认跳过搜索的请求，重新比较后仍保留原位不计入。
+- 在 Portfolio.Ballots 的 Sources 查看 horizontal-reading-pair 和 horizontal-reading-pair-fixed-peer。后者保持一扇窗的外框不变，改另一扇的横向位置或宽度。几何去重时多个来源可以指向同一个方案。
+- 候选的 GainThreshold 仍用于和原位比较。删减候选出现 simplification-loses-benefit 表示主窗可读性、返回入口、手势或横向空间的缺额超过删减前的方案。该项有评分可供核对，但本次删减不能采用。
+
+## Smart v3.14 与个人规则 v9
+
+沿用上方的 `propose` 命令。可以一次传入多个 ZIP。脚本优先留出完整的后续会话，单次会话按时间切分。相同请求及重复导出的同一手势只计一次。旧版规则 v1–v8 仍可导入。没有新字段的候选仍用 v8，后续追加鼠标偏好会保留 v9。
+
+| 规则 | 训练依据 | 生效边界 |
+| --- | --- | --- |
+| `Scenes[].WorkspaceEvent` | 只用请求时的开窗、新成员及工作区变化信号，区分 `opening` 和 `ongoing` | 仅限 `workspace`，跳过主动整理、松手锚点、交接和导航。具体的参照窗保护排在前面 |
+| `Weights.Intervention` | 单窗落位后 30 秒内完整拖回会降低介入倾向。经核实保持原位后手动移到当时可行的对应轴会提高介入倾向 | 需要原始手势、可比工作区、回执和明确因果关联。未生成、被否决或未执行搜索的候选不投票 |
+| `Weights.Continuity`、`Reflow`、`Interruption` | 部分回拉提高成本，同向推远降低成本。分别评估位移、缩放和两者一致的整体动作偏好 | 只用用户确实调整且系统刚改变过的轴。单次试摆链、自动化输入、层序变化和多窗提交不支持推断整体动作成本 |
+| `RolePairs[].OnlyWhenPaired` | 以动手前的共同使用和角色为条件。以手动横移后的左右次序、重叠占较窄窗宽的比例为目标。辅助松手取辅助前的落点 | 已确认往返、角色唯一、非置顶且没有所属窗口。支持 `editing`、`reading`、`media`、`game` 等角色。角色规则不含应用选择器 |
+
+在 `PersonalEvidence` 检查发现和留出会话、可归因的请求及人工落点。默认至少需要三次独立发现样本。角色验证要求发现阶段有不同的应用组合，留出阶段有新应用。检查 `AcceptedCandidates` 和 `RejectedCandidates` 的支持度与反例。导入前以 `ReplayValidation.ValidatedRules` 为准。
+
+回放以同一会话、请求、输入指纹及缩放假设配对。对每条新规则再关闭该条重算，核对 `RuleBindings` 或 `SceneEffects`。在 `RuleCoverage[].HeldRequests` 查看相对两组对照中较优者的误差变化 `WorstDelta`。负值表示更接近手动落点。两种缩放假设取较差值，只算一次。角色换边或深度不符在 `RoleConflicts` 中列出。没有改善或测量不足的条目进入 `PendingRules`，剩余组合重新回放。实际减少的拖动次数仍需使用后续真实记录核对。
+
+## Smart v3.15 的事件和会话指标
+
+`Signals.WorkspaceCause` 保留旧标记，增记 `Added`、`Removed`、`ForegroundAdded` 和 `Restored`。新增的 `Signals.DecisionKind` 表示提交前的判断。只有 `Opening` 和 `Switch` 分别进入个人定价的 `opening` 和 `ongoing`。另有 `Departure`、`Restore`、`Navigation`、`Release`、`Explicit`、`Structural`、`Unknown`。旧记录缺少方向时保留未知，独立的首次落位或开窗来源仍可采用。混合变化不推定是谁打开或关闭了窗口。
+
+`Groups[].Candidates[].Breakdown.AffectedWindows` 按组内位置、尺寸或层序改变的窗口去重，`AdditionalDisruption` 是纳入总分的额外代价。两项为零时省略。这里记录候选预计影响，实际结果还需核对回执。
+
+分析报告每个会话的 `ProductMetrics` 只统计有前后桌面可核对的自动工作区或开窗请求，几何动作与层序、最小化分开分析。
+
+| 想核对的问题 | 字段和分母 | 解释边界 |
+| --- | --- | --- |
+| 哪些动作被拒绝 | `ReversedRequests`、`ObservedReversalPercent`，分母为 `VerifiedGeometryRequests` | 已确认撤销或可归因的单窗完整拖回，同一请求只算一次。用户没动不表示满意 |
+| 原位后哪些任务仍需帮助 | `FeasibleMissRequests`、`ObservedFeasibleMissPercent`，分母为 `SearchedKeeps` | 只计主窗实际保持且有搜索覆盖的请求。手动补摆至少有一轴可行而未选，无法保证整套落点都可行 |
+| 补摆多少次 | `ManualCorrectionTrials` | 手势首尾可核实且有 30 秒内因果链接。按请求和试摆链去重 |
+| 有没有动到任务之外 | `OutsideTaskWindowMoves`，覆盖 `TaskScopedRequests` | 实际坐标变化且不属于主窗、搭档、手势窗或导航路径的目标数。可能包含确实需要避让的窗口 |
+| 是否反复重排 | `RepeatedRequests` | 同一组窗口连续两次已验证移动相隔不超过 30 秒，之间无已记录手摆。主副互换仍视为同一组 |
+| 什么时候读到了最后一次落位 | `RequestToReceiptMs`、`FirstRequestToLastReceiptMs` | 分别按请求和连续操作统计 P50 与 P95。含回读等待，无法直接测出用户感知的稳定时间 |
+
+结合 `GestureStreamsPresent`、`FullFollowupRequests`、`StreamCoverage` 查看覆盖。缺失分母或缺少手势流时百分比可能为 null。只有已核实撤销时仍可列出观察到的下限。按请求去重，不能把两种尺寸假设当两次真实使用。

@@ -58,6 +58,23 @@ public sealed record WindowSizeFloor(nint Handle, int MinWidth, int MinHeight);
 // 诊断只观察候选。会改变生成和排序的 ShadowAxes 以及求解时间归求解上下文所有。
 internal readonly record struct LayoutDiagnostics(bool TraceCandidateAxes = false, ShadowReplayProbe? ShadowProbe = null);
 
+internal enum LayoutOccasion { Unknown, Explicit, Release, Navigation, Opening, Departure, Restore, Switch, Structural }
+
+// 一次请求只有一个意图。允许调整的范围、学习分组和回收权限都从相同的事前证据推导。
+internal readonly record struct LayoutDecision(LayoutOccasion Occasion, nint OnlyWindow)
+{
+    internal double Authority => Occasion switch
+    {
+        LayoutOccasion.Explicit => 1, LayoutOccasion.Release => .85, LayoutOccasion.Opening => .40, _ => .15
+    };
+    internal string? PricingEvent => Occasion switch
+    {
+        LayoutOccasion.Opening => "opening", LayoutOccasion.Switch => "ongoing", _ => null
+    };
+    internal bool AllowsReclaim => OnlyWindow == 0 &&
+        Occasion is LayoutOccasion.Explicit or LayoutOccasion.Release or LayoutOccasion.Switch or LayoutOccasion.Opening;
+}
+
 public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDisplay[]? Displays = null,
     ViewingCalibration? Calibration = null, TaskPairHint[]? PairHints = null,
     TaskWindowHint[]? WindowHints = null, ManualWindowGesture? RecentGesture = null,
@@ -98,9 +115,7 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal nint LocalPlacementWindow { get; init; }
     internal bool StandardWorkspace { get; init; }
     // 这次松手直接推翻了系统刚做的动作。辅助最多再动用户接手的窗，免得一次试摆牵动整组。
-    internal nint GeometryOnlyWindow => LocalPlacementWindow != 0 ? LocalPlacementWindow :
-        !ExplicitArrange && AllowGestureAssist && RecentGesture is { } g && GestureAnchor == g.WindowHandle &&
-        Attention?.GetValueOrDefault(GestureAnchor)?.RecentReturn?.MatchesRelease(g) == true ? GestureAnchor : 0;
+    internal nint GeometryOnlyWindow => Decision.OnlyWindow;
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
@@ -117,13 +132,45 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal MouseHabitProfile? MouseProfile { get; init; }
     internal double MouseDamping => IsWorkspaceObservation && !ExplicitArrange ? MousePhase?.Damping ?? 1 : 1;
 
+    internal LayoutDecision Decision
+    {
+        get
+        {
+            nint only = LocalPlacementWindow;
+            if (ExplicitArrange) return new(LayoutOccasion.Explicit, only);
+            if (GestureAnchor != 0)
+            {
+                if (only == 0 && AllowGestureAssist && RecentGesture is { } g && GestureAnchor == g.WindowHandle &&
+                    Attention?.GetValueOrDefault(GestureAnchor)?.RecentReturn?.MatchesRelease(g) == true) only = GestureAnchor;
+                return new(LayoutOccasion.Release, only);
+            }
+            if (!IsWorkspaceObservation) return new(LayoutOccasion.Unknown, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Restored))
+                return new(LayoutOccasion.Restore, Focus?.Main ?? only);
+            if (Focus?.Evidence == "handoff" || Focus?.Navigation is { Length: > 0 } || Focus?.NavigationAncestors is { Length: > 0 })
+                return new(LayoutOccasion.Navigation, only);
+            if (FirstPlacementWindow != 0 || Focus?.OpeningResidentLeft != null) return new(LayoutOccasion.Opening, only);
+            // 同一轮既进又出、只有后台新增或旧版只记成员变化时，均不能推定前台开启了新任务。
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Removed))
+                return new(WorkspaceCause.HasFlag(WorkspaceChangeCause.Added) ? LayoutOccasion.Unknown : LayoutOccasion.Departure, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.ForegroundAdded)) return new(LayoutOccasion.Opening, only);
+            if ((WorkspaceCause & (WorkspaceChangeCause.Membership | WorkspaceChangeCause.Added)) != 0)
+                return new(LayoutOccasion.Unknown, only);
+            if (WorkspaceCause.HasFlag(WorkspaceChangeCause.Focus)) return new(LayoutOccasion.Switch, only);
+            return new(WorkspaceCause == WorkspaceChangeCause.None ? LayoutOccasion.Unknown : LayoutOccasion.Structural, only);
+        }
+    }
+
+    internal string? WorkspaceEvent => Decision.PricingEvent;
+
     // 这些系数决定相对原位要多少净收益才值得提交，不代替窗口实际几何变化的感知成本。
     internal double InterventionWeight(bool followsGesture)
     {
         if (ExplicitArrange) return 1;
         if (followsGesture) return .85;
-        double weight = Focus?.OpeningResidentLeft != null || WorkspaceCause.HasFlag(WorkspaceChangeCause.Membership) ? .55 :
-            IsWorkspaceObservation || GestureAnchor != 0 ? .35 : 1;
+        // 同一桌面切焦点时，零碎的舒适度收益不值得一次打断。新成员更可能真正挤占工作区。
+        // 平衡档下的通用起点分别为 .12 和 .045，鼠标相位与场景权重仍在此基础上修正。
+        double weight = !IsAutomaticLayout ? 1 : GestureAnchor != 0 ? .15 : Decision.Authority;
         return weight * (IsWorkspaceObservation ? MousePhase?.Intervention ?? 1 : 1);
     }
 
@@ -166,8 +213,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
 
     internal TaskLayoutContext WithCurrentCorrections(IReadOnlyList<WindowSnapshot> desktop)
     {
+        var context = RespectCurrentIntent();
         if (ExplicitArrange || Placement is not { Length: > 0 } || Attention == null ||
-            !Attention.Values.Any(a => a.Correction != null)) return this;
+            !Attention.Values.Any(a => a.Correction != null)) return context;
         var revised = new List<PlacementPreference>();
         foreach (var preference in Placement)
         {
@@ -196,7 +244,20 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
                     Partner = position >= .40 || region >= .40 || depth >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
                     RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = depth >= .40 ? preference.InnerOverlap : null });
         }
-        return this with { Placement = revised.ToArray() };
+        return context with { Placement = revised.ToArray() };
+    }
+
+    internal TaskLayoutContext RespectCurrentIntent()
+    {
+        if (RulePairs?.Any(r => r.OnlyWhenPaired) != true) return this;
+        // 跨应用推断只能在真实搭档间比较落点。松手、最近的主动纠正、导航和恢复不授权它换边。
+        bool Allow(WorkingPairRule rule) => !rule.OnlyWhenPaired ||
+            Decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
+            Focus is { IsConfirmedWorkingPair: true } focus && rule.Matches(focus.Main, focus.Companion) &&
+            !Corrected(rule.First) && !Corrected(rule.Second);
+        bool Corrected(nint window) => Attention?.GetValueOrDefault(window) is
+            { Correction: not null } or { RecentReturn: not null } or { RepeatedReversal: not null };
+        return RulePairs.All(Allow) ? this : this with { RulePairs = RulePairs.Where(Allow).ToArray() };
     }
 
     internal bool HasRecentInput(nint handle) => Attention?.GetValueOrDefault(handle)?.Input >= .65;
@@ -364,7 +425,9 @@ public sealed class TaskLayoutSession
     {
         if (plan.Moves.Count == 0 && plan.Layers.Count == 0)
         {
-            if (_pending != null || _pendingTask != null || !CanPreserveTask(context) || context!.VerifiedTaskRepeat ||
+            // 开启诊断时跳过搜索也会输出一条 keep，不能用它发起新的原位确认。
+            if (_pending != null || _pendingTask != null || !CanPreserveTask(context) ||
+                context!.VerifiedRepeat || context.VerifiedTaskRepeat ||
                 context.Focus is not { Main: not 0 } focus) return false;
             var kept = plan.Groups.FirstOrDefault(g => g.Selected == "keep" && g.Handles.Contains(focus.Main));
             if (kept == null) return false;
@@ -457,6 +520,12 @@ public sealed class TaskLayoutSession
         {
             var settled = _settledTasks[i];
             if (!settled.Members.Any(p => p.Window.Handle == front.Handle)) continue;
+            // 只有离开证据才允许缩小记忆。下方仍逐一核对余下窗口的身份、像素、可读性和任务成员。
+            if (context.Decision.Occasion == LayoutOccasion.Departure && local.Length < settled.Surfaces.Length)
+            {
+                var retired = settled.Surfaces.Where(w => !desktop.Any(d => d.Handle == w.Handle)).Select(w => w.Handle).ToHashSet();
+                if (retired.Count > 0) _settledTasks[i] = settled = Without(settled, retired);
+            }
             var members = settled.Members.Select(p => desktop.FirstOrDefault(w => SameSurface(p.Window, w, 0)))
                 .OfType<WindowSnapshot>().ToArray();
             if (members.Length != settled.Members.Length || settled.Display != Display(context, front) ||
@@ -565,13 +634,45 @@ public sealed class TaskLayoutSession
         _pendingRequest = null;
     }
 
+    // 日志的 kept-original 只描述“没有提交”。先确认这是规划器主动保留的请求，
+    // 再让 Verify 用零像素容差检查同一批窗口和实际可读性。失败或中断不能变成可复用的任务。
+    internal void CompleteRequest(LayoutRunObservation receipt, IReadOnlyList<WindowSnapshot> actual)
+    {
+        if (_pendingRequest != receipt.RequestId) return;
+        bool submitted = receipt.Targets.Length != 0 || receipt.Layers.Length != 0;
+        bool eligible = receipt.Actual is { Truncated: false } && !receipt.Before.Truncated &&
+            receipt.SubmitGuard == null && receipt.SubmissionFailures is not { Length: > 0 } &&
+            (submitted
+                ? _pending != null && receipt.Outcome == "observed-match" &&
+                    (receipt.MinimizeTarget == null || receipt.MinimizeVerified == true)
+                : _pending == null && _pendingTask != null && receipt.Outcome == "kept-original" &&
+                    receipt.MinimizeTarget == null && receipt.Proposal is not ({ Targets.Length: > 0 } or { Layers.Length: > 0 }));
+        if (eligible) VerifyRequest(receipt.RequestId, actual);
+        else CancelVerification(receipt.RequestId);
+    }
+
     public void Invalidate() { CancelVerification(); _verified = null; _settledTasks.Clear(); }
 
     internal void Retire(nint handle)
     {
-        if (_pendingTask?.Surfaces.Any(w => w.Handle == handle) == true) CancelVerification();
-        _settledTasks.RemoveAll(task => task.Surfaces.Any(w => w.Handle == handle));
+        _verified = null;
+        if (_pendingTask?.Surfaces.Any(w => w.Handle == handle) == true ||
+            _pending?.Any(w => w.Handle == handle) == true) CancelVerification();
+        // 销毁后立即删除该实例，即使同进程下一刻复用 HWND 也只能算新成员。
+        for (int i = _settledTasks.Count - 1; i >= 0; i--)
+        {
+            if (!_settledTasks[i].Surfaces.Any(w => w.Handle == handle)) continue;
+            var remaining = Without(_settledTasks[i], [handle]);
+            if (remaining.Members.Length == 0) _settledTasks.RemoveAt(i);
+            else _settledTasks[i] = remaining;
+        }
     }
+
+    private static SettledTask Without(SettledTask task, HashSet<nint> retired) => task with
+    {
+        Members = task.Members.Where(p => !retired.Contains(p.Window.Handle)).ToArray(),
+        Surfaces = task.Surfaces.Where(w => !retired.Contains(w.Handle)).ToArray()
+    };
 
     public static string LayoutKey(IEnumerable<WindowSnapshot> windows) => string.Join(";",
         windows.OrderBy(w => w.Handle).Select(w => $"{w.Handle}:{w.ProcessId}:{w.WorkArea}:{w.Dpi}:{w.VisualRect}:{w.ZOrder}"));

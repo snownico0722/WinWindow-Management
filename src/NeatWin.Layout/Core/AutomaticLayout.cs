@@ -4,7 +4,12 @@ namespace NeatWin.Core;
 public enum AutomaticLayoutMode { Off = 0, AutoFullAssist = 3, Standard = 5 }
 public enum LayoutTrigger { Manual, AfterGesture, WorkspaceChange, NewTaskOpening }
 [Flags]
-public enum WorkspaceChangeCause { None = 0, Focus = 1, Membership = 2, Geometry = 4, Order = 8, WindowState = 16, Requested = 32 }
+public enum WorkspaceChangeCause
+{
+    None = 0, Focus = 1, Membership = 2, Geometry = 4, Order = 8, WindowState = 16, Requested = 32,
+    // Membership 保留给旧记录和调度。能看见成员离开，不足以证明它是关闭、隐藏还是最小化。
+    Added = 64, Removed = 128, Restored = 256, ForegroundAdded = 512
+}
 
 // 布局记录使用数值编码。保留现有值，避免旧记录的开窗路径发生偏移。
 public enum LayoutRoute { ManualAlgorithm = 0, Smart = 2, LocalOpening = 4 }
@@ -260,7 +265,7 @@ public sealed class AutomaticLayoutScheduler
 
     public AutomaticLayoutRequest? Observe(IReadOnlyList<WindowSnapshot> snapshot, long now, bool busy,
         IReadOnlySet<nint>? markedByNeatWin = null, bool desktopFocused = false, long navigationSettleUntil = 0, bool openingReady = false,
-        bool newTaskOpeningReady = false, int navigationDepth = 0, MousePhase? mouse = null)
+        bool newTaskOpeningReady = false, int navigationDepth = 0, MousePhase? mouse = null, bool restoring = false)
     {
         // 桌面、任务栏和托盘取得焦点时取消待执行动作。采样暂停不等于工作窗口全部关闭。
         if (desktopFocused)
@@ -271,6 +276,7 @@ public sealed class AutomaticLayoutScheduler
             return null;
         }
         if (!_pending) ClearChangeEvents();
+        var priorForeground = _foreground;
         var next = Normalize(snapshot);
         var ignored = new HashSet<nint>();
         var ignoredOrder = new HashSet<nint>();
@@ -292,6 +298,14 @@ public sealed class AutomaticLayoutScheduler
             }
         }
         var changed = UpdateObserved(next, ignored, ignoredOrder);
+        // 合并等待期内的变化时，不能将上一扇窗的恢复权限带给刚切到的另一扇窗。
+        if (priorForeground != _foreground || changed.HasFlag(WorkspaceChangeCause.ForegroundAdded))
+            _cause &= ~(WorkspaceChangeCause.Restored | WorkspaceChangeCause.ForegroundAdded);
+        if (restoring && (changed & (WorkspaceChangeCause.ForegroundAdded | WorkspaceChangeCause.Focus)) != 0)
+            changed |= WorkspaceChangeCause.Restored;
+        else if (restoring && _pending && _release == null &&
+            (_cause & (WorkspaceChangeCause.ForegroundAdded | WorkspaceChangeCause.Focus)) != 0)
+            _cause |= WorkspaceChangeCause.Restored; // 原生恢复通知可晚于首帧到达，不因此重启等待。
         if (now >= _ownUntil) _own.Clear();
         bool menuOpen = Surfaces.HasOpenMenu(snapshot, _foreground);
         bool learn = Personalize?.Invoke() == true;
@@ -302,10 +316,13 @@ public sealed class AutomaticLayoutScheduler
             Timing?.Observe(intent, now, _foreground, learn, navigationDepth);
         else Timing?.Advance(now);
         // 标准档的开窗触发需要独立任务证据。普通前台、层级和几何变化只更新现场。
-        if (_release == null && AutomaticLayoutPolicy.WatchesOpenings(Mode) && newTaskOpeningReady && !busy && !_localForeground && !menuOpen &&
+        if (!restoring && _release == null && AutomaticLayoutPolicy.WatchesOpenings(Mode) && newTaskOpeningReady && !busy && !_localForeground && !menuOpen &&
             now >= navigationSettleUntil)
-            return new(Mode, LayoutTrigger.NewTaskOpening) { Cause = WorkspaceChangeCause.Membership,
-                Schedule = new(Guid.NewGuid(), 1, now, now, "dispatch", WorkspaceChangeCause.Membership) };
+        {
+            const WorkspaceChangeCause arrival = WorkspaceChangeCause.Membership | WorkspaceChangeCause.Added | WorkspaceChangeCause.ForegroundAdded;
+            return new(Mode, LayoutTrigger.NewTaskOpening) { Cause = arrival,
+                Schedule = new(Guid.NewGuid(), 1, now, now, "dispatch", arrival) };
+        }
         if (changed != WorkspaceChangeCause.None)
         {
             if (changed.HasFlag(WorkspaceChangeCause.Focus) && _pending && _pointerRetry)
@@ -410,15 +427,16 @@ public sealed class AutomaticLayoutScheduler
     {
         var before = _observed;
         var old = before.ToDictionary(w => w.Handle);
-        var changed = before.Length != next.Length ? WorkspaceChangeCause.Membership : WorkspaceChangeCause.None;
+        var changed = WorkspaceChangeCause.None;
         for (var i = 0; i < next.Length; i++)
         {
             var w = next[i];
             if (!old.Remove(w.Handle, out var a) || a.ProcessId != w.ProcessId)
             {
-                if (a != null) Evidence(a, "removed");
+                if (a != null) { Evidence(a, "removed"); changed |= WorkspaceChangeCause.Removed; }
                 Evidence(w, "added");
-                changed |= WorkspaceChangeCause.Membership;
+                changed |= WorkspaceChangeCause.Membership | WorkspaceChangeCause.Added;
+                if (w.IsForeground) changed |= WorkspaceChangeCause.ForegroundAdded;
                 continue;
             }
             if (a.IsForeground != w.IsForeground)
@@ -443,6 +461,7 @@ public sealed class AutomaticLayoutScheduler
             }
             else { Evidence(w, "geometry"); changed |= WorkspaceChangeCause.Geometry; }
         }
+        if (old.Count != 0) changed |= WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed;
         foreach (var removed in old.Values) Evidence(removed, "removed");
         _observed = next;
         // Moving a member within our layer block renumbers unrelated windows. Compare their
@@ -465,7 +484,7 @@ public sealed class AutomaticLayoutScheduler
 
 internal static class LayoutDispatch
 {
-    internal const string ModelVersion = "Smart v3.12";
+    internal const string ModelVersion = "Smart v3.15";
 
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)
@@ -478,9 +497,13 @@ internal static class LayoutDispatch
         }
         if (context != null)
         {
+            if (context.Decision is { Occasion: LayoutOccasion.Restore } restore &&
+                (restore.OnlyWindow == 0 || !desktop.Any(w => w.Handle == restore.OnlyWindow && w.IsForeground)))
+                return new([], [], []);
             if (context.VideoHint is { } video && !desktop.Any(w =>
                 w.Handle == video.WindowHandle && VideoViewportFit.From(w.VisualRect, video) != null))
                 context = context with { VideoHint = null };
+            context = context.RespectCurrentIntent();
             var scene = ActiveLayoutScene.Resolve(desktop, context);
             context = (scene?.Interpret(context, desktop.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0) ?? context)
                 with { Scene = scene };

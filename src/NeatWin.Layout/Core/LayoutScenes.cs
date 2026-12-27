@@ -8,7 +8,8 @@ public sealed record LayoutScene(string Id, string Trigger, string[]? Foreground
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Intent = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ForegroundUse = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ReferenceUse = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspaceEvent = null)
 {
     internal bool HasSemanticFields => Intent != null || ForegroundUse != null || ReferenceUse != null;
     internal bool HasV8Fields => ReferenceApps != null;
@@ -21,6 +22,7 @@ public sealed record LayoutScene(string Id, string Trigger, string[]? Foreground
             ReferenceApps.All(Key) && ReferenceApps.Distinct(StringComparer.OrdinalIgnoreCase).Count() == ReferenceApps.Length);
         return Id is { Length: > 0 and <= 64 } && Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
             Trigger is "workspace" or "gesture" or "explicit" &&
+            (WorkspaceEvent == null || Trigger == "workspace" && WorkspaceEvent is "opening" or "ongoing") &&
             (ForegroundApps == null || ForegroundApps is { Length: > 0 and <= 64 } && ForegroundApps.All(Key)) &&
             (ReferenceApp == null || Key(ReferenceApp)) && validRefs &&
             (MinWindows is null or >= 1 and <= 128) &&
@@ -141,10 +143,14 @@ internal sealed record AttentionLane(WindowSnapshot Front, nint Source, int Side
             int freeOuter = Math.Max(Math.Min(a.Left, b.Left) - area.Left, area.Right - Math.Max(a.Right, b.Right));
             bool staggeredSevereOverlap = focus.Switches >= 2 && Math.Abs((a.X + a.Width / 2d) - (b.X + b.Width / 2d)) >= area.Width * .13 &&
                 a.Intersect(b).Area >= Math.Min(a.Area, b.Area) * .45 && freeOuter >= area.Width * .18;
-            if (staggeredSevereOverlap ||
+            // 两个独立任务已经反复切换，来源窗正文几乎全被盖住，而外侧足够完整放下一窗。
+            // 此时同侧约束会挡住单窗解困。七成是保守经验起点，不用程序名或历史方向决定是否放行。
+            bool blockedPair = focus.IsConfirmedWorkingPair && a.Intersect(b).Area >= b.Area * .70 &&
+                freeOuter >= Math.Min(a.Width, b.Width) && a.Area > 0 && b.Area > 0;
+            if (staggeredSevereOverlap || blockedPair ||
                 ctx.PairHints?.Any(h => h.Relation == TaskRelation.JointView && matches(h.First, h.Second)) == true ||
                 focus.Evidence == "recent-switch-pair" && focus.Switches >= 2 &&
-                (ctx.RulePairs?.Any(p => p.FirstSide != "either" && matches(p.First, p.Second)) == true ||
+                (ctx.RulePairs?.Any(p => !p.OnlyWhenPaired && p.FirstSide != "either" && matches(p.First, p.Second)) == true ||
                  focus.Switches >= 3 && ctx.Attention?.GetValueOrDefault(front.Handle)?.Input >= .35 &&
                  ctx.Attention?.GetValueOrDefault(source.Handle)?.Input >= .35)) return null;
         }
@@ -190,6 +196,7 @@ internal sealed record ActiveLayoutScene(LayoutScene? Settings, nint Monitor, Re
         nint intentReference = 0;
         foreach (var rule in ctx.Rules?.Scenes ?? [])
         {
+            if (rule.WorkspaceEvent != null && rule.WorkspaceEvent != ctx.WorkspaceEvent) continue;
             if (rule.ForegroundUse != null && rule.ForegroundUse != ctx.InstanceUses?.GetValueOrDefault(front.Handle)) continue;
             if (rule.Trigger != trigger || display.Length < rule.MinWindows || display.Length > rule.MaxWindows ||
                 rule.ForegroundApps != null && !rule.ForegroundApps.Contains(ctx.AppKeys?.GetValueOrDefault(front.Handle), StringComparer.OrdinalIgnoreCase))

@@ -32,6 +32,7 @@ internal static class LayoutReplayEngine
                     Scenes = candidate.Scenes?.Select(r => r.Id),
                     SurfaceRules = candidate.SurfaceRules?.Select(r => r.Id),
                     Pairs = candidate.Pairs?.Length ?? 0,
+                    RolePairs = candidate.RolePairs?.Length ?? 0,
                 }));
                 return 0;
             }
@@ -40,7 +41,7 @@ internal static class LayoutReplayEngine
                 if (name is not ("legacy" or "shared" or "personal"))
                     throw new ArgumentException("Mouse policy must be legacy, shared, or personal.");
                 var profile = name == "personal" ? ReadRules(args.ElementAtOrDefault(3))?.Mouse ??
-                    throw new InvalidDataException("Personal mouse replay requires Version 8 rules with a mouse profile.") : null;
+                    throw new InvalidDataException("Personal mouse replay requires Version 8 or newer rules with a mouse profile.") : null;
                 Replay(mouseRecording, null, args.ElementAtOrDefault(name == "personal" ? 4 : 3), null,
                     continuation: null, searchPositions: false, output: output, mousePolicy: name, mouseProfile: profile);
                 return 0;
@@ -185,7 +186,8 @@ internal static class LayoutReplayEngine
                     var mergedPrefs = CompiledLayoutRules.ApplySlots(learned, slotPrefs);
                     var ruleCells = activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses);
                     var pairs = activeRules.Bind(keyed, ctx.WindowHints, ctx.Activities, observedPair, ctx.InstanceUses,
-                        bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])));
+                        bindings == null ? null : (pair, first, second) => bindings.Add(new("Pairs", Array.IndexOf(activeRules.Pairs!, pair), [first, second])),
+                        bindings == null ? null : (pair, first, second) => bindings.Add(new("RolePairs", Array.IndexOf(activeRules.RolePairs!, pair), [first, second])));
                     ctx = ctx with { AppKeys = keyed.ToDictionary(k => k.window.Handle, k => k.AppKey), Rules = activeRules,
                         RulePairs = pairs, Placement = mergedPrefs, InteractionCells = CompiledLayoutRules.MergeCellWeights(
                         ruleCells, ctx.InteractionCells) };
@@ -273,6 +275,11 @@ internal static class LayoutReplayEngine
                         PlacementPreference? Slot(nint handle) => slotPrefs.FirstOrDefault(p => p.Window == handle);
                         PlacementPreference? Prior(nint handle) => learned.FirstOrDefault(p => p.Window == handle);
                         var handle = binding.Handles[0];
+                        if (binding.Field == "RolePairs")
+                        {
+                            yield return "Relation";
+                            yield break;
+                        }
                         if (binding.Field == "Pairs")
                         {
                             yield return "Relation";
@@ -351,6 +358,18 @@ internal static class LayoutReplayEngine
         output.WriteLine($"Replayed {seen.Count} distinct requests ({correctedRuns} with post-arrange corrections, mean normalized horizontal release distance={(distanceSamples > 0 ? (totalReleaseDistance / distanceSamples).ToString("F4") : "n/a")}).");
     }
 
+    private static WindowSnapshot ReplayWindow(ObservedWindow w, RectI rect, RectI[] areas) =>
+        new(w.Id, rect, rect, w.WorkArea, Array.IndexOf(areas, w.WorkArea) + 1,
+            default, w.Resizable ?? w.Manageable, w.Foreground, w.Manageable && !w.LocalSurface,
+            w.ZOrder, w.Dpi, IsTopmost: w.Topmost, SurfaceState: w.LocalSurface ? null : w.SurfaceState)
+            { Owner = w.OwnerId };
+
+    // 反事实坐标可以向后传播，历史回执只能为同一份实际请求提供验证。
+    private static bool SameSubmission(IntentLayoutPlan plan, LayoutRunObservation run) =>
+        plan.Moves.Count == run.Targets.Length && plan.Layers.Count == run.Layers.Length &&
+        plan.Moves.All(m => run.Targets.Any(t => t.Id == (int)m.Window.Handle && m.TargetVisualRect == t.Target)) &&
+        plan.Layers.All(l => run.Layers.Any(order => l.FrontToBack.Select(w => (int)w.Handle).SequenceEqual(order)));
+
     private static void RunSessionRollout(string path, string? rulesPath, string? sessionFilter, string? evaluationPath, TextWriter? output = null)
     {
         output ??= Console.Out;
@@ -375,7 +394,7 @@ internal static class LayoutReplayEngine
                     (sessionFilter is not null && run.Session != sessionFilter)) continue;
                 var key = (run.Session, run.RequestId);
                 if (!runs.TryAdd(key, run) && run.Actual != null && runs[key].Actual == null)
-                    runs[key] = runs[key] with { Actual = run.Actual };
+                    runs[key] = run; // 采用完整回执，保留 intervened、失败和最终层序等证据。
             }
         }
 
@@ -383,14 +402,30 @@ internal static class LayoutReplayEngine
         foreach (var sessionGroup in runs.Values.GroupBy(r => r.Session))
         {
             var ordered = sessionGroup.OrderBy(r => r.Before.Time).ToArray();
-            var simRects = new Dictionary<int, (RectI Simulated, RectI HistoricalOutcome, RectI WorkArea)>();
+            var simRects = new Dictionary<int, (RectI Simulated, RectI Requested, RectI? Actual, DateTimeOffset? ReadAt, RectI WorkArea)>();
             var taskSession = new TaskLayoutSession();
+            LayoutRunObservation? pending = null;
             int totalSteps = 0, settledSkips = 0, totalMoves = 0, propagatedWindows = 0;
             double totalDisplacement = 0;
 
             foreach (var run in ordered)
             {
                 var frame = run.Before;
+                // 同一轮回读之前的切窗，现场尚未确认，回放也不能提前跳过。
+                if (pending?.Actual is { } actual && actual.Time <= frame.Time)
+                {
+                    var monitors = pending.Before.Windows.Select(w => w.WorkArea).Distinct().ToArray();
+                    var observed = actual.Windows.OrderBy(w => w.ZOrder).Select(w => ReplayWindow(w, w.Rect, monitors)).ToArray();
+                    taskSession.CompleteRequest(pending, TaskSurfaces.ResolveLocalRoots(observed));
+                    pending = null;
+                }
+                if (run.Trigger == "automatic-gesture")
+                {
+                    pending = null;
+                    taskSession.CancelVerification();
+                    taskSession.InvalidateExactRepeat();
+                    if (run.Signals is { GestureAnchor: > 0 } gesture) taskSession.Retire(gesture.GestureAnchor);
+                }
                 bool explicitRun = run.Trigger is "explicit" or "explicit-classic" or "explicit-tiling";
                 bool localOpening = run.Trigger == "automatic-opening";
                 if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
@@ -402,22 +437,25 @@ internal static class LayoutReplayEngine
                     var rect = w.Rect;
                     if (run.Trigger != "automatic-gesture" &&
                         simRects.TryGetValue(w.Id, out var prior) && prior.WorkArea == w.WorkArea &&
-                        GesturePreview.Within(w.Rect, prior.HistoricalOutcome, 4))
+                        prior.Simulated != w.Rect && GesturePreview.Within(w.Rect,
+                            prior.ReadAt <= frame.Time && prior.Actual is { } seen ? seen : prior.Requested, 4))
                     {
-                        if (prior.Simulated != w.Rect) propagatedAny = true;
+                        propagatedAny = true;
                         rect = prior.Simulated;
                         propagatedWindows++;
                     }
-                    return new WindowSnapshot(w.Id, rect, rect, w.WorkArea, Array.IndexOf(areas, w.WorkArea) + 1,
-                        default, w.Resizable ?? w.Manageable, w.Foreground, w.Manageable && !w.LocalSurface,
-                        w.ZOrder, w.Dpi, IsTopmost: w.Topmost, SurfaceState: w.LocalSurface ? null : w.SurfaceState)
-                        { Owner = w.OwnerId };
+                    return ReplayWindow(w, rect, areas);
                 }).ToArray();
 
                 var desktop = TaskSurfaces.ResolveLocalRoots(rawWindows);
                 var displays = areas.Select((a, i) => new TaskDisplay(i + 1, a,
                     frame.Displays?.FirstOrDefault(d => d.WorkArea == a)?.Bounds ?? a)).ToArray();
-                var baseCtx = taskSession.Capture(desktop, new(), displays, null, frame.Time, explicitRun);
+                var recorded = run.Input?.Context;
+                var baseCtx = taskSession.Capture(desktop, recorded?.Profile ?? new(), displays, null, frame.Time, explicitRun) with
+                {
+                    UseWorkingPairs = recorded?.UseWorkingPairs ?? true,
+                    PreferReversibleVerticalFill = recorded?.PreferReversibleVerticalFill ?? true,
+                };
                 var ctx = (run.Signals?.ApplyToReplay(baseCtx, run.Version) ?? baseCtx) with
                 {
                     ShadowTime = frame.Time,
@@ -456,11 +494,17 @@ internal static class LayoutReplayEngine
                 var plan = shellForeground ? new IntentLayoutPlan([], [], []) :
                     LayoutDispatch.Create(replayRoute, workingSet, replayOptions, run.Input?.Reference, desktop, ctx);
                 var projected = TaskLayoutSession.Project(desktop, plan);
-                if (taskSession.Requested(desktop, plan, frame.Time, explicitRun, ctx)) taskSession.Verify(projected);
+                if (taskSession.Requested(desktop, plan, frame.Time, explicitRun, ctx))
+                {
+                    pending = run.Actual?.Time >= frame.Time && SameSubmission(plan, run) ? run : null;
+                    taskSession.BindRequest(pending?.RequestId);
+                }
 
                 totalSteps++;
-                if (plan.Moves.Count == 0 && plan.Layers.Count == 0 && (ctx.VerifiedRepeat || ctx.VerifiedTaskRepeat))
-                    settledSkips++;
+                // 已核对的任务仍可能按现场要求重算。只有规划器实际跳过搜索才计一次。
+                bool settledSkip = plan.Groups.Any(g => g.Task is { ViewingModel: "search-skipped",
+                    Limits: ["verified-exact-repeat" or "verified-task-repeat"] });
+                if (settledSkip) settledSkips++;
                 totalMoves += plan.Moves.Count;
                 foreach (var move in plan.Moves)
                 {
@@ -474,21 +518,20 @@ internal static class LayoutReplayEngine
                     }
                 }
 
-                // 记录每扇窗在历史日志中的落点（优先取实测 Actual，否则取历史 Targets），供下一拍核验是否发生外部人工改动。
+                // 只有不同于历史命令的坐标才需要传播。两边同样没动时，以后续实测为准，
+                // 不能在下一拍把用户的一像素调整覆盖成原位。回读到达之前只比较当时的命令。
                 var histTargets = run.Targets.ToDictionary(t => t.Id, t => t.Target);
                 var actualRects = run.Actual?.Windows.ToDictionary(w => w.Id, w => w.Rect);
-                var presentIds = new HashSet<int>();
+                simRects.Clear();
                 foreach (var simWin in projected)
                 {
                     int winId = (int)simWin.Handle;
-                    presentIds.Add(winId);
                     var origObs = frame.Windows.First(w => w.Id == winId);
-                    var histEnd = actualRects != null && actualRects.TryGetValue(winId, out var act) ? act :
-                        histTargets.TryGetValue(winId, out var tgt) ? tgt : origObs.Rect;
-                    simRects[winId] = (simWin.VisualRect, histEnd, simWin.WorkArea);
+                    var requested = histTargets.GetValueOrDefault(winId, origObs.Rect);
+                    if (simWin.VisualRect == requested) continue;
+                    RectI? measured = actualRects != null && actualRects.TryGetValue(winId, out var act) ? act : null;
+                    simRects[winId] = (simWin.VisualRect, requested, measured, run.Actual?.Time, simWin.WorkArea);
                 }
-                foreach (var stale in simRects.Keys.Where(id => !presentIds.Contains(id)).ToArray())
-                    simRects.Remove(stale);
 
                 var evaluator = evaluation == null || frame.Truncated ? null :
                     ActiveLayoutScene.Resolve(desktop, ctx with { Rules = evaluation }, includeDefaults: false);
@@ -499,7 +542,7 @@ internal static class LayoutReplayEngine
                     run.RequestId,
                     run.Trigger,
                     PropagatedState = propagatedAny,
-                    SettledSkip = plan.Moves.Count == 0 && (ctx.VerifiedRepeat || ctx.VerifiedTaskRepeat),
+                    SettledSkip = settledSkip,
                     MovesCount = plan.Moves.Count,
                     Selected = plan.Groups.Select(g => g.Selected),
                     EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, h => (int)h) ?? [],

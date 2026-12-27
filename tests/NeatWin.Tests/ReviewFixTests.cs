@@ -151,11 +151,114 @@ public sealed class ReviewFixTests
             Assert.True(manager.IsAvailable);
             manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
+            var worker = Assert.IsType<Thread>(manager.PointerThread);
+            Assert.NotSame(Thread.CurrentThread, worker);
+            // 当前布局线程停在 Wait，不处理窗口消息。钩子的消息循环必须仍能响应。
+            var dispatcher = System.Windows.Threading.Dispatcher.FromThread(worker);
+            Assert.NotNull(dispatcher);
+            using var dispatched = new ManualResetEventSlim();
+            _ = dispatcher.InvokeAsync(dispatched.Set);
+            Assert.True(dispatched.Wait(TimeSpan.FromSeconds(2)));
             manager.SetAttentionInput(true);
             Assert.True(manager.PointerTrackingActive);
+            manager.SetPointerObservation(true);
             manager.SetAttentionInput(false);
+            Assert.Same(worker, manager.PointerThread);
+            Assert.True(manager.PointerHookAvailable);
+            Assert.False(manager.TaskInputAvailable);
+            manager.SetPointerObservation(false);
             Assert.False(manager.PointerTrackingActive);
+            Assert.Null(manager.PointerThread);
+            Assert.False(worker.IsAlive);
+            manager.SetPointerPrediction(true);
+            Assert.True(manager.PointerHookAvailable);
+            Assert.NotSame(worker, manager.PointerThread);
+            manager.SetPointerPrediction(false);
+            Assert.False(manager.PointerHookAvailable);
             Assert.True(manager.IsAvailable);
+        });
+    }
+
+    [Fact]
+    public void JournalSettlesOnlyAnObservedUnchangedKeep()
+    {
+        RunSta(() =>
+        {
+            string path = Directory.CreateTempSubdirectory().FullName;
+            try
+            {
+                WindowSnapshot[] before = [W(1, new(0, 80, 1270, 1200)), W(2, new(1270, 80, 1290, 1200))];
+                var ctx = new TaskLayoutContext(Focus: new(1, 2, 3)) { IsWorkspaceObservation = true, AllowGestureAssist = false };
+                var keep = new IntentLayoutPlan([], [], [new([1, 2], "keep", 0, [])]);
+                var session = new TaskLayoutSession();
+                WindowSnapshot[]? actual = before;
+                using var journal = new LayoutRunJournal(() => actual ?? throw new IOException(), new(path));
+                string? outcome = null;
+                journal.Completed += (receipt, frames) =>
+                {
+                    outcome = receipt.Outcome;
+                    session.CompleteRequest(receipt, frames);
+                };
+                void Request(string expected, bool intervened = false, IntentLayoutPlan? proposal = null)
+                {
+                    Assert.True(session.Requested(before, keep, DateTimeOffset.UtcNow, context: ctx));
+                    outcome = null;
+                    var request = journal.Record(before, new(keep, []), "automatic-workspace", proposal: proposal ?? keep);
+                    Assert.NotNull(request);
+                    session.BindRequest(request);
+                    if (intervened) journal.MarkGesture(2);
+                    Assert.False(session.PreserveVerifiedTask(before, ctx).VerifiedTaskRepeat);
+                    journal.CompleteDue(Environment.TickCount64 + 601);
+                    Assert.Equal(expected, outcome);
+                }
+                Assert.False(session.Requested(before, keep, DateTimeOffset.UtcNow, context: ctx with { VerifiedRepeat = true }));
+                Request("intervened", intervened: true);
+                Request("no-submission", proposal: new([new(before[0], new(30, 80, 1240, 1200))], [], []));
+                actual = null;
+                Request("verification-error");
+                actual = [before[0], before[1] with { VisualRect = before[1].VisualRect with { Width = 1289 } }];
+                Request("kept-original");
+                actual = before;
+                Request("kept-original");
+                var flipped = before.Select(w => w with { IsForeground = !w.IsForeground, ZOrder = 3 - w.ZOrder }).ToArray();
+                Assert.True(session.PreserveVerifiedTask(flipped, ctx with { Focus = new(2, 1, 4) }).VerifiedTaskRepeat);
+            }
+            finally { Directory.Delete(path, recursive: true); }
+        });
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public void JournalAnchorsSubmittedMovesToTheMeasuredFrame(int delta, bool confirmed)
+    {
+        RunSta(() =>
+        {
+            string path = Directory.CreateTempSubdirectory().FullName;
+            try
+            {
+                WindowSnapshot[] before = [W(1, new(0, 80, 1270, 1200)), W(2, new(1100, 80, 1250, 1200))];
+                var target = before[1].VisualRect with { X = 1270 };
+                var plan = new IntentLayoutPlan([new(before[1], target)], [], [new([1, 2], "pair", 0, [])]);
+                var ctx = new TaskLayoutContext(Focus: new(1, 2, 3)) { IsWorkspaceObservation = true, AllowGestureAssist = false };
+                var actual = new[] { before[0], W(2, target with { X = target.X + delta }) };
+                var session = new TaskLayoutSession();
+                using var journal = new LayoutRunJournal(() => actual, new(path));
+                string? result = null;
+                journal.Completed += (receipt, frames) =>
+                {
+                    result = receipt.Outcome;
+                    session.CompleteRequest(receipt, frames);
+                };
+                Assert.True(session.Requested(before, plan, DateTimeOffset.UtcNow, context: ctx));
+                session.BindRequest(journal.Record(before, new(plan, []), "automatic-workspace", proposal: plan));
+                journal.CompleteDue(Environment.TickCount64 + 601);
+                Assert.Equal(confirmed ? "observed-match" : "observed-difference", result);
+                Assert.Equal(confirmed, session.PreserveVerifiedTask(actual, ctx).VerifiedTaskRepeat);
+                // 首次移动允许原生误差，后续复用须严格匹配实测外框。
+                Assert.False(session.PreserveVerifiedTask(TaskLayoutSession.Project(before, plan), ctx).VerifiedTaskRepeat);
+            }
+            finally { Directory.Delete(path, recursive: true); }
         });
     }
 

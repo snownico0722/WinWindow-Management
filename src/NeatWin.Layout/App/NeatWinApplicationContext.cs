@@ -105,7 +105,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _placementShadow.Retire(handle);
             _taskSession.Retire(handle);
         };
-        _journal = new LayoutRunJournal(_windowManager, _referenceStore, _recorder, snapshotObserver, diagnosticObserver);
+        _journal = new LayoutRunJournal(_windowManager.Capture, _referenceStore, _recorder, snapshotObserver, diagnosticObserver);
         _behaviorMonitor = new(_windowManager, _referenceStore, _settingsStore, _recorder,
             () => _stopping.IsCancellationRequested || _tidyRunning || NativeWindowActivity.PointerBusy, _focus, keepRunning,
             () => AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode),
@@ -370,6 +370,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _workspaceMonitor.Timing.Cancel(Environment.TickCount64);
             if (!value.UseReference) SaveWorkspaceTiming();
             _referenceStore.SetEnabled(value.UseReference);
+            _recorder.SessionLearning.Reset();
             _useTimingPersonalization = value.UseReference;
         }
         if (value.UseImportedPlacement != _useImportedPlacement)
@@ -684,6 +685,10 @@ internal sealed class NeatWinApplicationContext : IDisposable
             ForegroundReading? initialReading = null, workspaceReading = null;
             _recorder.SetLiveSensing(_automaticMode, manualRequest: explicitSmart);
             var rules = _referenceStore.Rules.Read();
+            var plannerRules = _useImportedPlacement ? rules :
+                rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null };
+            if (_referenceStore.Enabled && workspaceObservation)
+                plannerRules = _recorder.SessionLearning.Apply(plannerRules);
             _surfaceRuleSource = rules;
             _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
             var activities = _recorder.LiveActivities(snapshot);
@@ -748,7 +753,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             var usage = pairSmart ? _recorder.ObservePlacementUse(snapshot, capturedAt, observedFocus) : null;
             var instanceUses = pairSmart ? _recorder.LiveInstanceUses(snapshot, usage) : null;
             var learned = pairSmart ? _recorder.Preferences(snapshot, focus, usage) : [];
-            var pairs = pairSmart && _useImportedPlacement ? _recorder.BindRules(rules, snapshot, liveHints, activities, focus, instanceUses) : [];
+            var pairs = pairSmart ? _recorder.BindRules(plannerRules, snapshot, liveHints, activities, focus, instanceUses) : [];
             if ((trigger == "automatic-gesture" || explicitSmart) && focus.Main != 0 && focus.Companion == 0)
             {
                 // 尺寸样本只能用于已经认出的搭档。先用本轮注意力、规则和有方向的历史判定身份，再按同一个搭档绑定各轴。
@@ -771,7 +776,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             // An interrupted opening may still expose the resident by adjusting it on
             // its own side. Only an idle input queue authorizes moving the incoming frame.
             bool firstPlacement = localOnly;
-            if (trigger == "automatic-workspace" && front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
+            if (trigger == "automatic-workspace" && !cause.HasFlag(WorkspaceChangeCause.Restored) &&
+                front != null && reading.Root == front.Handle && reading.LastInput.HasValue)
             {
                 if (opening != null) firstPlacement = _focus.OpeningStillIdle(opening, Environment.TickCount64, reading.LastInput);
                 else
@@ -825,7 +831,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 BrowserBarSample = browserBars,
                 VideoFits = _smartBehaviorOptions.RemoveVideoBlackBars
                     ? _videoBlackBarDetector.Fits.Read(snapshot, _videoBlackBarDetector.ReadPage) : null,
-                Rules = _useImportedPlacement ? rules : rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null }, Activities = activities, InstanceUses = instanceUses,
+                Rules = plannerRules, Activities = activities, InstanceUses = instanceUses,
                 AppKeys = _useImportedPlacement && (rules.Scenes is { Length: > 0 } || rules.AppSlots is { Length: > 0 } ||
                     rules.Pairs is { Length: > 0 }) ? snapshot.Where(w => w.IsManageable || w.SurfaceState != null)
                     .ToDictionary(w => w.Handle, w => _recorder.RuleAppKey(w, rules)) : null,
@@ -927,7 +933,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;
             if ((explicitSmart || AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode)) &&
-                onlyWindow == 0 && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
+                taskContext.Decision.AllowsReclaim && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
                 proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count)
                 reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, taskContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
             if (reclaimed != 0)
@@ -946,7 +952,9 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 _undoChanged?.Invoke(true);
             }
             _focus.Submitted(detailed, requestedDesktop, Environment.TickCount64);
-            bool verifyTaskRequest = (reclaimed == 0 || plan.Count != 0 || layerOrders.Count != 0) &&
+            bool verifyTaskRequest = (plan.Count != 0 || layerOrders.Count != 0 ||
+                reclaimed == 0 && proposed.Moves.Count == 0 && proposed.Layers.Count == 0 &&
+                !application.Interrupted && application.Guard == null && application.Failures.Count == 0) &&
                 _taskSession.Requested(requestedDesktop, detailed, DateTimeOffset.UtcNow, explicitSmart, taskContext);
             var requestId = _journal.Record(snapshot, application, trigger, scored, proposed, scored, recordedContext,
                 effectiveOptions.SmartStrength, fullDesktop, allowPlacementReplan,
@@ -1078,12 +1086,11 @@ internal sealed class NeatWinApplicationContext : IDisposable
 
     private void OnLayoutVerified(LayoutRunObservation observation, IReadOnlyList<WindowSnapshot> snapshot)
     {
-        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening") ||
-            observation.Actual is null) return;
-        if (observation.Outcome == "observed-match")
-            _taskSession.VerifyRequest(observation.RequestId, _surfaces.PrepareForLayout(snapshot));
-        else _taskSession.CancelVerification(observation.RequestId);
-        if (observation.Outcome == "intervened") return;
+        if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening")) return;
+        if (_referenceStore.Enabled) _recorder.SessionLearning.Verified(observation);
+        _taskSession.CompleteRequest(observation, observation.Outcome is "observed-match" or "kept-original"
+            ? _surfaces.PrepareForLayout(snapshot) : []);
+        if (observation.Actual is null || observation.Outcome == "intervened") return;
         if (observation.SubmissionFailures is { Length: > 0 } refused)
         {
             var errors = string.Join(", ", refused.Select(f => f.Win32Error).Distinct());

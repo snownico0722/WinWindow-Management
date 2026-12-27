@@ -26,7 +26,8 @@ public sealed record AppPairRule(string FirstApp, string SecondApp, string First
 }
 
 public sealed record RolePairRule(string FirstRole, string SecondRole, string FirstSide = "left",
-    double? Overlap = null);
+    double? Overlap = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OnlyWhenPaired = false);
 
 public sealed record AppSlotRule(string App, string Side = "either", double? Width = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Use = null,
@@ -63,9 +64,10 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
         static bool ValidCenterBand(PlacementBand? b) => b == null || b.IsValid && b.Low >= .08 && b.High <= .92;
         if (SurfaceRules != null && (Version < 4 || SurfaceRules.Length > 64 || SurfaceRules.Any(r => r == null || !r.IsValid()) ||
             SurfaceRules.Select(r => r.Id).Distinct().Count() != SurfaceRules.Length)) return false;
-        if (Version is < 1 or > 8 || Mouse != null && (Version < 8 || !Mouse.IsValid()) ||
+        if (Version is < 1 or > 9 || Mouse != null && (Version < 8 || !Mouse.IsValid()) ||
             Scenes != null && (Version < 4 || Scenes.Length > 64 ||
-            Scenes.Any(s => s == null || !s.IsValid() || Version < 7 && s.HasSemanticFields || Version < 8 && s.HasV8Fields) ||
+            Scenes.Any(s => s == null || !s.IsValid() || Version < 7 && s.HasSemanticFields || Version < 8 && s.HasV8Fields ||
+                Version < 9 && s.WorkspaceEvent != null) ||
             Scenes.Select(s => s.Id).Distinct().Count() != Scenes.Length) || MediaOverlap is not (>= 0 and <= 1) ||
             AudioPeakThreshold is not (> 0 and <= 1) || FragmentChangeThreshold is not (> 0 and <= 1) ||
             Pairs?.Length > 64 || RolePairs?.Length > 32 || AppSlots?.Length > 64) return false;
@@ -92,9 +94,13 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
             string b = $"{pair.SecondApp.ToUpperInvariant()}/{pair.SecondUse}/{pair.SecondDisambiguator}";
             if (a == b || !seen.Add(string.CompareOrdinal(a, b) < 0 ? (a, b) : (b, a))) return false;
         }
+        bool RoleAllowed(string? role) => role != null &&
+            (ValidRoles.Contains(role) || Version >= 9 && role is "editing" or "reading");
         foreach (var rolePair in RolePairs ?? [])
         {
-            if (rolePair is null || !ValidRoles.Contains(roleRuleRole(rolePair.FirstRole)) || !ValidRoles.Contains(roleRuleRole(rolePair.SecondRole)) ||
+            if (rolePair is null || !RoleAllowed(rolePair.FirstRole) || !RoleAllowed(rolePair.SecondRole) ||
+                rolePair.OnlyWhenPaired && (Version < 9 || rolePair.FirstRole == rolePair.SecondRole ||
+                    rolePair.FirstSide == "either" && rolePair.Overlap == null) ||
                 (rolePair.FirstRole == "any" && rolePair.SecondRole == "any") ||
                 rolePair.FirstSide is not ("left" or "right" or "either") ||
                 rolePair.Overlap is not (null or (>= 0 and <= 1))) return false;
@@ -113,8 +119,6 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
                 !seenApps.Add($"{slot.App}/{slot.Use}/{slot.Disambiguator}")) return false;
         }
         return true;
-
-        static string roleRuleRole(string? r) => r ?? "";
     }
 
     internal static bool IsInstanceUse(string? use) => use is "editing" or "reading" or "playback";
@@ -169,7 +173,8 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
 
     internal WorkingPairRule[] Bind(IEnumerable<(WindowSnapshot Window, string? Key)> entries,
         IReadOnlyList<TaskWindowHint>? hints = null, IReadOnlyDictionary<nint, string>? activities = null, LayoutFocus? focus = null,
-        IReadOnlyDictionary<nint, string>? uses = null, Action<AppPairRule, nint, nint>? boundPair = null)
+        IReadOnlyDictionary<nint, string>? uses = null, Action<AppPairRule, nint, nint>? boundPair = null,
+        Action<RolePairRule, nint, nint>? boundRole = null)
     {
         var matches = new List<WorkingPairRule>();
         var hintByHandle = (hints ?? []).ToDictionary(h => h.Handle);
@@ -203,17 +208,28 @@ public sealed record CompiledLayoutRules(int Version = 1, double MediaOverlap = 
             if (RolePairs is not { Length: > 0 }) continue;
             foreach (var roleRule in RolePairs)
             {
-                var firstCandidates = members.Where(m => ActivityHints.MatchesRole(roleRule.FirstRole, m.Window,
-                    hintByHandle.GetValueOrDefault(m.Window.Handle), activities?.GetValueOrDefault(m.Window.Handle))).ToArray();
-                var secondCandidates = members.Where(m => ActivityHints.MatchesRole(roleRule.SecondRole, m.Window,
-                    hintByHandle.GetValueOrDefault(m.Window.Handle), activities?.GetValueOrDefault(m.Window.Handle))).ToArray();
+                // 迁移的是已确认搭档的排列习惯。角色相符不能让两个仅仅共存的窗口开始协作。
+                bool conditional = roleRule.OnlyWhenPaired;
+                if (conditional && (focus is not { IsConfirmedWorkingPair: true, Main: not 0, Companion: not 0 } ||
+                    focus.Navigation is { Length: > 0 } || focus.NavigationAncestors is { Length: > 0 })) continue;
+                bool Accept(string role, WindowSnapshot w) => (!conditional || !w.IsTopmost && w.Owner == 0) &&
+                    ActivityHints.MatchesRole(role, w, hintByHandle.GetValueOrDefault(w.Handle),
+                        activities?.GetValueOrDefault(w.Handle), Version >= 9 ? uses?.GetValueOrDefault(w.Handle) : null);
+                var firstCandidates = members.Where(m => Accept(roleRule.FirstRole, m.Window)).ToArray();
+                var secondCandidates = members.Where(m => Accept(roleRule.SecondRole, m.Window)).ToArray();
                 if (firstCandidates.Length != 1) continue;
                 var firstWin = firstCandidates[0].Window;
                 var remainingSeconds = secondCandidates.Where(s => s.Window.Handle != firstWin.Handle).ToArray();
                 if (remainingSeconds.Length != 1) continue;
                 var secondWin = remainingSeconds[0].Window;
-                if (!matches.Any(m => m.Matches(firstWin.Handle, secondWin.Handle)))
-                    matches.Add(new(firstWin.Handle, secondWin.Handle, roleRule.FirstSide, roleRule.Overlap ?? MediaOverlap));
+                // 历史的主动媒体规则保留缺省叠放深度。仅学到方向时不凭空增加叠放偏好。
+                var rule = new WorkingPairRule(firstWin.Handle, secondWin.Handle, roleRule.FirstSide,
+                    conditional ? roleRule.Overlap : roleRule.Overlap ?? MediaOverlap, conditional);
+                if (conditional && (!rule.Matches(focus!.Main, focus.Companion) ||
+                    !(focus.Main == firstWin.Handle ? firstWin : secondWin).IsForeground)) continue;
+                if (matches.Any(m => m.Matches(firstWin.Handle, secondWin.Handle))) continue;
+                matches.Add(rule);
+                boundRole?.Invoke(roleRule, firstWin.Handle, secondWin.Handle);
             }
         }
         return matches.ToArray();
