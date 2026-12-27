@@ -17,7 +17,7 @@
 | `WinWindow-win-x64-self-contained.exe` | 自包含版（随正式版提供）：内置 .NET 运行环境，受支持的 Windows x64 系统可直接运行。 |
 | `WinWindow-win-x64.exe` | 轻量标准版（约 10 MB）：需要安装 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/10.0)。 |
 
-当前正式版为 **v3.1.0**。主线尚未发布的改动见 [更新日志](CHANGELOG.md#unreleased)。
+当前正式版为 **[v3.2.0](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.2.0)**，内置 Smart v3.15。历次更新与主线进展见 [更新日志](CHANGELOG.md)。
 
 ## 它能帮你做什么
 
