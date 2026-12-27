@@ -210,8 +210,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
 
     internal TaskLayoutContext WithCurrentCorrections(IReadOnlyList<WindowSnapshot> desktop)
     {
+        var context = RespectCurrentIntent();
         if (ExplicitArrange || Placement is not { Length: > 0 } || Attention == null ||
-            !Attention.Values.Any(a => a.Correction != null)) return this;
+            !Attention.Values.Any(a => a.Correction != null)) return context;
         var revised = new List<PlacementPreference>();
         foreach (var preference in Placement)
         {
@@ -240,7 +241,19 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
                     Partner = position >= .40 || region >= .40 || depth >= .40 ? preference.Partner : 0, Order = position >= .40 ? preference.Order : 0,
                     RevealedCell = region >= .40 ? preference.RevealedCell : -1, InnerOverlap = depth >= .40 ? preference.InnerOverlap : null });
         }
-        return this with { Placement = revised.ToArray() };
+        return context with { Placement = revised.ToArray() };
+    }
+
+    internal TaskLayoutContext RespectCurrentIntent()
+    {
+        if (RulePairs?.Any(r => r.OnlyWhenPaired) != true) return this;
+        // 跨应用推断只能在真实搭档间比较落点。松手、最近的主动纠正、导航和恢复不授权它换边。
+        bool Allow(WorkingPairRule rule) => !rule.OnlyWhenPaired ||
+            Decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
+            Focus is { IsConfirmedWorkingPair: true } focus && rule.Matches(focus.Main, focus.Companion) &&
+            Attention?.GetValueOrDefault(rule.First)?.Correction == null &&
+            Attention?.GetValueOrDefault(rule.Second)?.Correction == null;
+        return RulePairs.All(Allow) ? this : this with { RulePairs = RulePairs.Where(Allow).ToArray() };
     }
 
     internal bool HasRecentInput(nint handle) => Attention?.GetValueOrDefault(handle)?.Input >= .65;
@@ -503,6 +516,12 @@ public sealed class TaskLayoutSession
         {
             var settled = _settledTasks[i];
             if (!settled.Members.Any(p => p.Window.Handle == front.Handle)) continue;
+            // 只有离开证据才允许缩小记忆。下方仍逐一核对余下窗口的身份、像素、可读性和任务成员。
+            if (context.Decision.Occasion == LayoutOccasion.Departure && local.Length < settled.Surfaces.Length)
+            {
+                var retired = settled.Surfaces.Where(w => !desktop.Any(d => d.Handle == w.Handle)).Select(w => w.Handle).ToHashSet();
+                if (retired.Count > 0) _settledTasks[i] = settled = Without(settled, retired);
+            }
             var members = settled.Members.Select(p => desktop.FirstOrDefault(w => SameSurface(p.Window, w, 0)))
                 .OfType<WindowSnapshot>().ToArray();
             if (members.Length != settled.Members.Length || settled.Display != Display(context, front) ||
@@ -632,9 +651,24 @@ public sealed class TaskLayoutSession
 
     internal void Retire(nint handle)
     {
-        if (_pendingTask?.Surfaces.Any(w => w.Handle == handle) == true) CancelVerification();
-        _settledTasks.RemoveAll(task => task.Surfaces.Any(w => w.Handle == handle));
+        _verified = null;
+        if (_pendingTask?.Surfaces.Any(w => w.Handle == handle) == true ||
+            _pending?.Any(w => w.Handle == handle) == true) CancelVerification();
+        // 销毁后立即删除该实例，即使同进程下一刻复用 HWND 也只能算新成员。
+        for (int i = _settledTasks.Count - 1; i >= 0; i--)
+        {
+            if (!_settledTasks[i].Surfaces.Any(w => w.Handle == handle)) continue;
+            var remaining = Without(_settledTasks[i], [handle]);
+            if (remaining.Members.Length == 0) _settledTasks.RemoveAt(i);
+            else _settledTasks[i] = remaining;
+        }
     }
+
+    private static SettledTask Without(SettledTask task, HashSet<nint> retired) => task with
+    {
+        Members = task.Members.Where(p => !retired.Contains(p.Window.Handle)).ToArray(),
+        Surfaces = task.Surfaces.Where(w => !retired.Contains(w.Handle)).ToArray()
+    };
 
     public static string LayoutKey(IEnumerable<WindowSnapshot> windows) => string.Join(";",
         windows.OrderBy(w => w.Handle).Select(w => $"{w.Handle}:{w.ProcessId}:{w.WorkArea}:{w.Dpi}:{w.VisualRect}:{w.ZOrder}"));

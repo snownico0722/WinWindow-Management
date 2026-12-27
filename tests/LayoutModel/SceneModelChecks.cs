@@ -53,6 +53,12 @@ internal static class SceneModelChecks
             Match(ctx with { WorkspaceCause = WorkspaceChangeCause.None }) == null &&
             Match(ctx with { ExplicitArrange = true }) == null && Match(ctx with { Focus = new(1, 2, 1, "handoff") }) == null,
             "personal automatic costs separate ordinary observation and opening and leave unknown or direct requests alone");
+        var transferred = ctx with { RulePairs = [new(1, 2, "left", null, true)] };
+        check(transferred.RespectCurrentIntent().RulePairs?.Length == 1 &&
+            (transferred with { GestureAnchor = 1 }).RespectCurrentIntent().RulePairs?.Length == 0 &&
+            (transferred with { WorkspaceCause = WorkspaceChangeCause.Restored }).RespectCurrentIntent().RulePairs?.Length == 0 &&
+            (transferred with { Focus = new(1, 0, 0) }).RespectCurrentIntent().RulePairs?.Length == 0,
+            "a transferred preference never creates a task or overrules a drag or restore");
     }
 
     internal static void CheckBoundaryRepair(Action<bool, string> check)

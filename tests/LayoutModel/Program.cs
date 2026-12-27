@@ -65,7 +65,9 @@ void Check(bool condition, string description)
     Check(scheduler.Observe(added, 2000, false)?.Cause.HasFlag(WorkspaceChangeCause.Membership) == true,
         "a real app opened from the notification area still generates a membership change");
     scheduler.Observe(windows, 2600, false);
-    Check(scheduler.Observe(windows, 3200, false)?.Cause == (WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed),
+    var removal = scheduler.Observe(windows, 3200, false)?.Cause ?? WorkspaceChangeCause.None;
+    Check(removal.HasFlag(WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed) &&
+        !removal.HasFlag(WorkspaceChangeCause.Added),
         "removing a background window records a departure without an arrival");
     var back = added.Select(w => w with { IsForeground = w.Handle == 3 }).ToArray();
     var restoreHistory = new ForegroundHistory();

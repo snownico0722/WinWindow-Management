@@ -590,6 +590,17 @@ internal static class AttentionWorkspaceChecks
         session.Verify(arrangedThree);
         check(Capture(arrangedThree, repeat with { Focus = new(6, 2, 3) }).VerifiedTaskRepeat,
             "a verified three-window group holds when a third member takes focus before its receipt");
+        var survivors = arrangedThree.Take(2).Select(w => w with { IsForeground = w.Handle == 1 }).ToArray();
+        var departure = repeat with { WorkspaceCause = WorkspaceChangeCause.Membership | WorkspaceChangeCause.Removed };
+        check(Capture(survivors, departure).VerifiedTaskRepeat && Capture(survivors).VerifiedTaskRepeat &&
+            !Capture(arrangedThree, repeat with { Focus = new(6, 2, 3) }).VerifiedTaskRepeat,
+            "losing a third participant preserves a readable verified pair but rejoining needs a new decision");
+        session.Requested(three, triplePlan, start, context: requested);
+        session.Verify(arrangedThree);
+        session.Retire(6);
+        check(Capture(survivors, departure).VerifiedTaskRepeat &&
+            !Capture([survivors[0], survivors[1] with { VisualRect = survivors[1].VisualRect with { X = 626 } }], departure).VerifiedTaskRepeat,
+            "destroying a companion retains survivors only while every remaining frame matches exactly");
 
         WindowSnapshot[] solo = [left];
         var soloPlan = new IntentLayoutPlan([new(left, left.VisualRect with { Width = 1050 })], [], []);

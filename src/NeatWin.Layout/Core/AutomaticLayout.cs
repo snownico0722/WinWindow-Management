@@ -497,6 +497,7 @@ internal static class LayoutDispatch
             if (context.VideoHint is { } video && !desktop.Any(w =>
                 w.Handle == video.WindowHandle && VideoViewportFit.From(w.VisualRect, video) != null))
                 context = context with { VideoHint = null };
+            context = context.RespectCurrentIntent();
             var scene = ActiveLayoutScene.Resolve(desktop, context);
             context = (scene?.Interpret(context, desktop.FirstOrDefault(w => w.IsForeground)?.Handle ?? 0) ?? context)
                 with { Scene = scene };
