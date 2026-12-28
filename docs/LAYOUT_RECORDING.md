@@ -401,3 +401,20 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 - 同一窗口仍在手摆落点时，`Attention[].LastEdit` 保存相对快照的 `AgeMs` 和本次起手是否接在近期已确认落点上的 `Regrabbed`。简化信号的 `Release.DurationMilliseconds` 与完整手势时长一致，可还原上次松手到本次起手的间隔。旧记录缺项时不补造连续操作。
 - `manual-resize` 和 `continued-adjustment` 表示主动保留松手结果。`manual-reveal` 表示只比较原位和无损平移。`manual-peer` 表示分栏另一侧刚由人摆好。接手本身不能证明用户想恢复哪一个轴。
 - 复盘时先核对松手前的输入及外框，再查提交时刻和实际回读。逐条回放沿用现场起点。若上一笔误动被取消，下一步的起点可能不同，需另外按相同拖动距离或相同终点复验。
+
+## Smart v3.16 · 从手势结束到窗口提交
+
+`Timing.Release` 按一次真实手势传递。调度生命周期的 `queued` 事件也带有 `Detail.ReleaseTiming`。即使等待输入释放后重采快照，以下前五项仍描述第一次入队前的过程。
+
+| 字段 | 区间 |
+| --- | --- |
+| EventToCallbackMs | 系统移动或缩放结束事件的时间戳到本进程接收回调。系统计时精度有限，未证明鼠标物理松开的时刻 |
+| CallbackToMessageMs | 回调入口到整理线程处理对应的结束消息。事件身份无法对应时留空 |
+| MessageToCaptureMs | 结束消息处理开始到准备抓取松手桌面 |
+| CaptureMs | 松手时首次抓取桌面。立即派发时可能和 SnapshotMs 是同一次采集 |
+| AfterCaptureMs | 首次采集后到送往调度器，含接手、纠正和学习证据处理 |
+| QueuedToDispatchMs | 请求入队到本次派发，含必要的指针保护等待 |
+
+`Timing.EvidenceParts` 将 `EvidenceMs` 分为工作区和可见性（WorkspaceMs）、窗口身份与当前任务（IdentityMs）、搭档与个人偏好（PreferencesMs）、构建求解输入（ContextMs）。这些分段不能和总项重复求和。`ScheduleWaitMs` 以原始触发时刻为起点，包含入队前的耗时。`Preview.Outcome` 的 previous 表示命中上一预计算位置，different-position 表示近似而非精确落点。以 Reused 判断是否真的复用。
+
+分析报告的 `LayoutCoverage.TimingByTriggerMs` 按触发来源分开列出样本数、中位数、P95、P99 和最大值。只计算有值的记录。同一请求的提案和验证只计一次。旧版记录有生命周期时，利用同一 LayoutId 和首次 Attempt 的 queued 与 dispatch 还原 Release.EventToQueueMs 和 Release.QueuedToDispatchMs，缺失的中间耗时不补零。松手到首次几何提交仍看 ReleaseToFirstGeometrySubmitMs，开窗看 OpeningToFirstGeometrySubmitMs。提交不等于屏幕已经显示变化。

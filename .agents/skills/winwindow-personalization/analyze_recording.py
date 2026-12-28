@@ -252,6 +252,7 @@ class Recording:
                                    "LayoutId": row.get("LayoutId"), "Attempt": row.get("Attempt"), "Timing": row.get("Timing"),
                                    "NativeTiming": {key: row.get(key) for key in ("PreflightMs", "LayersMs", "GeometryMs")},
                                    "GestureTiming": row.get("GestureTiming"),
+                                   "OpeningToFirstGeometrySubmitMs": row.get("OpeningToFirstGeometrySubmitMs"),
                                    "Execution": row.get("Execution"), "SubmitGuard": row.get("SubmitGuard"),
                                    "CapturedSolverInput": bool(row.get("Input")),
                                    "FullDesktop": row.get("FullDesktop"), "Truncated": before.get("Truncated"),
@@ -379,14 +380,38 @@ class Recording:
                       if event.get("LayoutId") and event["Stage"] == "dispatch"}
         actual = [plan for plan in self.plans.values() if plan["SubmittedChange"]]
         timing = defaultdict(list)
+        by_trigger = defaultdict(lambda: defaultdict(list))
         for plan in self.plans.values():
-            for key, value in {**(plan.get("Timing") or {}), **(plan.get("NativeTiming") or {})}.items():
-                if isinstance(value, (int, float)):
-                    timing[key].append(value)
+            # Each request contributes once, even when both proposal and verification were exported.
+            details = plan.get("Timing") or {}
+            values = {**details, **(plan.get("NativeTiming") or {}),
+                      "OpeningToFirstGeometrySubmitMs": plan.get("OpeningToFirstGeometrySubmitMs")}
+            for group in ("Release", "EvidenceParts"):
+                for key, value in (details.get(group) or {}).items():
+                    values[f"{group}.{key}"] = value
             for key in ("ReleaseToFirstGeometrySubmitMs", "ReleaseToGestureWindowSubmitMs"):
-                value = (plan.get("GestureTiming") or {}).get(key)
-                if isinstance(value, (int, float)) and value >= 0:
+                values[key] = (plan.get("GestureTiming") or {}).get(key)
+            if plan["Trigger"] == "automatic-gesture" and plan["LayoutId"] and plan["Attempt"] == 1:
+                # Older builds did not record the callback or the message receipt. Recover only
+                # the two intervals that are directly observable, matching the same attempt.
+                stages = {e["Stage"]: e for e in runs.get(plan["LayoutId"], []) if e.get("Attempt") == 1}
+                queued = stages.get("queued") or {}
+                start = (queued.get("Detail") or {}).get("Started")
+                tick = queued.get("Tick")
+                dispatch = (stages.get("dispatch") or {}).get("Tick")
+                if isinstance(tick, int) and isinstance(start, int) and tick >= start:
+                    values["Release.EventToQueueMs"] = tick - start
+                if isinstance(tick, int) and isinstance(dispatch, int) and dispatch >= tick:
+                    values.setdefault("Release.QueuedToDispatchMs", dispatch - tick)
+            for key, value in values.items():
+                if key.endswith("Ms") and type(value) in (int, float) and math.isfinite(value) and value >= 0:
                     timing[key].append(value)
+                    by_trigger[plan["Trigger"]][key].append(value)
+
+        def latency(samples):
+            ordered = sorted(samples)
+            return {**percentiles(ordered), "P99": ordered[math.ceil(.99 * (len(ordered) - 1))], "Max": ordered[-1]}
+
         follow_starts = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
                          if event["Stage"] == "followup-started"}
         follow_ends = {event.get("Detail", {}).get("RequestId") for event in self.lifecycle
@@ -418,7 +443,9 @@ class Recording:
                 "DispatchedWithoutPlan": len(dispatched - has_plan), "PlansWithoutDispatch": len(has_plan - dispatched),
                 "Submitted": len(actual), "MissingActual": sum(not plan["ActualObserved"] for plan in actual),
                 "FollowupStartsWithoutEnd": len(follow_starts - follow_ends),
-                "TimingMs": {key: percentiles(values) for key, values in timing.items()}}
+                "TimingMs": {key: latency(values) for key, values in timing.items()},
+                "TimingByTriggerMs": {trigger: {key: latency(values) for key, values in parts.items()}
+                                      for trigger, parts in by_trigger.items()}}
 
     def display_profiles_report(self):
         return [[{"Bounds": b, "WorkArea": w} for b, w in conf] for conf in sorted(self.display_profiles)]
