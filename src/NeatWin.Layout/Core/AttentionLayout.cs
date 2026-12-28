@@ -70,13 +70,16 @@ internal static class AttentionLayout
     private static double ScreenArea(RectI rect, IEnumerable<RectI> covers, RectI area, uint dpi) =>
         IntentLayoutPlanner.ScreenExposure(rect, covers, area, dpi).Visible * rect.Area;
 
+    private static double ComfortFactor(SmartTidyStrength strength) =>
+        strength switch { SmartTidyStrength.Gentle => .65, SmartTidyStrength.Balanced => .84, _ => 1 };
+
     internal static AttentionTarget[]? Targets(VisibleWindow[] group, TaskLayoutContext context, SmartTidyStrength strength)
     {
         if (context.Attention is null || context.Focus is not { Main: not 0 } focus ||
             !group.Any(v => v.Window.Handle == focus.Main) ||
             group.Any(v => v.Window.VisualRect.IsEmpty || v.Window.WorkArea.IsEmpty)) return null;
         var profile = context.Preferences;
-        double comfort = strength switch { SmartTidyStrength.Gentle => .65, SmartTidyStrength.Balanced => .84, _ => 1 };
+        double comfort = ComfortFactor(strength);
         double transition = TransientInteractionStability(group, context, focus);
         var targets = group.Select(v =>
         {
@@ -208,18 +211,29 @@ internal static class AttentionLayout
             first.Intersect(second).Area >= .72 * Math.Max(first.Area, second.Area);
     }
 
-    // Once a working set fills the screen with readable surfaces, small changes in
+    // Once the current working surfaces are readable, small changes in
     // attention alone need not move the boundary between them. Re-evaluate actual
     // visibility on every observation so a covered title, a new task or lost space
     // immediately opens the normal search again.
     internal static string? SettledWorkspaceReason(VisibleWindow[] group, AttentionTarget[]? targets,
-        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context, double horizontalLoss = 0)
+        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context,
+        SmartTidyStrength strength, double horizontalLoss)
     {
-        if (targets == null || context.ExplicitArrange || !context.IsWorkspaceObservation ||
-            context.Focus?.Navigation is { Length: > 0 } ||
-            context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic) == true ||
+        if (targets == null || context.Focus?.Navigation is { Length: > 0 } ||
             context.RulePairs?.Any(p => !p.OnlyWhenPaired) == true) return null;
         var area = group[0].Window.WorkArea;
+        // 双窗已经让到两边且只剩可读的外缘越界时，再次整理不能把外缘拉回另一栏正文。
+        // 仍有空位、需要找回标题或存在明确的摆放约束时，交给常规求解。
+        if (group.Length == 2 && context.PairPlanningEnabled && context.GeometryOnlyWindow == 0 &&
+            context.GestureAnchor == 0 && context.Focus?.OpeningResidentLeft == null &&
+            context.PairHints?.All(h => h.Relation is TaskRelation.Automatic or TaskRelation.JointView) != false &&
+            context.RulePairs is not { Length: > 0 } && horizontalLoss <= .2 &&
+            group.Any(v => v.Window.VisualRect.Intersect(area) != v.Window.VisualRect) &&
+            group.Min(v => v.Window.VisualRect.Left) <= area.Left && group.Max(v => v.Window.VisualRect.Right) >= area.Right &&
+            HasReadableColumns(group, targets, exposed, obstacles, context, strength))
+            return "existing-readable-columns";
+        if (context.ExplicitArrange || !context.IsWorkspaceObservation ||
+            context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic) == true) return null;
         // 只切回几乎铺满、已清楚可见的前台窗时，藏在后面的资料也无需跟着重新分栏。
         const WorkspaceChangeCause activation = WorkspaceChangeCause.Focus | WorkspaceChangeCause.Order;
         bool focusChange = context.WorkspaceCause != WorkspaceChangeCause.None && (context.WorkspaceCause & ~activation) == 0;
@@ -229,10 +243,10 @@ internal static class AttentionLayout
             if (front >= 0 && exposed[front].Visible >= .95) return "existing-work-area-frame";
             // 第三扇窗可以与主窗同栏轮流用。对侧已经有可读工作面时，切回这一栏无需把第三扇拆走。
             if (group.Length > 2 && context.GestureAnchor == 0 && horizontalLoss <= .2 &&
-                HasReadableColumns(group, targets, exposed, obstacles, context))
+                HasReadableColumns(group, targets, exposed, obstacles, context, strength))
                 return "existing-readable-columns";
         }
-        // 横向明显未铺开时，让有并读依据的两窗继续比较分宽方案。
+        // 两窗明显争用同一块内容区时，即使还能读也要比较分宽方案。
         if (horizontalLoss > .2) return null;
         if (context.Scene?.Lane is { Restore: { } remembered } restoring &&
             HorizontalSide(restoring.Front.VisualRect, area) != HorizontalSide(remembered, area)) return null;
@@ -255,7 +269,7 @@ internal static class AttentionLayout
         }
         // 工作区观察有时仍带着上一手的锚点。上面的同侧叠放依旧有效，真正的松手辅助由独立手势请求处理。
         if (context.GestureAnchor != 0 || context.Focus?.OpeningResidentLeft != null) return null;
-        if (group.Length <= 2 && HasReadableColumns(group, targets, exposed, obstacles, context)) return "existing-readable-columns";
+        if (group.Length <= 2 && HasReadableColumns(group, targets, exposed, obstacles, context, strength)) return "existing-readable-columns";
         // 已在屏内、接近目标阅读尺寸的单窗，焦点恢复不应触发细微扩张。
         if (group.Length == 1)
         {
@@ -305,7 +319,7 @@ internal static class AttentionLayout
     }
 
     private static bool HasReadableColumns(VisibleWindow[] group, AttentionTarget[] targets,
-        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context)
+        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context, SmartTidyStrength strength)
     {
         if (context.Focus is not { } focus ||
             context.WindowHints?.Any(h => h.InitialTextPlacement) == true) return false;
@@ -319,7 +333,7 @@ internal static class AttentionLayout
         {
             int other = 1 - main;
             var peer = group[other].Window;
-            return targets[other].Role is AttentionRole.Reference or AttentionRole.Return &&
+            return (context.ExplicitArrange || targets[other].Role is AttentionRole.Reference or AttentionRole.Return) &&
                 ColumnsFit(peer) && BothReadable(peer, exposed[other]);
         }
         if (group.Length > 2)
@@ -348,8 +362,8 @@ internal static class AttentionLayout
 
         bool BothReadable(WindowSnapshot peer, OcclusionMetrics.Exposure seen)
         {
-            if (exposed[main].Visible * active.VisualRect.Area + seen.Visible * peer.VisualRect.Area < area.Area * .65 ||
-                !Readable(peer, seen)) return false;
+            // 每扇窗都有足够的可见宽高即可。合计占屏率低可能只是上下有空，不是横向尺寸缺口。
+            if (!Readable(peer, seen)) return false;
             foreach (var p in context.Placement ?? [])
             {
                 if (p.Confidence < .40 || p.Window != active.Handle && p.Window != peer.Handle) continue;
@@ -371,11 +385,17 @@ internal static class AttentionLayout
             var rect = window.VisualRect;
             double scale = (window.Dpi == 0 ? 96 : window.Dpi) / 96d;
             var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == window.Handle);
-            double width = Math.Min(area.Width / 2d, (hint?.UsefulWidthDip ?? context.Preferences.ComfortableWidthDip) * scale);
+            double width = Math.Min(area.Width / 2d, (hint?.UsefulWidthDip ??
+                context.Preferences.ComfortableWidthDip * ComfortFactor(strength)) * scale);
             double height = Math.Min(area.Height, (hint?.UsefulHeightDip ?? context.Preferences.ComfortableHeightDip) * scale);
             var floor = context.MinimumSize(window.Handle);
-            return rect.Intersect(area) == rect && seen.CenterVisible >= .90 && seen.AccessWidth >= 140 * scale &&
-                seen.UsefulWidth >= .84 * width && seen.UsefulHeight(rect) >= .80 * height &&
+            // 两栏的外缘已经越界时，只要正文和入口都完整，拉回外缘可能反过来吞掉另一栏。
+            // 不接受标题或底边丢失，也不把屏外像素计成可用宽度。
+            var inside = rect.Intersect(area);
+            return inside.Height == rect.Height && inside.Width >= (1 - OcclusionMetrics.HorizontalInsetFraction) * rect.Width &&
+                seen.CenterVisible >= .90 && seen.AccessWidth >= 140 * scale &&
+                rect.Width >= .84 * width && seen.UsefulWidth >= .84 * Math.Min(width, rect.Width) &&
+                seen.UsefulHeight(rect) >= .80 * height &&
                 rect.Width >= floor.Width && rect.Height >= floor.Height;
         }
     }
@@ -395,6 +415,25 @@ internal static class AttentionLayout
     {
         var readers = Enumerable.Range(0, group.Length).Where(i =>
             targets[i].Role is AttentionRole.Main or AttentionRole.Reference).ToArray();
+        // 两栏即使没有明确的主副关系，也不应为了填空把一扇挤到另一扇上方。
+        // 沿用工作区就绪判断的 84% 可读线，保留小窗、内容测量、用户宽度与原生最小宽度需求。
+        if (readers.Length <= 2 && context.GestureAnchor == 0 && context.Focus?.OpeningResidentLeft == null)
+        {
+            foreach (int i in readers)
+            {
+                var w = group[i].Window;
+                var goal = targets[i];
+                int current = w.VisualRect.Width;
+                if (current >= goal.Width || current < goal.Width * .84 || current < context.MinimumSize(w.Handle).Width ||
+                    goal.LearnedWidth || context.FirstPlacementWindow == w.Handle ||
+                    context.WindowHints?.Any(h => h.Handle == w.Handle && h.UsefulWidthDip is > 0 and <= 4000) == true)
+                    continue;
+                int side = HorizontalSide(w.VisualRect, w.WorkArea);
+                if (side != 0 && group.Any(v => v.Window.Handle != w.Handle && v.VisibleRatio >= .35 &&
+                    HorizontalSide(v.Window.VisualRect, w.WorkArea) == -side && w.VisualRect.VerticalOverlapRatio(v.Window.VisualRect) >= .5))
+                    targets[i] = goal with { Width = current };
+            }
+        }
         if (readers.Length < 2) return;
         var area = group[readers[0]].Window.WorkArea;
         int gap = (int)Math.Round(8 * group[readers[0]].Window.Dpi / 96d);

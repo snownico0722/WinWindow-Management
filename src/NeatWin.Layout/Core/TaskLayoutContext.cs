@@ -261,6 +261,11 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     }
 
     internal bool HasRecentInput(nint handle) => Attention?.GetValueOrDefault(handle)?.Input >= .65;
+    internal bool HasSharedView(nint handle) =>
+        Attention?.GetValueOrDefault(handle)?.SharedUse >= .35 ||
+        WorkingSurfaceObjective.IsGlanceSurface(handle, this) ||
+        PairHints?.Any(p => p.Relation == TaskRelation.JointView &&
+            (p.First == Focus?.Main && p.Second == handle || p.Second == Focus?.Main && p.First == handle)) == true;
     public (int Width, int Height) MinimumSize(nint handle) =>
         SizeFloors?.FirstOrDefault(f => f.Handle == handle) is { } floor ? (floor.MinWidth, floor.MinHeight) : (0, 0);
 
@@ -477,8 +482,12 @@ public sealed class TaskLayoutSession
             members = exposed.Where(p => Readable(p.Window, p.Exposure)).Select(p => p.Window).ToArray();
             if (members.Length == 1 && local.Count(w => w.IsManageable) > 1) return null;
         }
+        // 只标记因共同使用证据不足而保留的两栏。已经实际摆过的桌面不随输入分数反复打开。
+        bool weakKeep = verifyKeep && members.Length == 2 &&
+            members.Any(w => w.Handle != main.Handle && IntentLayoutPlanner.HasLateralRoom(main, w) &&
+                !context.HasSharedView(w.Handle));
         return new(members, local, Display(context, main),
-            layers.Where(l => l.FrontToBack.Any(w => taskHandles.Contains(w.Handle))).ToArray());
+            layers.Where(l => l.FrontToBack.Any(w => taskHandles.Contains(w.Handle))).ToArray(), weakKeep);
     }
 
     public void Verify(IReadOnlyList<WindowSnapshot> actual)
@@ -506,7 +515,7 @@ public sealed class TaskLayoutSession
         if (!exposures.All(p => Readable(p.Window, p.Exposure))) return;
         _settledTasks.RemoveAll(t => t.Members.Select(p => p.Window.Handle).SequenceEqual(observed.Select(w => w.Handle)));
         if (_settledTasks.Count >= 16) _settledTasks.RemoveAt(0);
-        _settledTasks.Add(new(exposures, LocalSurfaces(actual, observed[0]), task.Display));
+        _settledTasks.Add(new(exposures, LocalSurfaces(actual, observed[0]), task.Display, task.WeakKeep));
     }
 
     internal TaskLayoutContext PreserveVerifiedTask(IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext context)
@@ -535,6 +544,10 @@ public sealed class TaskLayoutSession
                 continue;
             }
             if (active.Any(h => !members.Any(w => w.Handle == h))) continue;
+            if (settled.WeakKeep && members.Length == 2 && context.PairPlanningEnabled &&
+                context.Decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Structural &&
+                members.Any(w => w.Handle != front.Handle && context.HasSharedView(w.Handle)))
+                return context;
             var current = MeasureTask(members, desktop);
             // 焦点、输入强度和主副角色会自然互换。只有实际可读面积或受保护内容的损失才让普通的 Z 序变动重新求解。
             if (current.Zip(settled.Members).All(p => StillReadable(p.Second, p.First, context)))
@@ -611,8 +624,8 @@ public sealed class TaskLayoutSession
 
     private sealed record TaskExposure(WindowSnapshot Window, OcclusionMetrics.Exposure Exposure,
         OcclusionMetrics.Exposure External, RectI[] Covers);
-    private sealed record PendingTask(WindowSnapshot[] Members, WindowSnapshot[] Surfaces, TaskDisplay? Display, WindowLayerOrder[] Layers);
-    private sealed record SettledTask(TaskExposure[] Members, WindowSnapshot[] Surfaces, TaskDisplay? Display);
+    private sealed record PendingTask(WindowSnapshot[] Members, WindowSnapshot[] Surfaces, TaskDisplay? Display, WindowLayerOrder[] Layers, bool WeakKeep);
+    private sealed record SettledTask(TaskExposure[] Members, WindowSnapshot[] Surfaces, TaskDisplay? Display, bool WeakKeep);
 
     internal void InvalidateExactRepeat() => _verified = null;
     internal void CancelVerification(string? request = null)

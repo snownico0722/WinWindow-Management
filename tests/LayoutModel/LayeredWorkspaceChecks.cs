@@ -54,6 +54,7 @@ internal static class LayeredWorkspaceChecks
         CheckReturnAfterResize(check);
         CheckBackgroundBrowser(check);
         CheckHorizontalReading(check);
+        CheckLateralRelief(check);
 
         var fullBenefit = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
         var simpler = fullBenefit with { Interruption = .1 };
@@ -74,6 +75,110 @@ internal static class LayeredWorkspaceChecks
         check(Math.Abs(surface.ExposureLoss(background, seen) - surface.ExposureLoss(shrunk, exposed)) < 1e-8 &&
             surface.FrameLoss(background) < surface.FrameLoss(shrunk),
             "equal visible pixels receive equal exposure credit while the wider return frame retains separate value");
+        check(surface.ExposureLoss(screen, IntentLayoutPlanner.ScreenExposure(screen, [], screen, 96)) ==
+            surface.ExposureLoss(background, IntentLayoutPlanner.ScreenExposure(background, [], screen, 96)),
+            "spare pixels beyond a satisfied working area do not reward expansion");
+    }
+
+    private static void CheckLateralRelief(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1040);
+        WindowSnapshot W(int id, RectI rect, bool front = false, bool resize = true) =>
+            new(id, rect, rect, area, 1, default, resize, front, true, front ? 0 : id, 96, (uint)id);
+        TaskLayoutContext Task(int front = 1, bool manual = false) =>
+            new(UseWorkingPairs: true, Focus: new(front, 3 - front, 3), ExplicitArrange: manual,
+                Attention: new Dictionary<nint, LayoutAttention>
+                { [front] = new(1, .9, .8, 0, true), [3 - front] = new(.9, .8, .8, .85, false) })
+            {
+                IsWorkspaceObservation = !manual, AllowGestureAssist = false, Diagnostics = new(true),
+                WorkspaceCause = WorkspaceChangeCause.Focus | WorkspaceChangeCause.Order
+            };
+        IntentLayoutPlan Plan(WindowSnapshot[] windows, TaskLayoutContext ctx) =>
+            LayoutDispatch.Create(ctx.ExplicitArrange ? LayoutRoute.ManualAlgorithm : LayoutRoute.Smart,
+                new VisibilityAnalyzer().SelectForManualArrange(windows, true), new(), null, windows, ctx);
+        static WindowSnapshot[] Switch(WindowSnapshot[] desktop) => [desktop[1] with { ZOrder = 0, IsForeground = true },
+            desktop[0] with { ZOrder = 1, IsForeground = false }];
+        foreach (bool mirror in new[] { false, true })
+        foreach (bool manual in new[] { false, true })
+        foreach (int front in new[] { 1, 2 })
+        {
+            RectI Flip(RectI r) => mirror ? r with { X = area.Right - r.Right } : r;
+            var viewer = W(1, Flip(new(105, 70, 1010, 900)), front == 1, resize: false);
+            var work = W(2, Flip(new(965, 40, 1100, 955)), front == 2);
+            WindowSnapshot[] desktop = front == 1 ? [viewer, work] : [work, viewer];
+            var result = Plan(desktop, Task(front, manual));
+            var next = TaskLayoutSession.Project(desktop, result);
+            var label = $"front={front}, mirror={mirror}, manual={manual}";
+            check(result.Moves is [{ Window.Handle: 1 } move] && result.Layers.Count == 0 &&
+                move.TargetVisualRect == Flip(new(0, 70, 1010, 900)),
+                $"partial translation uses the free side without pulling the clipped neighbor inward ({label})");
+            long Exposed(WindowSnapshot[] pair) => pair[1].VisualRect.Intersect(area).Area -
+                pair[1].VisualRect.Intersect(area).Intersect(pair[0].VisualRect).Area;
+            check(Exposed(next) - Exposed(desktop) == 105 * 900 &&
+                Exposed(Switch(next)) - Exposed(Switch(desktop)) == 105 * 900 &&
+                Plan(Switch(next), Task(3 - front)).Moves.Count == 0 &&
+                Plan(next, Task(front, manual)).Moves.Count == 0,
+                $"both focus orders gain real pixels and returning does not move the pair again ({label})");
+        }
+
+        var workRight = W(2, new(960, 50, 960, 920), true);
+        var side = W(1, new(165, 80, 925, 860));
+        WindowSnapshot[] overlap = [workRight, side];
+        var active = Task(2);
+        var weak = active with { Attention = new Dictionary<nint, LayoutAttention>
+            { [2] = new(1, 1, .8, 0, true), [1] = new(.7, .35, 0, .1, false) } };
+        var quiet = Plan(overlap, weak);
+        var session = new TaskLayoutSession();
+        check(quiet.Moves.Count == 0 && session.Requested(overlap, quiet, DateTimeOffset.UnixEpoch, context: weak),
+            "a switch without shared use does not authorize moving a neighbor");
+        session.Verify(overlap);
+        var stronger = session.PreserveVerifiedTask(overlap, active);
+        var fixedPlan = Plan(overlap, stronger);
+        check(session.PreserveVerifiedTask(overlap, weak).VerifiedTaskRepeat && !stronger.VerifiedTaskRepeat &&
+            fixedPlan.Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "stronger joint use reopens a verified keep and only the covered width is recovered");
+        session.Requested(overlap, fixedPlan, DateTimeOffset.UnixEpoch, context: stronger);
+        var verified = TaskLayoutSession.Project(overlap, fixedPlan);
+        session.Verify(verified);
+        check(session.PreserveVerifiedTask(Switch(verified), Task()).VerifiedTaskRepeat,
+            "a verified translation survives focus reversal");
+        var passive = weak with { Focus = new(2, 0, 0), WindowHints = [new(1, PassiveVisual: true, MediaCompanion: true)] };
+        check(Plan(overlap, passive).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "a visible passive companion needs no typing and no minimum overlap");
+        var fragment = W(3, new(115, 100, 960, 810));
+        var direct = Task(2, true) with { Focus = new(2, 0, 0), Attention = new Dictionary<nint, LayoutAttention>() };
+        check(Plan([.. overlap, fragment], direct).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "an idle sliver without a usable entry does not prevent explicit clearance");
+        bool Relieved(IntentLayoutPlan p) => p.Groups.Any(g => g.Selected == "lateral-relief");
+        check(!Relieved(Plan([.. overlap, fragment], direct with { WindowHints = [new(3, PassiveVisual: true)] })) &&
+            !Relieved(Plan([.. overlap, fragment], direct with { WindowHints =
+                [new(3, ProtectedRegions: [new(0, 0, .04, 1)])] })),
+            "an actively viewed third surface or its protected strip cannot be spent on a pair");
+        var third = W(3, new(0, 100, 85, 815));
+        var limited = Plan([.. overlap, third], active with { WindowHints = [new(3, PassiveVisual: true)] });
+        check(limited.Moves is [{ Window.Handle: 1, TargetVisualRect: var target }] &&
+            target == side.VisualRect with { X = third.VisualRect.Right },
+            "an outer reference limits the shift to the available part of the margin");
+        check(!Relieved(Plan(overlap, active with { PairHints = [new(1, 2, TaskRelation.Alternating)] })) &&
+            !Relieved(Plan(overlap, active with { Focus = new(2, 1, 1, "handoff") })) &&
+            Plan(overlap, active with { LocalPlacementWindow = 2 }).Moves.All(m => m.Window.Handle == 2) &&
+            Plan(overlap, active with { GestureAnchor = 1 }).Moves.All(m => m.Window.Handle != 1),
+            "alternation, navigation, local authority and a manual anchor keep their meaning");
+
+        WindowSnapshot[] shared = [W(1, new(76, 75, 1000, 880), true), W(2, new(866, 75, 980, 880))];
+        var both = TaskLayoutSession.Project(shared, Plan(shared, Task()));
+        check(both[0].VisualRect == shared[0].VisualRect with { X = 0 } &&
+            both[1].VisualRect == shared[1].VisualRect with { X = 940 },
+            "when neither margin is sufficient, combine both without reflow or vertical movement");
+        WindowSnapshot[] centered = [W(1, new(150, 70, 810, 900), true), W(2, new(960, 70, 810, 900))];
+        check(Plan(centered, Task()).Moves.Count == 0 && Plan(centered, Task(manual: true)).Moves.Count == 0 &&
+            Plan(centered, Task(manual: true) with { WindowHints = [new(1, UsefulWidthDip: 1030)] })
+                .Moves.Any(m => m.Window.Handle == 1 && m.TargetVisualRect.Width > 810),
+            "empty margins confer no growth reward but measured width can still expand a working column");
+        WindowSnapshot[] quietColumns = [W(1, new(150, 70, 810, 740), true), W(2, new(960, 70, 810, 740))];
+        check(Plan(quietColumns, Task() with { Focus = new(1, 0, 0), Attention = new Dictionary<nint, LayoutAttention>
+            { [1] = new(1, 1, 1, 0, true) } }).Moves.Count == 0,
+            "a lower screen area fraction does not justify expanding into the unclicked column");
     }
 
     private static void CheckHorizontalReading(Action<bool, string> check)

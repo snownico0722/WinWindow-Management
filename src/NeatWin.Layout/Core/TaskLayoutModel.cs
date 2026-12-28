@@ -102,8 +102,14 @@ internal static partial class IntentLayoutPlanner
                 other.VisibleRatio is >= .15 and <= .52 && overlapRatio >= .40;
             return freshlyOccludedActivePeer || coVisible * TaskAffinity(primary.Window, other.Window, context) * activity >= .35;
         }
-        var passive = context.WindowHints?.Where(h => h.MediaCompanion && !h.Anchor && h.Handle != mainHandle &&
-            members.Contains(h.Handle) && CanJoin(h.Handle)).Take(2).ToArray();
+        // 兼看窗不一定有鼠标输入。只有当前已经露出、与主窗分处两侧且互相遮挡时，
+        // 才允许直接的观看证据补足输入。多个可能的搭档仍保留歧义。
+        bool VisibleBesideMain(nint handle) => main != null && windows.Any(v => v.Window.Handle == handle &&
+            v.Window.IsManageable && !v.Window.IsTopmost && v.VisibleRatio >= .35 &&
+            HasLateralRoom(main.Window, v.Window));
+        var passive = context.WindowHints?.Where(h => !h.Anchor && h.Handle != mainHandle && members.Contains(h.Handle) &&
+            (h.MediaCompanion && CanJoin(h.Handle) ||
+             (h.MediaCompanion || h.PassiveVisual) && VisibleBesideMain(h.Handle))).Take(2).ToArray();
         if (mainHandle != 0 && members.Contains(mainHandle) && passive is { Length: 1 })
             return context with { Focus = new(mainHandle, passive[0].Handle, 0, "visible-media-pair") };
         return context;
@@ -117,6 +123,16 @@ internal static partial class IntentLayoutPlanner
         if (first.Left > second.Left) (first, second) = (second, first);
         return first.Left < second.Left && first.Right < second.Right && first.VerticalOverlapRatio(second) >= .50
             ? first.Intersect(second) : default;
+    }
+
+    internal static bool HasLateralRoom(WindowSnapshot first, WindowSnapshot second)
+    {
+        var area = first.WorkArea;
+        var a = first.VisualRect;
+        var b = second.VisualRect;
+        return second.WorkArea == area &&
+            AttentionLayout.HorizontalSide(a, area) * AttentionLayout.HorizontalSide(b, area) < 0 &&
+            !InnerEdgeOverlap(a, b).IsEmpty && (Math.Min(a.Left, b.Left) > area.Left || Math.Max(a.Right, b.Right) < area.Right);
     }
 
     // Off-screen pixels must never earn visible-information utility.
@@ -170,7 +186,7 @@ internal static partial class IntentLayoutPlanner
     private static bool TaskSafe(VisibleWindow[] windows, RectI[] original, Candidate candidate,
         RectI area, TidyOptions options, TaskLayoutContext context, WindowSnapshot[]? obstacles = null,
         OcclusionMetrics.Exposure[]? beforeExposure = null, AttentionTarget[]? goals = null, WindowLayoutObjective[]? objectives = null,
-        (int Width, int Height)[]? sizeFloors = null)
+        (int Width, int Height)[]? sizeFloors = null, LateralRelief? relief = null)
     {
         if (context.IsWorkspaceObservation && !context.ExplicitArrange && context.GestureAnchor == 0 &&
             context.Focus is { OpeningResidentLeft: null } orderedFocus && goals != null)
@@ -236,7 +252,9 @@ internal static partial class IntentLayoutPlanner
                 (!window.IsResizable || !context.Preferences.AllowUsefulResize) &&
                 (a.Width > area.Width || a.Height > area.Height) &&
                 b == Fit(a, window, options, allowResize: false);
-            if (!IntentEvidence.IsValidRect(b) || ((b != a || options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
+            // 只允许两种层序均已核验的让位方案原样保留可用搭档既有的屏外边缘。
+            // 被移动的窗口仍须通过完整回屏检查，不授予任何新的越界额度。
+            if (!IntentEvidence.IsValidRect(b) || ((b != a || i != relief?.Stationary && options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
                 (b.Left < area.Left - bleed.Left || b.Right > area.Right + bleed.Right ||
                  b.Top < area.Top || b.Bottom > area.Bottom))) return false;
             if (window.IsTopmost && b != a) return false;
@@ -296,9 +314,19 @@ internal static partial class IntentLayoutPlanner
                 if ((shrinksReadableArea && !revealsSubstantialContent) ||
                     afterFocusVisible + .05 < Math.Min(centerFloor, beforeFocusVisible)) return false;
             }
-            if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
-            var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
-            if (after.AccessWidth + 1 < access && after.UsefulWidth < Math.Min(200 * window.Dpi / 96.0, previous[i].UsefulWidth)) return false;
+            // 手动整理会枚举整张桌面。无使用证据、露出不足普通工作集门槛且连一个
+            // 可点击入口都不够的后台残边，不能单独否决两栏让位。保护区仍由整桌复核。
+            bool idleEdge = relief != null && context.ExplicitArrange && b == a && i != relief.Stationary &&
+                goals?[i].Role == AttentionRole.Background && windows[i].VisibleRatio < new VisibilityOptions().MinimumVisibleRatio &&
+                previous[i].AccessWidth < 96 * scale && previous[i].UsefulWidth < 96 * scale &&
+                context.Attention?.GetValueOrDefault(window.Handle)?.Weight is not >= .35 &&
+                !context.HasRecentInput(window.Handle) && !context.HasSharedView(window.Handle);
+            if (!idleEdge)
+            {
+                if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
+                var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
+                if (after.AccessWidth + 1 < access && after.UsefulWidth < Math.Min(200 * window.Dpi / 96.0, previous[i].UsefulWidth)) return false;
+            }
             front.Add(b);
         }
         if (HasRegionProtection(context))

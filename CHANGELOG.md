@@ -8,6 +8,11 @@
 
 [与最新正式版比较](https://github.com/snownico0722/WinWindow-Management/compare/v3.2.0...main)
 
+### Smart v3.16
+
+- 两扇正在一起使用的窗口互相遮挡时，优先利用外侧空位横向挪开。能只动一扇就保留另一扇的位置，空位不足时也允许只减少部分遮挡。
+- 两扇窗都能看清时保留两侧留白。分宽时取消铺满奖励，默认允许的重叠量只作上限。仍尊重内容需求、手动摆放和明确的配对偏好。
+
 ## v3.2.0 · 2026-12-27
 
 [正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.2.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.1.0...v3.2.0)

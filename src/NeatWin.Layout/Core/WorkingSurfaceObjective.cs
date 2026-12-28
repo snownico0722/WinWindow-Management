@@ -7,8 +7,8 @@ public sealed record WorkingSurfaceObjective(int Width, int Height, double Value
     {
         // 使用裁掉屏外和前方遮挡后的实际像素。缩窄后台窗不能仅靠提高“自身可见比例”得到收益。
         double visible = frame.Area * exposure.Visible / ((double)Width * Height);
-        // 舒适面积以上仍有露出收益，但应递减，否则大窗会仅为覆盖桌面而膨胀。
-        return 4 * Value * (1 - Math.Sqrt(Math.Min(1, visible)) - .12 * Math.Log(1 + Math.Max(0, visible - 1)));
+        // 已经露出所需工作面积时，不奖励继续增大外框。明确的宽高需求仍逐轴计价。
+        return 4 * Value * (1 - Math.Sqrt(Math.Min(1, visible)));
     }
 
     internal double FrameLoss(RectI frame)
