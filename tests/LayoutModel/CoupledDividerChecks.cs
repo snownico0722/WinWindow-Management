@@ -24,6 +24,11 @@ internal static class CoupledDividerChecks
             var expected = Flip(new(960 + delta, 80, 936 - delta, 850));
             check(plan.Moves is [{ Window.Handle: 2 } local] && local.TargetVisualRect == expected && plan.Layers.Count == 0,
                 $"shared divider release moves just its peer's inner edge, mirror={mirror}, delta={delta}");
+            var handSet = new LayoutAttention(1, 1, 1, 1, false, LastEdit: new(880, false));
+            check(Plan(ctx with { Attention = new Dictionary<nint, LayoutAttention> { [2] = handSet } }, main, peer).Moves.Count == 0 &&
+                Plan(ctx with { Attention = new Dictionary<nint, LayoutAttention> { [1] = handSet with { LastEdit = new(0, true) } } },
+                    main, peer).Moves is [{ Window.Handle: 2 }],
+                "switching handles preserves the hand-set neighbor while repeated divider edits still work");
             check(Plan(ctx with { SizeFloors = [new(2, 940, 0)] }, main, peer).Moves.Count == (delta > 0 ? 0 : 1) &&
                 Plan(ctx, main, peer with { IsResizable = false }).Moves.Count == 0,
                 "an independent native minimum or a fixed peer cannot be squeezed");

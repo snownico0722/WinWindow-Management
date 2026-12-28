@@ -22,7 +22,7 @@ public sealed record PlannedGroup(int[] Ids, string Selected, double StackEviden
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SolverPortfolio? Portfolio = null);
 public sealed record ProjectedPlan(PlannedWindow[] Targets, int[][] Layers, string[] Selected);
 public sealed record RejectedWindowMove(int Id, RectI Target, int Win32Error);
-public sealed record RecordedWindowGesture(RectI Start, RectI End, RectI WorkArea, ManualGestureKind Kind, double EndSpeed);
+public sealed record RecordedWindowGesture(RectI Start, RectI End, RectI WorkArea, ManualGestureKind Kind, double EndSpeed, long DurationMilliseconds = 0);
 public sealed record RecordedDividerRelease(RectI Start, RectI End, RectI WorkArea);
 public sealed record RecordedGestureTiming(int WindowId, bool ReusedPreview, long? ReleaseToFirstGeometrySubmitMs,
     long? ReleaseToGestureWindowSubmitMs);
@@ -244,7 +244,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
             context.SolverRatings is { Length: > 0 } ratings ? ratings : null, context.StandardWorkspace,
             context.AllowGestureAssist && Id(context.GestureAnchor) != 0 && context.RecentGesture is { } g &&
                 g.WindowHandle == context.GestureAnchor && double.IsFinite(g.EndSpeedPixelsPerSecond)
-                ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond) : null,
+                ? new(g.StartRect, g.EndRect, g.WorkArea, g.Kind, g.EndSpeedPixelsPerSecond, g.DurationMilliseconds) : null,
             context.AllowGestureAssist && context.GestureAnchor != 0 && context.LocalPlacementWindow == context.GestureAnchor,
             context.InteractionCells is { Count: > 0 } cells
                 ? cells.Where(e => Id(e.Key) != 0 && UserCellWeights.IsValid(e.Value)).ToDictionary(e => Id(e.Key), e => e.Value)
@@ -280,7 +280,7 @@ public sealed record RecordedTaskSignals(int Main, int Companion, int Switches, 
         ReplayDivider = DividerRelease,
         LocalPlacementWindow = SingleWindowRelease ? GestureAnchor : context.LocalPlacementWindow,
         RecentGesture = GestureAnchor > 0 && Release is { } gesture ? new(GestureAnchor, gesture.Start, gesture.End,
-            gesture.WorkArea, gesture.Kind, [], 0, gesture.EndSpeed) : context.RecentGesture,
+            gesture.WorkArea, gesture.Kind, [], gesture.DurationMilliseconds, gesture.EndSpeed) : context.RecentGesture,
         ShadowAxes = (ShadowRules ?? []).Select(ReadShadowRule).OfType<ShadowAxis>().ToArray(),
         VerifiedTaskRepeat = VerifiedTaskRepeat,
         DisableContinuation = context.DisableContinuation || recordVersion < LayoutRunObservation.ContinuationVersion,

@@ -44,6 +44,31 @@ internal static class GestureIntentChecks
                 check(single[0].Width > 800 && single[1] == desk[1].VisualRect,
                     $"{strength} single-window geometry constraint uses the same demand without moving its peer");
             }
+            // 同一扇窗从系统或用户的落点被再次抓起。即使拖过原位置，也不能再用旧尺寸接管。
+            foreach (bool system in new[] { false, true })
+            {
+                var historyBefore = new ForegroundHistory();
+                var origin = desk[0] with { VisualRect = gesture.StartRect with { X = 612 } };
+                var atStart = desk[0] with { VisualRect = gesture.StartRect };
+                if (system)
+                    historyBefore.Submitted(new([new(origin, atStart.VisualRect)], [], []), [origin, desk[1]], 1_000);
+                else
+                    historyBefore.Placed(atStart, gesture with { StartRect = origin.VisualRect, EndRect = atStart.VisualRect },
+                        1_000, [atStart, desk[1]]);
+                historyBefore.Placed(desk[0], gesture, 2_900, desk);
+                historyBefore.Resolve(desk, 2_915, out var atRelease);
+                var live = pair with { Attention = new Dictionary<nint, LayoutAttention>
+                    { [1] = pair.Attention![1] with { LastEdit = atRelease[1].LastEdit }, [2] = pair.Attention[2] } };
+                var captured = RecordedLayoutInput.Capture(LayoutRoute.Smart, new(), null, desk, visible, live);
+                var restored = System.Text.Json.JsonSerializer.Deserialize<RecordedLayoutInput>(
+                    System.Text.Json.JsonSerializer.Serialize(captured))!;
+                var held = LayoutDispatch.Create(restored.Route, restored.Visible(), restored.Options, null, restored.Desktop, restored.Context);
+                check(held.Moves.Count == 0 && held.Layers.Count == 0 && held.PreservesManualEdit &&
+                    atRelease[1].RecentReturn == null && atRelease[1].LastEdit?.Regrabbed == true,
+                    $"a re-grab outranks strong size history without inventing a reversal (system={system}, x={x})");
+                historyBefore.Resolve([desk[0] with { ProcessId = 101 }, desk[1]], 2_950, out var replaced);
+                check(replaced.GetValueOrDefault(1)?.LastEdit == null, "a reused handle cannot inherit a manual adjustment");
+            }
             var saved = RecordedTaskSignals.From(pair, new Dictionary<nint, int> { [1] = 1, [2] = 2 });
             var replay = saved.ApplyToReplay(new(UseWorkingPairs: true, PairHints: pair.PairHints));
             check(Solve(replay, LayoutRoute.Smart, SmartTidyStrength.Balanced).SequenceEqual(

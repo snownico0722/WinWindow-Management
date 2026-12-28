@@ -32,6 +32,14 @@ internal static partial class IntentLayoutPlanner
         taskContext = ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop));
         if (taskContext.GestureAnchor != 0)
             taskContext = GesturePlacement.Resolve(ResolveWorkingPair(visible.ToArray(), taskContext), visible);
+        var scope = GesturePlacement.Scope(taskContext, desktop);
+        if (scope is ReleaseScope.Resize or ReleaseScope.Continuing)
+        {
+            string reason = scope == ReleaseScope.Resize ? "manual-resize" : "continued-adjustment";
+            return new([], [], [new([taskContext.GestureAnchor], "keep", 0, [],
+                new([], "search-skipped", [reason]))]) { PreservesManualEdit = true };
+        }
+        bool revealing = scope == ReleaseScope.Reveal;
         visible = IncludeWorkingCompanion(visible, desktop, taskContext);
         if (taskContext is { ExplicitArrange: false, Attention: not null })
         {
@@ -259,6 +267,14 @@ internal static partial class IntentLayoutPlanner
                 string? settledReason = scene?.Settings?.ReconsiderSettled == true ? null :
                     AttentionLayout.SettledWorkspaceReason(group, goals, beforeExposure, obstacles, groupContext,
                         strength, HorizontalSpaceLoss(original, area, horizontalPair));
+                // 给另一扇窗让位时，仅允许已经核过两种层序、原尺寸、无新增出屏的平移。
+                // 只有摆开的那对窗口有这个权限。不能借此挪动第三扇或重新分配两窗宽度。
+                if (revealing)
+                {
+                    settledReason = "manual-reveal";
+                    reliefs = handles.Contains(taskContext.GestureAnchor) && handles.Contains(taskContext.Focus!.Companion)
+                        ? reliefs.Where(r => r.BalancedPeer < 0).ToArray() : [];
+                }
                 if (reliefs.Length == 0 && settledReason is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
@@ -296,6 +312,7 @@ internal static partial class IntentLayoutPlanner
                         if (portfolio.Offer(proposal.Move)) Evaluate(proposal.Move, 0);
                     }
                     var stop = ReliefFor(best) is { Readable: true } ? best.Kind : best.Kind == "keep" ? settledReason : null;
+                    if (revealing) stop = "manual-reveal";
                     if (stop != null)
                     {
                         portfolio.CompletionStop = stop;
@@ -506,6 +523,8 @@ internal static partial class IntentLayoutPlanner
 
                 void EvaluateFeasible(Candidate candidate, int generation)
                 {
+                    // 边界回退或回拖限幅若改写了原提案，其无损收益需要重证，不能沿用。
+                    if (revealing && ReliefFor(candidate) == null) return;
                     if (groupContext.Attention != null && Array.Exists(order, i =>
                         groupContext.LimitReturn(group[i].Window, candidate.Rects[i]) != candidate.Rects[i]))
                     {
@@ -654,7 +673,7 @@ internal static partial class IntentLayoutPlanner
                 }
             }
         }
-        return new(moves, layers, traces);
+        return new(moves, layers, traces) { PreservesManualEdit = revealing };
     }
 
     // A manual command can arrive after the utility window has held focus for a while.

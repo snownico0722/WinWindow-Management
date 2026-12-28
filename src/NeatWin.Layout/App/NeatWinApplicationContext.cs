@@ -933,7 +933,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;
             if ((explicitSmart || AutomaticLayoutPolicy.AllowsAutomaticDismissal(_automaticMode)) &&
-                taskContext.Decision.AllowsReclaim && !proposed.IsDividerGesture && !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
+                taskContext.Decision.AllowsReclaim && !proposed.IsDividerGesture && !proposed.PreservesManualEdit &&
+                !throughCapture && !application.Interrupted && application.Failures.Count == 0 &&
                 proposed.Moves.Count == plan.Count && proposed.Layers.Count == layerOrders.Count)
                 reclaimed = _behaviorMonitor.TryReclaim(snapshot, detailed, taskContext, effectiveOptions.SmartStrength, foreground, _focus, workspaceObservation ? ProtectReclaim : null);
             if (reclaimed != 0)

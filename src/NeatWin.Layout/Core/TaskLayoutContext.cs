@@ -392,7 +392,9 @@ public sealed class TaskLayoutSession
     private readonly Queue<string> _rejected = new();
     private ManualWindowGesture? _gesture;
     private DateTimeOffset _gestureTime;
-    private static readonly TimeSpan GestureLifetime = TimeSpan.FromSeconds(4);
+    // 和松手锚点共用同一个短时范围。只认起手时仍能核对的落点，不让调度器等满这个时间。
+    internal const int GestureLifetimeMilliseconds = 4_000;
+    private static readonly TimeSpan GestureLifetime = TimeSpan.FromMilliseconds(GestureLifetimeMilliseconds);
     private RectI? _assistedGestureFrame;
     private bool _lastRequestUsedGesture;
     private DateTimeOffset _appliedTime;

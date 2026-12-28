@@ -106,6 +106,9 @@ public sealed record LayoutFocus(nint Main, nint Companion, int Switches, string
     public bool IsNavigationAncestor(nint handle) => NavigationAncestors?.Contains(handle) == true;
 }
 
+// 仅用于判断这一次松手是否还在连续手摆。记录相对时间，回放无需依赖系统时钟。
+public sealed record ManualEdit(long AgeMs, bool Regrabbed);
+
 public sealed record LayoutAttention(double Recency, double Dwell, double Input, double Association, bool Foreground,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double SustainedForeground = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double ManualFloatPreference = 0,
@@ -114,7 +117,8 @@ public sealed record LayoutAttention(double Recency, double Dwell, double Input,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlacementCorrection? RepeatedReversal = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PlacementCorrection? RecentReturn = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RectI? RestoreFrame = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double RecentSystemPlacement = 0)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] double RecentSystemPlacement = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManualEdit? LastEdit = null)
 {
     // Association 来自与本轮主窗的直接切换。只在对方近期确实收到输入或持续使用时采用这条关系。
     internal double SharedUse => Association * Math.Max(Input, Dwell * Recency);
@@ -131,7 +135,7 @@ public sealed class ForegroundHistory
     private const int AttentionHalfLifeMilliseconds = 12_000;
     private readonly List<(nint Handle, uint Pid, long Time)> _visits = [];
     private readonly Dictionary<(nint Handle, uint Pid), long> _input = new();
-    private sealed record ManualPlace(uint Pid, RectI WorkArea, RectI End, double Strength, long Tick, int Side, long SideTick);
+    private sealed record ManualPlace(WindowSnapshot Window, double Strength, long Tick, int Side, long SideTick, bool Regrabbed);
     private readonly Dictionary<nint, RecentReversals> _reversals = [];
     private readonly Dictionary<nint, ManualPlace> _manualPlaces = [];
     private readonly Dictionary<nint, (TidyMove Move, WindowSnapshot[] Neighbors, long Tick)> _submitted = [];
@@ -498,7 +502,8 @@ public sealed class ForegroundHistory
     internal void Placed(WindowSnapshot window, ManualWindowGesture gesture, long now,
         IReadOnlyList<WindowSnapshot>? desktop = null)
     {
-        if (gesture.WindowHandle != window.Handle || gesture.StartRect == gesture.EndRect ||
+        if (gesture.WindowHandle != window.Handle || gesture.ProcessId != 0 && gesture.ProcessId != window.ProcessId ||
+            gesture.StartRect == gesture.EndRect ||
             gesture.WorkArea != window.WorkArea || !WindowStateRules.Near(window.VisualRect, gesture.EndRect)) return;
         var end = gesture.EndRect;
         var work = gesture.WorkArea;
@@ -516,11 +521,19 @@ public sealed class ForegroundHistory
         {
             _returning.Remove(window.Handle);
             RememberWorkingFrame(window, now);
+            // 起手就接在上一次手摆或系统落点上，先让人摆完。拖得比原位置更远、换一个轴，
+            // 同样可能是接手。只限制这次辅助，不把它当成长期反悔样本。
+            var prior = _manualPlaces.GetValueOrDefault(window.Handle);
+            long began = (gesture.ReleasedTick ?? now) - gesture.DurationMilliseconds;
+            bool Follows(long tick) => began - tick is >= 0 and <= TaskLayoutSession.GestureLifetimeMilliseconds;
+            bool regrabbed = prior != null && Follows(prior.Tick) &&
+                WindowStateRules.Matches(prior.Window, window, end) && WindowStateRules.Near(start, prior.Window.VisualRect);
             if (desktop != null)
             {
                 var neighbors = ContentNeighbors(window, desktop);
                 bool beganAtSubmission = _submitted.Remove(window.Handle, out var last) &&
                     WindowStateRules.Matches(last.Move.Window, window, end) && WindowStateRules.Near(start, last.Move.TargetVisualRect);
+                regrabbed |= beganAtSubmission && Follows(last.Tick);
                 // 用户很久以后独立改布局不应累计成连续推翻；短时重复证据额外要求起点与近期提交同时吻合。
                 var reversal = beganAtSubmission && now - last.Tick is >= 0 and <= 30_000 ? PlacementCorrection.Observe(start, end, last.Move!.Window.VisualRect,
                     last.Move.TargetVisualRect, window.Dpi) : null;
@@ -549,12 +562,12 @@ public sealed class ForegroundHistory
                 Math.Abs((double)dx) >= work.Width * .16 && Math.Abs((double)dx) >= Math.Abs((double)end.Y - start.Y);
             if (!choseSide)
             {
-                var previous = _manualPlaces.GetValueOrDefault(window.Handle);
-                if (previous != null && previous.Pid == window.ProcessId && previous.WorkArea == work && previous.Side == side)
-                    sideTick = previous.SideTick;
+                if (prior != null && prior.Window.ProcessId == window.ProcessId && prior.Window.WorkArea == work && prior.Side == side)
+                    sideTick = prior.SideTick;
                 else side = 0;
             }
-            _manualPlaces[window.Handle] = new(window.ProcessId, work, end, intent * Math.Min(1, travel / distance), now, side, sideTick);
+            _manualPlaces[window.Handle] = new(window with { VisualRect = end }, intent * Math.Min(1, travel / distance),
+                gesture.ReleasedTick ?? now, side, sideTick, regrabbed);
         }
     }
 
@@ -803,16 +816,17 @@ public sealed class ForegroundHistory
             foreach (var (handle, placed) in _manualPlaces)
             {
                 if (now - placed.Tick is < 0 or > 3 * AttentionHalfLifeMilliseconds ||
-                    !valid.TryGetValue(handle, out var target) || target.ProcessId != placed.Pid ||
-                    target.WorkArea != placed.WorkArea) continue;
+                    !valid.TryGetValue(handle, out var target) || target.ProcessId != placed.Window.ProcessId ||
+                    target.WorkArea != placed.Window.WorkArea) continue;
                 var signal = attention.GetValueOrDefault(target.Handle) ?? new(0, 0, 0, 0, target.IsForeground);
                 double strength = 1 - Math.Clamp(((now - placed.Tick) / (double)AttentionHalfLifeMilliseconds - 1) / 2, 0, 1);
-                bool sameFrame = WindowStateRules.Near(target.VisualRect, placed.End);
+                bool sameFrame = WindowStateRules.Matches(placed.Window, target, placed.Window.VisualRect);
                 bool sameSide = now - placed.SideTick is >= 0 and <= 3 * AttentionHalfLifeMilliseconds &&
-                    AttentionLayout.HorizontalSide(target.VisualRect, placed.WorkArea) == placed.Side && placed.Side != 0;
+                    AttentionLayout.HorizontalSide(target.VisualRect, placed.Window.WorkArea) == placed.Side && placed.Side != 0;
                 if (sameFrame || sameSide)
                     attention[target.Handle] = signal with { ManualFloatPreference = sameFrame ? placed.Strength * strength : 0,
-                        ManualSide = sameSide ? placed.Side : 0 };
+                        ManualSide = sameSide ? placed.Side : 0,
+                        LastEdit = sameFrame ? new(now - placed.Tick, placed.Regrabbed) : null };
             }
             foreach (var (handle, votes) in _reversals)
                 if (valid.TryGetValue(handle, out var live) && votes.Matches(live) && votes.Active(now, repeatedOnly: false) is { } recent)

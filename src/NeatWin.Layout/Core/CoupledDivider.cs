@@ -73,7 +73,9 @@ internal static partial class IntentLayoutPlanner
                 TaskSafe(group, baseline, proposal, g.WorkArea, options, pairContext, others, goals: goals);
         }
         int residual = 0;
-        if (!ctx.Preferences.AllowUsefulResize || ctx.Scene?.Settings?.AllowResize == false || !peer.IsResizable ||
+        // 刚手摆过的另一扇不能因为恰好贴近就被反向拉动。同一个把手连续调中缝仍可联动。
+        if (GesturePlacement.FollowsPeerEdit(ctx, peer.Handle)) blocked = "manual-peer";
+        else if (!ctx.Preferences.AllowUsefulResize || ctx.Scene?.Settings?.AllowResize == false || !peer.IsResizable ||
             hint?.Anchor == true || hint?.PassiveVisual == true || hint?.MediaCompanion == true ||
             hint != null && WindowUseRoles.IsFloating(hint.Role) || ctx.VideoHint?.WindowHandle == peer.Handle ||
             ctx.VideoFits?.ContainsKey(peer.Handle) == true) blocked = "protected-peer";

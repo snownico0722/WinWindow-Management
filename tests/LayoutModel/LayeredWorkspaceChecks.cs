@@ -125,6 +125,34 @@ internal static class LayeredWorkspaceChecks
         var side = W(1, new(165, 80, 925, 860));
         WindowSnapshot[] overlap = [workRight, side];
         var active = Task(2);
+        var separating = active with { GestureAnchor = 2, AllowGestureAssist = true, IsWorkspaceObservation = false,
+            RecentGesture = new(2, workRight.VisualRect with { X = 620 }, workRight.VisualRect, area,
+                ManualGestureKind.Move, [], 360, 50) { ProcessId = 2 } };
+        var helped = Plan(overlap, separating);
+        check(helped.PreservesManualEdit && helped.Moves is [{ Window.Handle: 1 } only] && helped.Layers.Count == 0 &&
+            only.TargetVisualRect == side.VisualRect with { X = workRight.VisualRect.Left - side.VisualRect.Width },
+            "an isolated drag exposing a companion can still use its spare outer space without resizing");
+        var activeEdit = new ForegroundHistory();
+        var peerResize = new ManualWindowGesture(1, side.VisualRect with { Width = 1180 }, side.VisualRect, area,
+            ManualGestureKind.Resize, [], 280, 0);
+        activeEdit.Placed(side with { IsForeground = true }, peerResize, 2_000);
+        activeEdit.Resolve(overlap, 9_500, out var edited);
+        var continuing = separating with { RecentGesture = separating.RecentGesture! with { DurationMilliseconds = 6_000 },
+            Attention = new Dictionary<nint, LayoutAttention>
+            { [1] = active.Attention![1] with { LastEdit = edited[1].LastEdit }, [2] = active.Attention[2] } };
+        var kept = Plan(overlap, continuing);
+        var replay = RecordedTaskSignals.From(continuing, new Dictionary<nint, int> { [1] = 1, [2] = 2 }).ApplyToReplay(new(UseWorkingPairs: true));
+        check(kept.Moves.Count == 0 && kept.Layers.Count == 0 && kept.PreservesManualEdit &&
+            Plan(overlap, replay).Moves.Count == 0 && replay.RecentGesture?.DurationMilliseconds == 6_000,
+            "a slow drag that began right after editing its companion protects both, also in replay");
+        check(Plan(overlap, continuing with { RecentGesture = separating.RecentGesture }).Moves.Count == 1 &&
+            Plan(overlap, continuing with { ExplicitArrange = true }).Moves.Count == 1,
+            "a later independent drag or an explicit request can use the same free space");
+        var thirdEdit = continuing with { Focus = new(2, 3, 3) };
+        check(GesturePlacement.FollowsPeerEdit(thirdEdit, 1) && !GesturePlacement.FollowsPeerEdit(thirdEdit, 3) &&
+            !GesturePlacement.FollowsPeerEdit(thirdEdit with { AllowGestureAssist = false }, 1) &&
+            !GesturePlacement.FollowsPeerEdit(thirdEdit with { ExplicitArrange = true }, 1),
+            "changing the current partner preserves only the hand-set window for this release");
         var weak = active with { Attention = new Dictionary<nint, LayoutAttention>
             { [2] = new(1, 1, .8, 0, true), [1] = new(.7, .35, 0, .1, false) } };
         var quiet = Plan(overlap, weak);
@@ -344,10 +372,28 @@ internal static class LayeredWorkspaceChecks
             var release = new ManualWindowGesture(1, Window(1, new(0, 72, 700, 840)).VisualRect, resized[0].VisualRect,
                 area, ManualGestureKind.Resize, [], 280, 80) { ProcessId = 1 };
             var released = Plan(resized, context with { GestureAnchor = 1, RecentGesture = release, IsWorkspaceObservation = false });
-            check(released.Groups.Any(g => g.Portfolio?.Ballots.Any(b => b.Feasible &&
-                    b.Sources.Contains("horizontal-reading-pair-fixed-peer")) == true) &&
-                TaskLayoutSession.Project(resized, released)[0].VisualRect.Width == release.EndRect.Width,
-                $"a width edited at release can stay fixed while the peer takes the available space (mirrored={mirror})");
+            // 拉边前两窗已深叠，不能把普通的尺寸编辑当成分栏中缝。旧版只保护了主窗宽度。
+            check(released.Moves.Count == 0 && released.Layers.Count == 0 && released.PreservesManualEdit,
+                $"resizing without a shared divider preserves both working frames (mirrored={mirror})");
+            var fixedMain = resized[0] with { IsResizable = false };
+            var requested = Plan([fixedMain, resized[1]], context with { ExplicitArrange = true });
+            check(requested.Moves is [{ Window.Handle: 2 } moved] && requested.Layers.Count == 0 &&
+                Coverage(fixedMain.VisualRect, moved.TargetVisualRect) > Coverage(fixedMain.VisualRect, resized[1].VisualRect),
+                $"explicit arrangement can still expose more of the peer beside a fixed window (mirrored={mirror})");
+            var noRoom = Window(2, new(500, 80, area.Width - 500, 855));
+            var shared = Plan([fixedMain, noRoom], context with { ExplicitArrange = true });
+            check(shared.Groups.Any(g => g.Portfolio?.Ballots.Any(b => b.Feasible &&
+                    b.Sources.Contains("horizontal-reading-pair-fixed-peer")) == true),
+                $"a requested width projection can keep one width fixed when no outer space remains (mirrored={mirror})");
+
+            // 兼容没有连续编辑凭据的快照。旧的位置和叠放偏好本身不能授权将两扇窗改宽。
+            var outward = new ManualWindowGesture(1, Window(1, new(330, 80, 1200, 890)).VisualRect,
+                Window(1, new(-70, 80, 1200, 890)).VisualRect, area, ManualGestureKind.Move, [], 410, 0);
+            var separate = context with { IsWorkspaceObservation = false, GestureAnchor = 1, RecentGesture = outward,
+                Placement = [new(1, 2, mirror ? .58 : .42, .5, 0, -1, .95, InnerOverlap: .45, PreferWidth: false)] };
+            var keptApart = Plan([Window(1, new(-70, 80, 1200, 890)), Window(2, new(810, 40, 1110, 960))], separate);
+            check(keptApart.PreservesManualEdit && keptApart.Moves.Count == 0 && keptApart.Layers.Count == 0,
+                $"a move that exposes the peer cannot be paid back through an old overlap target (mirrored={mirror})");
 
             WindowSnapshot[] fixedWidth = [Window(1, new(0, 50, 1290, 940), false), Window(2, new(470, 80, 1260, 890), false)];
             var fixedPlan = Plan(fixedWidth, context);

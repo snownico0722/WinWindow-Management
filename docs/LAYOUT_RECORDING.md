@@ -395,3 +395,9 @@ python .\export\analyze_recording.py propose Recorder.zip --replay-command .\Win
 | 什么时候读到了最后一次落位 | `RequestToReceiptMs`、`FirstRequestToLastReceiptMs` | 分别按请求和连续操作统计 P50 与 P95。含回读等待，无法直接测出用户感知的稳定时间 |
 
 结合 `GestureStreamsPresent`、`FullFollowupRequests`、`StreamCoverage` 查看覆盖。缺失分母或缺少手势流时百分比可能为 null。只有已核实撤销时仍可列出观察到的下限。按请求去重，不能把两种尺寸假设当两次真实使用。
+
+## Smart v3.16 · 连续手动调整
+
+- 同一窗口仍在手摆落点时，`Attention[].LastEdit` 保存相对快照的 `AgeMs` 和本次起手是否接在近期已确认落点上的 `Regrabbed`。简化信号的 `Release.DurationMilliseconds` 与完整手势时长一致，可还原上次松手到本次起手的间隔。旧记录缺项时不补造连续操作。
+- `manual-resize` 和 `continued-adjustment` 表示主动保留松手结果。`manual-reveal` 表示只比较原位和无损平移。`manual-peer` 表示分栏另一侧刚由人摆好。接手本身不能证明用户想恢复哪一个轴。
+- 复盘时先核对松手前的输入及外框，再查提交时刻和实际回读。逐条回放沿用现场起点。若上一笔误动被取消，下一步的起点可能不同，需另外按相同拖动距离或相同终点复验。
