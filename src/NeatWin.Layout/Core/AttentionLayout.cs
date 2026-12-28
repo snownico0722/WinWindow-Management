@@ -241,8 +241,10 @@ internal static class AttentionLayout
         {
             var a = group[0].Window.VisualRect;
             var b = group[1].Window.VisualRect;
-            bool outside = Math.Min(a.Left, b.Left) <= area.Left && Math.Max(a.Right, b.Right) >= area.Right &&
-                (a.Intersect(area) != a || b.Intersect(area) != b);
+            // 前台可能正被用户握住，不能拿它另一侧的空隙当作后台必须回屏的理由。
+            // 若释放了空间，真正能增加可见内容的平移仍会先于原位方案参与比较。
+            bool outside = (a.Left < area.Left || b.Left < area.Left || a.Right > area.Right || b.Right > area.Right) &&
+                IntentLayoutPlanner.OverlappingColumns(group[0].Window, group[1].Window);
             if ((outside || IntentLayoutPlanner.AtInset(a, b, area)) &&
                 HasReadableColumns(group, targets, exposed, obstacles, context, strength, allowOuterEdge: outside))
                 return "existing-readable-columns";
@@ -407,9 +409,11 @@ internal static class AttentionLayout
             var floor = context.MinimumSize(window.Handle);
             // 两栏的外缘已经越界时，只要正文和入口都完整，拉回外缘可能反过来吞掉另一栏。
             // 不接受标题或底边丢失，也不把屏外像素计成可用宽度。
-            if (allowOuterEdge && IntentLayoutPlanner.OverlappingColumns(group[0].Window, group[1].Window) &&
-                context.AllowsOuterEdge(window) && hint?.UsefulWidthDip == null && hint?.UsefulHeightDip == null)
-                return UsableOuterEdge(rect, area, seen, window.Dpi) && seen.UsefulHeight(rect) >= .80 * height &&
+            if (allowOuterEdge && context.AllowsOuterEdge(window) &&
+                hint?.UsefulWidthDip == null && hint?.UsefulHeightDip == null)
+                // 纯横移没有解决纵向需求的授权。用原窗高度封顶，避免把本来较矮的窗误判为需要回屏。
+                return UsableOuterEdge(rect, area, seen, window.Dpi) &&
+                    seen.UsefulHeight(rect) >= .80 * Math.Min(height, rect.Height) &&
                     rect.Width >= floor.Width && rect.Height >= floor.Height;
             var inside = rect.Intersect(area);
             return inside.Height == rect.Height && inside.Width >= (1 - OcclusionMetrics.HorizontalInsetFraction) * rect.Width &&

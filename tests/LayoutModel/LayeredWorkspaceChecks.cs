@@ -241,6 +241,20 @@ internal static class LayeredWorkspaceChecks
         attention[1] = attention[1] with { RecentReturn = correction };
         check(correction?.X != null && Plan(pressure, display with { Attention = attention }).Moves.Count == 0,
             "one direct manual return rejects the outward push without an undo shortcut");
+        // 矮窗也能正常使用。另一侧还有可用空间时，一次算清两侧，不允许下一帧再挪或强制回屏。
+        foreach (int margin in new[] { 0, 6, 88 })
+        {
+            WindowSnapshot[] compact = [W(2, new(748 - margin, 59, 1172, 838), true),
+                W(1, new(0, 296, 1172, 610))];
+            var move = Plan(compact, display);
+            var placed = TaskLayoutSession.Project(compact, move);
+            var focusBack = display with { Focus = Task().Focus, Attention = Task().Attention };
+            int expectedRight = margin <= 10 ? compact[0].VisualRect.Right : area.Right;
+            check(placed[1].VisualRect.Left < 0 && placed[0].VisualRect.Right == expectedRight &&
+                placed[1].VisualRect.Height == compact[1].VisualRect.Height &&
+                Plan(placed, display).Moves.Count == 0 && Plan(Switch(placed), focusBack).Moves.Count == 0,
+                $"a short reference uses available width in one pass and stays reachable (margin={margin})");
+        }
         var sideFill = W(1, new(0, 0, area.Width / 2, area.Height));
         check(Plan([pressure[0], sideFill], display).Moves.All(m => m.TargetVisualRect.Left >= area.Left),
             "a full-height side placement is not deliberately pushed off screen");

@@ -109,7 +109,7 @@ internal static partial class IntentLayoutPlanner
             Offer(leftShift, recover - leftShift);
         }
         // 剩余遮挡深时，后窗再向外挪一段，比较把损失分摊到两侧的效果。
-        // 外侧已有屏外部分时要先扣除。前台、刚松手的窗口和已能在屏内让开的两窗不借此越界。
+        // 先扣掉已经出屏的部分。只让后窗向外越界，刚松手的窗口仍由原有权限保护。
         var rear = group[peer].Window;
         int outer = rearLeft ? area.Left - a.Left : b.Right - area.Right;
         if (roomLeft + roomRight < overlap && rear.ZOrder > group[main].Window.ZOrder &&
@@ -118,9 +118,14 @@ internal static partial class IntentLayoutPlanner
         {
             var budget = BleedBudget(rear, context, balance: true);
             int room = Room(peer, rearLeft, rearLeft ? budget.Left : budget.Right);
-            int shift = Math.Min(room, (overlap - outer) / 2);
+            // 另一边有可用空间时，按两扇同轮平移后的剩余压力计算。否则先花掉
+            // 后窗外缘，下一轮又能挪前窗，反复纠正。前台是否值得动仍由单窗方案竞争。
+            int frontShift = rearLeft ? roomRight : roomLeft;
+            // 另一侧只剩出血量级的空间时，不为这几像素牵动前台。
+            if (frontShift <= MaxEdgeInset) frontShift = 0;
+            int shift = Math.Min(room, (overlap - frontShift - outer) / 2);
             if (shift > 0 && outer + shift > 0)
-                Offer(rearLeft ? shift : 0, rearLeft ? 0 : shift, balance: true);
+                Offer(rearLeft ? shift : frontShift, rearLeft ? frontShift : shift, balance: true);
         }
         return choices.ToArray();
 
@@ -164,7 +169,7 @@ internal static partial class IntentLayoutPlanner
                         if (!AttentionLayout.UsableOuterEdge(frames[i], area, access, w.Dpi)) return;
                         int edge = rearLeft ? Math.Max(original[i].Left, area.Left) :
                             Math.Min(original[i].Right, area.Right) - original[i].Width;
-                        var inside = View(original[i] with { X = edge }, original[j]);
+                        var inside = View(original[i] with { X = edge }, frames[j]);
                         if (behind && (useful <= 0 || after.WeightedVisible <= inside.WeightedVisible)) return;
                         // 屏内这一段与普通平移同价，仅对继续向外的部分核算正文增减。
                         gain += inside.Visible - before.Visible;
