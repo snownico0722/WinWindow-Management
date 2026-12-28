@@ -291,8 +291,11 @@ internal static partial class IntentLayoutPlanner
                 if (reliefs.Length > 0)
                 {
                     foreach (var proposal in reliefs)
+                    {
+                        if (proposal.InsetOf != null && !ReferenceEquals(proposal.InsetOf, best)) continue;
                         if (portfolio.Offer(proposal.Move)) Evaluate(proposal.Move, 0);
-                    var stop = ReliefFor(best) != null ? best.Kind : best.Kind == "keep" ? settledReason : null;
+                    }
+                    var stop = ReliefFor(best) is { Readable: true } ? best.Kind : best.Kind == "keep" ? settledReason : null;
                     if (stop != null)
                     {
                         portfolio.CompletionStop = stop;
@@ -587,7 +590,12 @@ internal static partial class IntentLayoutPlanner
                     bool sameBenefit = hold != null && candidate.Kind == "retain-existing-edges" &&
                         groupContext.IsWorkspaceObservation && candidate.Order.SequenceEqual(best.Order) &&
                         rank == bestScore;
-                    if (breakdown.Feedback == 0 && (score < baseline - threshold && (best.Kind == "keep" || rank < bestScore || sameBenefit) ||
+                    // 屏内微调不能推动一次介入。原落点已胜出，且微调本身也过门槛时，
+                    // 最多容许一份附带打扰基础价的差异。正文与入口缺口不得因此扩大。
+                    bool preferInset = ReliefFor(candidate)?.InsetOf is { } edge && ReferenceEquals(best, edge) &&
+                        breakdown.Goal.Main <= bestBreakdown.Goal.Main && breakdown.Goal.Access <= bestBreakdown.Goal.Access &&
+                        rank <= bestScore + TaskCostBreakdown.ExtraWindowCost;
+                    if (breakdown.Feedback == 0 && (score < baseline - threshold && (best.Kind == "keep" || rank < bestScore || sameBenefit || preferInset) ||
                         best.Kind == "keep" && needsRescue && candidate.Kind == "rescue"))
                     { best = candidate; bestScore = rank; bestBreakdown = breakdown; }
                 }

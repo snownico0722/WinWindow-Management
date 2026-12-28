@@ -57,8 +57,6 @@ internal static class PairWidthProjection
 
 internal static partial class IntentLayoutPlanner
 {
-    private const double PreferredPairWidthSum = 1.30;
-
     private static TaskEvidence? HorizontalReadingPair(VisibleWindow[] group, TaskEvidence[] relations,
         AttentionTarget[]? goals, TaskLayoutContext context)
     {
@@ -105,10 +103,9 @@ internal static partial class IntentLayoutPlanner
         var shared = a.Intersect(b);
         // 只有争用同一块屏幕才有横向损失。上下两行、两侧空白都不构成扩窗需求。
         if (shared.IsEmpty) return 0;
-        double widthSum = (a.Width + b.Width) / (double)area.Width;
         // 按失去的横向空间计价。分母只取工作区宽度，增大外框不能稀释遮挡。
         double overlap = shared.Width / (double)area.Width;
-        return (2 * overlap + 3 * Math.Max(0, widthSum - PreferredPairWidthSum)) * a.VerticalOverlapRatio(b);
+        return 2 * overlap * a.VerticalOverlapRatio(b);
     }
 
     private static void AddPairProjections(List<Candidate> candidates, VisibleWindow[] group, RectI[] original,
@@ -150,7 +147,7 @@ internal static partial class IntentLayoutPlanner
                 (h.ProtectPeriphery || h.ProtectedRegions is { Length: > 0 })) == true) return;
         int needed = Math.Max(0, leftSlot.MinimumWidth + rightSlot.MinimumWidth - area.Width);
         int desired = Math.Max(0, leftSlot.PreferredWidth + rightSlot.PreferredWidth - area.Width);
-        int overlap = Math.Max(needed, Math.Min(desired, (int)Math.Floor(area.Width * (PreferredPairWidthSum - 1))));
+        int overlap = Math.Max(needed, desired);
         if (preference?.Overlap != null) overlap = Math.Min(overlap, allowance);
         if (overlap > 0) Share(overlap);
 

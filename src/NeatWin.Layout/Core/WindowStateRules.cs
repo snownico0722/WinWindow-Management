@@ -14,6 +14,10 @@ public static class WindowStateRules
             NearEdge((long)frame.Top - area.Top, area.Height) && NearEdge((long)area.Bottom - frame.Bottom, area.Height);
     }
 
+    // 无需推断具体的系统贴靠状态。沿工作区整条边的满高窗口不主动推到屏外。
+    internal static bool FillsSide(RectI frame, RectI area) =>
+        frame.Top == area.Top && frame.Bottom == area.Bottom && (frame.Left == area.Left || frame.Right == area.Right);
+
     public static bool Matches(WindowSnapshot expected, WindowSnapshot actual, RectI target, int tolerance = 3) =>
         actual.Handle == expected.Handle && actual.ProcessId == expected.ProcessId && actual.Owner == expected.Owner &&
         actual.MonitorHandle == expected.MonitorHandle && actual.WorkArea == expected.WorkArea &&

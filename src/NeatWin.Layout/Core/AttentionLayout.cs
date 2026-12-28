@@ -211,6 +211,15 @@ internal static class AttentionLayout
             first.Intersect(second).Area >= .72 * Math.Max(first.Area, second.Area);
     }
 
+    // 出屏只是把内缘损失移到另一边。以实际留在屏内的标题和正文判定是否可继续使用。
+    // 入口沿用 TaskSafe 的 96 DIP，正文沿用参考窗的六成可读线，不按出屏像素设统一上限。
+    internal static int RequiredDragWidth(uint dpi) => dpi == 0 ? 96 : (int)dpi;
+
+    internal static bool UsableOuterEdge(RectI frame, RectI area, OcclusionMetrics.Exposure seen, uint dpi) =>
+        frame.Top >= area.Top && frame.Bottom <= area.Bottom &&
+        seen.AccessWidth >= RequiredDragWidth(dpi) &&
+        seen.UsefulWidth >= .60 * Math.Min(frame.Width, area.Width / 2d) && seen.WeightedVisible >= .60;
+
     // Once the current working surfaces are readable, small changes in
     // attention alone need not move the boundary between them. Re-evaluate actual
     // visibility on every observation so a covered title, a new task or lost space
@@ -222,16 +231,22 @@ internal static class AttentionLayout
         if (targets == null || context.Focus?.Navigation is { Length: > 0 } ||
             context.RulePairs?.Any(p => !p.OnlyWhenPaired) == true) return null;
         var area = group[0].Window.WorkArea;
-        // 双窗已经让到两边且只剩可读的外缘越界时，再次整理不能把外缘拉回另一栏正文。
-        // 仍有空位、需要找回标题或存在明确的摆放约束时，交给常规求解。
+        // 两窗已经可读时，防止回屏候选重新盖住正文，或为几像素微调再整理一遍。
+        // 标题入口丢失、有新任务或存在明确的摆放约束时，交给常规求解。
         if (group.Length == 2 && context.PairPlanningEnabled && context.GeometryOnlyWindow == 0 &&
             context.GestureAnchor == 0 && context.Focus?.OpeningResidentLeft == null &&
             context.PairHints?.All(h => h.Relation is TaskRelation.Automatic or TaskRelation.JointView) != false &&
-            context.RulePairs is not { Length: > 0 } && horizontalLoss <= .2 &&
-            group.Any(v => v.Window.VisualRect.Intersect(area) != v.Window.VisualRect) &&
-            group.Min(v => v.Window.VisualRect.Left) <= area.Left && group.Max(v => v.Window.VisualRect.Right) >= area.Right &&
-            HasReadableColumns(group, targets, exposed, obstacles, context, strength))
-            return "existing-readable-columns";
+            context.RulePairs is not { Length: > 0 } &&
+            (context.Decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Explicit or LayoutOccasion.Structural))
+        {
+            var a = group[0].Window.VisualRect;
+            var b = group[1].Window.VisualRect;
+            bool outside = Math.Min(a.Left, b.Left) <= area.Left && Math.Max(a.Right, b.Right) >= area.Right &&
+                (a.Intersect(area) != a || b.Intersect(area) != b);
+            if ((outside || IntentLayoutPlanner.AtInset(a, b, area)) &&
+                HasReadableColumns(group, targets, exposed, obstacles, context, strength, allowOuterEdge: outside))
+                return "existing-readable-columns";
+        }
         if (context.ExplicitArrange || !context.IsWorkspaceObservation ||
             context.PairHints?.Any(h => h.Relation != TaskRelation.Automatic) == true) return null;
         // 只切回几乎铺满、已清楚可见的前台窗时，藏在后面的资料也无需跟着重新分栏。
@@ -319,7 +334,7 @@ internal static class AttentionLayout
     }
 
     private static bool HasReadableColumns(VisibleWindow[] group, AttentionTarget[] targets,
-        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context, SmartTidyStrength strength)
+        OcclusionMetrics.Exposure[] exposed, WindowSnapshot[] obstacles, TaskLayoutContext context, SmartTidyStrength strength, bool allowOuterEdge = false)
     {
         if (context.Focus is not { } focus ||
             context.WindowHints?.Any(h => h.InitialTextPlacement) == true) return false;
@@ -357,7 +372,8 @@ internal static class AttentionLayout
             // 允许左右边缘少量叠放。中心分居工作区两侧且纵向相交，才是用户可以来回看的两栏。
             double middle = area.Left + area.Width / 2d;
             return (a.X + a.Width / 2d - middle) * (b.X + b.Width / 2d - middle) < 0 &&
-                a.VerticalOverlapRatio(b) >= .5 && a.HorizontalOverlapRatio(b) <= OcclusionMetrics.HorizontalInsetFraction;
+                a.VerticalOverlapRatio(b) >= .5 && (allowOuterEdge ||
+                    a.HorizontalOverlapRatio(b) <= OcclusionMetrics.HorizontalInsetFraction);
         }
 
         bool BothReadable(WindowSnapshot peer, OcclusionMetrics.Exposure seen)
@@ -391,6 +407,10 @@ internal static class AttentionLayout
             var floor = context.MinimumSize(window.Handle);
             // 两栏的外缘已经越界时，只要正文和入口都完整，拉回外缘可能反过来吞掉另一栏。
             // 不接受标题或底边丢失，也不把屏外像素计成可用宽度。
+            if (allowOuterEdge && IntentLayoutPlanner.OverlappingColumns(group[0].Window, group[1].Window) &&
+                context.AllowsOuterEdge(window) && hint?.UsefulWidthDip == null && hint?.UsefulHeightDip == null)
+                return UsableOuterEdge(rect, area, seen, window.Dpi) && seen.UsefulHeight(rect) >= .80 * height &&
+                    rect.Width >= floor.Width && rect.Height >= floor.Height;
             var inside = rect.Intersect(area);
             return inside.Height == rect.Height && inside.Width >= (1 - OcclusionMetrics.HorizontalInsetFraction) * rect.Width &&
                 seen.CenterVisible >= .90 && seen.AccessWidth >= 140 * scale &&

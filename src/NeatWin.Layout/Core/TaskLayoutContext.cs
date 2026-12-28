@@ -180,6 +180,11 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal bool IsAutomaticLayout => !ExplicitArrange && (IsWorkspaceObservation || GestureAnchor != 0);
     internal bool IsAutomaticBackground(WindowSnapshot window) => IsAutomaticLayout && !window.IsForeground && window.Handle != GestureAnchor;
 
+    // 个人设置和应用识别只提供限制。是否值得利用该边，仍由共同任务的几何和内容决定。
+    internal bool AllowsOuterEdge(WindowSnapshot window) =>
+        Preferences is { AllowPeripheralBleed: true, MaximumBleedDip: > 0, ProtectWindowEdges: false } &&
+        WindowHints?.Any(h => h.Handle == window.Handle && h.ProtectPeriphery) != true;
+
     internal bool HoldsWorkAreaFrame(WindowSnapshot window) => IsAutomaticLayout &&
         WindowStateRules.FillsWorkArea(window.VisualRect, window.WorkArea, window.Dpi);
 
@@ -484,7 +489,7 @@ public sealed class TaskLayoutSession
         }
         // 只标记因共同使用证据不足而保留的两栏。已经实际摆过的桌面不随输入分数反复打开。
         bool weakKeep = verifyKeep && members.Length == 2 &&
-            members.Any(w => w.Handle != main.Handle && IntentLayoutPlanner.HasLateralRoom(main, w) &&
+            members.Any(w => w.Handle != main.Handle && IntentLayoutPlanner.OverlappingColumns(main, w) &&
                 !context.HasSharedView(w.Handle));
         return new(members, local, Display(context, main),
             layers.Where(l => l.FrontToBack.Any(w => taskHandles.Contains(w.Handle))).ToArray(), weakKeep);
