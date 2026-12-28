@@ -37,12 +37,10 @@ internal sealed record GesturePlacement(RectI Release, bool EditedWidth, bool Ed
         // 一扇刚摆好就抓另一扇。按起手而非松手认定连续性，不因第二次慢慢拖而失效。
         if (FollowsPeerEdit(context, peer.Handle)) return ReleaseScope.Continuing;
 
-        // 人已在给搭档腾空间。旧的中心、叠放比例和缺省舒适宽度均不能作为把空间占回去的依据。
-        // 单次移动有独立尺寸依据时仍可比较跟手调整；上面的连续手摆优先于历史。
+        // 把主窗从搭档身上挪开，本身就是本次的空间选择。即使历史尺寸置信度很高，
+        // 也只能在允许的动作中比价，不能把已经让开的内容再挤回去。
         var surface = peer.VisualRect.Intersect(g.WorkArea);
-        return g.StartRect.Intersect(surface).Area > g.EndRect.Intersect(surface).Area &&
-            !HasSizeEvidence(Preference(context, main.Handle, peer.Handle),
-                context.WindowHints?.FirstOrDefault(h => h.Handle == main.Handle))
+        return g.StartRect.Intersect(surface).Area > g.EndRect.Intersect(surface).Area
             ? ReleaseScope.Reveal : ReleaseScope.Assist;
     }
 

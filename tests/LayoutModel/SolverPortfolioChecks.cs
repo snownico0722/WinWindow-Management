@@ -7,6 +7,7 @@ internal static class SolverPortfolioChecks
     {
         CheckChain(check);
         CheckLearning(check);
+        CheckProfileWrites(check);
         CheckRouting(check);
         CheckLearnedCompanionIntent(check);
     }
@@ -152,10 +153,60 @@ internal static class SolverPortfolioChecks
             var restored = new PlacementHistoryStore(path);
             check(store.Ratings().All(q => q.Evidence == 2) && restored.Ratings().All(q => q.Evidence == 1) &&
                 restored.DurableFeedback().Single().RequestId == "round", "durable votes survive restart and paused-session evidence stays in memory");
+            var live = new PlacementHistoryStore(path);
+            live.UseBackgroundWrites();
+            live.Warmup().GetAwaiter().GetResult();
+            live.LearnFeedback(sample! with { RequestId = "live" }, true);
+            check(live.DurableFeedback().Length == 2 && live.Ratings().All(q => q.Evidence == 2),
+                "a correction sees preloaded feedback and is effective before disk synchronization");
+            live.FlushFeedback();
+            check(new PlacementHistoryStore(path).DurableFeedback().Length == 2,
+                "finishing a live session persists previous and new votes");
+            var clearing = new PlacementHistoryStore(path);
+            clearing.UseBackgroundWrites();
+            _ = clearing.Warmup();
+            clearing.LearnFeedback(sample! with { RequestId = "before-clear" }, true);
+            clearing.Clear();
+            check(clearing.Ratings().Length == 0 && !File.Exists(Path.Combine(path, PlacementHistoryStore.FeedbackFile)),
+                "a clear discards concurrent warmup and deferred writes before returning");
             store.Clear(); store.FlushFeedback();
             check(new PlacementHistoryStore(path).Ratings().Length == 0 && store.Ratings().Length == 0, "clearing the record also clears current and durable reputation");
         }
         finally { if (Directory.Exists(path)) Directory.Delete(path,true); }
+    }
+
+    private static void CheckProfileWrites(Action<bool, string> check)
+    {
+        var writes = new LayoutProfileWrites();
+        using var busy = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        var written = new List<int>();
+        writes.Submit("placement", () =>
+        {
+            busy.Set();
+            if (!resume.Wait(5000)) throw new TimeoutException();
+            written.Add(1);
+        });
+        try
+        {
+            check(busy.Wait(5000), "a slow profile write starts on a worker");
+            writes.Submit("placement", () => written.Add(2));
+            writes.Submit("placement", () => written.Add(3));
+            writes.Submit("feedback", () => written.Add(4));
+        }
+        finally { resume.Set(); }
+        check(writes.Flush() && written.SequenceEqual([1, 3, 4]),
+            "only the latest complete snapshot of each file is needed after a slow write");
+        int attempts = 0;
+        writes.Submit("placement", () => { if (++attempts == 1) throw new IOException(); });
+        check(writes.Flush() && attempts == 2, "a temporary file failure can recover before export");
+        writes.Submit("feedback", () => throw new IOException());
+        check(!writes.Flush(), "an unavailable disk is reported without spinning on retries");
+        writes.Submit("feedback", () => written.Add(5));
+        check(writes.Flush() && written[^1] == 5, "a newer successful profile supersedes failed work");
+        writes.Submit("placement", () => throw new IOException());
+        writes.Clear();
+        check(writes.Flush(), "cleared profiles are not reconstructed by a later retry");
     }
 
     private static void CheckRouting(Action<bool, string> check)

@@ -62,7 +62,7 @@ internal sealed class GesturePreview
 
     internal bool CoversSample(ManualWindowGesture gesture) => gesture.WindowHandle == _frame.WindowHandle &&
         gesture.ProcessId == _frame.ProcessId && gesture.StartRect == _frame.StartRect && gesture.WorkArea == _frame.WorkArea &&
-        gesture.Kind == _frame.Kind && Within(_frame.EndRect, gesture.EndRect, 3);
+        gesture.Kind == _frame.Kind && Exact(gesture);
 
     internal bool Exact(ManualWindowGesture gesture) => _frame.EndRect == gesture.EndRect;
 
@@ -90,7 +90,8 @@ internal sealed class GesturePreviewDesktop(IReadOnlyList<WindowSnapshot> window
     }
 }
 
-// One worker for all gestures, one replaceable pending frame and one result.
+// 一次手势共用一次后台捕获和一个可替换的待算落点。微调时常从新位置退回上一位置，
+// 所以额外保留上一张已完成的结果。耗时、有效期都跟各自的几何走。
 // No completion callback into the UI, and no native window placement API on this path.
 internal sealed class GesturePreviewCache
 {
@@ -99,10 +100,10 @@ internal sealed class GesturePreviewCache
     private readonly object _gate = new();
     private Session? _session;
     private Request? _pending;
-    private GesturePreview? _ready;
+    private sealed record Result(GesturePreview Preview, long Tick, double QueueMs, double ComputeMs);
+    private Result? _ready, _previous;
     private Task? _worker;
-    private long _lastSample;
-    private double? _queueMs, _computeMs;
+    private bool _attempted;
     private int _replaced;
     internal RecordedGesturePreview LastTake { get; private set; } = new("not-requested");
 
@@ -110,8 +111,8 @@ internal sealed class GesturePreviewCache
     {
         lock (_gate)
         {
-            _ready = null; _pending = null;
-            _queueMs = _computeMs = null; _replaced = 0;
+            _previous = _ready = null; _pending = null;
+            _attempted = false; _replaced = 0;
             _session = new(new(capture));
         }
     }
@@ -121,9 +122,8 @@ internal sealed class GesturePreviewCache
         lock (_gate)
         {
             if (_session == null) return Task.CompletedTask;
-            if (_worker == null && _ready?.CoversSample(frame) == true)
+            if (_worker == null && Reuse(frame, now))
             {
-                _lastSample = now;
                 return Task.CompletedTask;
             }
             // 拖动时鼠标事件可能快过求解。只保留最新的待算位置，避免松手后还要等后台算完一串已经经过的坐标。
@@ -131,6 +131,14 @@ internal sealed class GesturePreviewCache
             _pending = new(_session, frame, now, Stopwatch.GetTimestamp());
             return _worker ??= Task.Run(Work);
         }
+    }
+
+    private bool Reuse(ManualWindowGesture frame, long tick)
+    {
+        if (_previous?.Preview.CoversSample(frame) == true) (_ready, _previous) = (_previous, _ready);
+        if (_ready?.Preview.CoversSample(frame) != true) return false;
+        _ready = _ready with { Tick = tick };
+        return true;
     }
 
     private void Work()
@@ -142,11 +150,7 @@ internal sealed class GesturePreviewCache
             {
                 if (_pending == null) { _worker = null; return; }
                 work = _pending; _pending = null;
-                if (_ready?.CoversSample(work.Frame) == true)
-                {
-                    _lastSample = work.Tick;
-                    continue;
-                }
+                if (Reuse(work.Frame, work.Tick)) continue;
             }
             long started = Stopwatch.GetTimestamp();
             GesturePreview? candidate = null;
@@ -161,35 +165,37 @@ internal sealed class GesturePreviewCache
             }
             lock (_gate)
             {
-                if (!ReferenceEquals(work.Session, _session) || _pending != null) continue;
-                _queueMs = Stopwatch.GetElapsedTime(work.Enqueued, started).TotalMilliseconds;
-                _computeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                _ready = candidate;
-                _lastSample = work.Tick;
+                if (!ReferenceEquals(work.Session, _session)) continue;
+                _attempted = true;
+                if (candidate == null) continue;
+                // 下一帧还在算时松手，已完成的精确落点仍可用。绝不等待新一帧。
+                _previous = _ready;
+                _ready = new(candidate, work.Tick, Stopwatch.GetElapsedTime(work.Enqueued, started).TotalMilliseconds,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
         }
     }
 
     internal GesturePreview? Take(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> live, nint foreground, long now)
     {
-        GesturePreview? ready;
-        long lastSample;
+        Result? match;
         RecordedGesturePreview result;
         lock (_gate)
         {
-            lastSample = _lastSample;
-            ready = _ready;
-            result = new(ready != null ? "available" : _pending != null || _worker != null ? "still-pending" :
-                _computeMs.HasValue ? "no-candidate" : "not-offered", _queueMs, _computeMs, Replaced: _replaced);
-            _ready = null; _session = null; _pending = null;
+            bool previous = _previous?.Preview.CoversSample(gesture) == true;
+            match = previous ? _previous : _ready;
+            result = new(previous ? "previous" : match != null ? "available" : _pending != null || _worker != null ? "still-pending" :
+                _attempted ? "no-candidate" : "not-offered", match?.QueueMs, match?.ComputeMs, Replaced: _replaced);
+            _previous = _ready = null; _session = null; _pending = null;
         }
-        bool valid = ready?.Matches(gesture, live, foreground, now, lastSample) == true;
-        LastTake = ready != null && !valid ? result with { Outcome = "stale-or-different-desktop" } : result;
-        return valid ? ready : null;
+        bool valid = match != null && match.Preview.Matches(gesture, live, foreground, now, match.Tick);
+        LastTake = match != null && !valid ? result with { Outcome = "stale-or-different-desktop" } :
+            valid && !match!.Preview.Exact(gesture) ? result with { Outcome = "different-position" } : result;
+        return valid ? match!.Preview : null;
     }
 
     internal void Clear()
     {
-        lock (_gate) { _session = null; _ready = null; _pending = null; }
+        lock (_gate) { _session = null; _previous = _ready = null; _pending = null; }
     }
 }

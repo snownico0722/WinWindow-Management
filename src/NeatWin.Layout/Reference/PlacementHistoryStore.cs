@@ -20,10 +20,55 @@ internal sealed class PlacementHistoryStore(string directory)
     private SolverRating[]? _ratings;
     private bool _feedbackDirty;
 
+    private Task<PlacementHistoryStore?>? _warmup;
+    internal LayoutProfileWrites? Writes { get; private set; }
+    internal void UseBackgroundWrites() => Writes ??= new();
+
+    // 后台只读副本预先解析和归一化样本，绝不在后台改活跃的字典或创建身份键。
+    // 首次需要时只取已完成结果。若用户先操作，沿用原读法，不等后台任务。
+    internal Task Warmup()
+    {
+        if (_samples != null && _durableFeedback != null) return Task.CompletedTask;
+        return _warmup ??= Task.Run(() =>
+        {
+            try
+            {
+                var copy = new PlacementHistoryStore(directory);
+                _ = copy.ReadHistory();
+                _ = copy.Ratings();
+                return copy;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Layout history warmup unavailable: {ex.Message}");
+                return null;
+            }
+        });
+    }
+
+    private void TakeWarmup()
+    {
+        if (_warmup is not { IsCompletedSuccessfully: true } completed) return;
+        _warmup = null;
+        if (completed.Result is not { } ready) return;
+        if (_samples == null && ready._samples != null)
+        {
+            _samples = ready._samples;
+            foreach (var (app, keys) in ready._legacyKeys) _legacyKeys[app] = keys;
+        }
+        // 会话反馈或新近持久化的纠正比预热结果更新。即使预热晚到，也不可覆盖。
+        if (_durableFeedback == null && ready._durableFeedback != null)
+        {
+            _durableFeedback = ready._durableFeedback;
+            if (_sessionFeedback.Count == 0) _ratings = ready._ratings;
+        }
+    }
+
     internal SolverFeedback[] DurableFeedback() => ReadFeedback() ?? [];
 
     private SolverFeedback[]? ReadFeedback()
     {
+        TakeWarmup();
         if (_durableFeedback != null) return _durableFeedback;
         try
         {
@@ -53,6 +98,12 @@ internal sealed class PlacementHistoryStore(string directory)
             if (previous == null) return; // 暂时读不到旧反馈，放弃本条，下一次仍会重读。
             _durableFeedback = previous.Append(sample).TakeLast(1024).ToArray();
             _feedbackDirty = true;
+            if (Writes != null)
+            {
+                var next = _durableFeedback;
+                Writes.Submit(FeedbackPath, () => Save(FeedbackPath, next));
+                _feedbackDirty = false;
+            }
         }
         else
         {
@@ -65,16 +116,18 @@ internal sealed class PlacementHistoryStore(string directory)
 
     internal void FlushFeedback()
     {
+        Writes?.Flush();
         if (!_feedbackDirty) return;
-        try
-        {
-            Directory.CreateDirectory(directory);
-            using (var file = File.Create(FeedbackPath + ".tmp")) JsonSerializer.Serialize(file, _durableFeedback);
-            File.Move(FeedbackPath + ".tmp", FeedbackPath, true);
-            _feedbackDirty = false;
-        }
+        try { Save(FeedbackPath, _durableFeedback); _feedbackDirty = false; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { System.Diagnostics.Trace.TraceWarning($"Solver feedback deferred: {ex.Message}"); }
+    }
+
+    private static void Save<T>(string path, T contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using (var file = File.Create(path + ".tmp")) JsonSerializer.Serialize(file, contents);
+        File.Move(path + ".tmp", path, true);
     }
 
     internal string? Key(string identity, bool create)
@@ -128,6 +181,7 @@ internal sealed class PlacementHistoryStore(string directory)
 
     private LayoutHabit[]? ReadHistory()
     {
+        TakeWarmup();
         if (_samples != null) return _samples;
         try
         {
@@ -151,17 +205,95 @@ internal sealed class PlacementHistoryStore(string directory)
     {
         if (ReadHistory() is not { } previous) return;
         var next = LayoutHabits.Add(previous, MigrateSampleIdentity(edit));
-        Directory.CreateDirectory(directory);
-        File.WriteAllText(HistoryPath + ".tmp", JsonSerializer.Serialize(next));
-        File.Move(HistoryPath + ".tmp", HistoryPath, true);
+        if (Writes == null) Save(HistoryPath, next);
+        else Writes.Submit(HistoryPath, () => Save(HistoryPath, next));
         _samples = next;
     }
 
     internal void Clear()
     {
+        // 清空是一个明确边界。等只读句柄释放和旧写入完成，再清缓存和删文件。
+        _warmup?.GetAwaiter().GetResult();
+        _warmup = null;
+        Writes?.Clear();
         _legacyKeys.Clear();
         _key = null; _samples = null; _durableFeedback = null; _ratings = null; _feedbackDirty = false; _sessionFeedback.Clear();
         if (!Directory.Exists(directory)) return;
         foreach (var p in new[] { HistoryPath, KeyPath, FeedbackPath }) { File.Delete(p); File.Delete(p + ".tmp"); }
+    }
+}
+
+// 仅用于可整体替换的三个学习档案，不合并手势日志。调用者先更新本轮内存视图，
+// 后台按文件仅保留最新完整快照。实际写盘不持有队列锁，下一次松手不会排在文件操作之后。
+internal sealed class LayoutProfileWrites
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Action> _pending = new();
+    private readonly Dictionary<string, Action> _failed = new();
+    private Task? _worker;
+
+    internal void Submit(string path, Action save)
+    {
+        lock (_gate)
+        {
+            _failed.Remove(path);
+            _pending[path] = save;
+            _worker ??= Task.Run(Write);
+        }
+    }
+
+    private void Write()
+    {
+        while (true)
+        {
+            KeyValuePair<string, Action> next;
+            lock (_gate)
+            {
+                if (_pending.Count == 0) { _worker = null; return; }
+                next = _pending.First();
+                _pending.Remove(next.Key);
+            }
+            try { next.Value(); }
+            catch (Exception ex)
+            {
+                lock (_gate)
+                    if (!_pending.ContainsKey(next.Key)) _failed[next.Key] = next.Value;
+                System.Diagnostics.Trace.TraceWarning($"Layout profile save deferred: {ex.Message}");
+            }
+        }
+    }
+
+    internal void Retry()
+    {
+        lock (_gate)
+        {
+            if (_failed.Count == 0) return;
+            foreach (var (path, save) in _failed) _pending.TryAdd(path, save);
+            _failed.Clear();
+            _worker ??= Task.Run(Write);
+        }
+    }
+
+    private void Drain()
+    {
+        Task? task;
+        lock (_gate) task = _worker;
+        task?.GetAwaiter().GetResult();
+    }
+
+    // 导出、退出或清除由唯一生产者发起，此时不会再有新提交。暂时失败只重试一轮。
+    internal bool Flush()
+    {
+        Drain();
+        Retry();
+        Drain();
+        lock (_gate) return _failed.Count == 0;
+    }
+
+    internal void Clear()
+    {
+        lock (_gate) _pending.Clear();
+        Drain();
+        lock (_gate) _failed.Clear();
     }
 }

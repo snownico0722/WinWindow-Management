@@ -22,6 +22,8 @@ public sealed record SolverRating(string Context, string Family, double Balance,
 
 internal static partial class IntentLayoutPlanner
 {
+    // 同一工作组内的几何身份由全部外框和前后次序共同确定，和提案来源无关。
+    private static readonly GeometryEquality SameGeometry = new();
     private sealed class GeometryEquality : IEqualityComparer<Candidate>
     {
         public bool Equals(Candidate? a, Candidate? b) => ReferenceEquals(a, b) || a != null && b != null &&
@@ -44,7 +46,7 @@ internal static partial class IntentLayoutPlanner
             internal double? Rank;
             internal bool Eligible;
         }
-        private readonly Dictionary<Candidate, int> _ids = new(new GeometryEquality());
+        private readonly Dictionary<Candidate, int> _ids = new(SameGeometry);
         private readonly List<Entry> _entries = [];
         private int _offers, _scored;
         internal int GenerationPasses { get; set; }

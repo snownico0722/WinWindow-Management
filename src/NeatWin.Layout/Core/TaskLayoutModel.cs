@@ -139,6 +139,8 @@ internal static partial class IntentLayoutPlanner
     internal static OcclusionMetrics.Exposure ScreenExposure(RectI rect, IEnumerable<RectI> occluders,
         RectI area, uint dpi, double[]? cellWeights = null, MouseHabitProfile? mouse = null, PointI? pointer = null)
     {
+        if (rect.Left >= area.Left && rect.Top >= area.Top && rect.Right <= area.Right && rect.Bottom <= area.Bottom)
+            return OcclusionMetrics.Measure(rect, occluders, dpi, cellWeights, mouse, pointer);
         var blockers = occluders.ToList();
         if (rect.Left < area.Left) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, area.Left, rect.Bottom));
         if (rect.Right > area.Right) blockers.Add(RectI.FromEdges(area.Right, rect.Top, rect.Right, rect.Bottom));

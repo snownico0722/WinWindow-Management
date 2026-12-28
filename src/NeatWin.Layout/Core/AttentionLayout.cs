@@ -574,7 +574,7 @@ internal static partial class IntentLayoutPlanner
     // move on the next step. Only complete candidates that pass TaskSafe reach the native layer.
     private static void AddAttentionLayouts(List<Candidate> candidates, VisibleWindow[] group, RectI[] original,
         AttentionTarget[] targets, RectI area, WindowSnapshot[] obstacles, int gap, int[] order, SmartTidyStrength strength,
-        TaskLayoutContext context, Func<Candidate, TaskCostBreakdown> score)
+        TaskLayoutContext context, (int Width, int Height)[] sizeFloors, Func<Candidate, TaskCostBreakdown> score)
     {
         int main = Array.FindIndex(targets, t => t.Role == AttentionRole.Main);
         var budget = strength switch { SmartTidyStrength.Gentle => 2, SmartTidyStrength.Balanced => 4, _ => 6 };
@@ -685,18 +685,31 @@ internal static partial class IntentLayoutPlanner
         foreach (int i in steps)
         {
             var t = targets[i];
-            if (!t.Movable) continue;
-            var next = new Dictionary<string, Candidate>();
+            var window = group[i].Window;
+            if (!t.Movable || context.HoldsWorkAreaFrame(window) || GesturePlacement.FollowsPeerEdit(context, window.Handle))
+                continue;
+            var next = new Dictionary<Candidate, Candidate>(SameGeometry);
             foreach (var seed in frontier)
             {
-                next.TryAdd(CandidateKey(seed), seed);
+                next.TryAdd(seed, seed);
                 foreach (var r in Positions(seed, i).Distinct())
                 {
                     if (r == seed.Rects[i]) continue;
+                    // 硬限制先于前沿排序，不能让一定会被拦下的框挤掉可用种子。
+                    // 限幅和视频等比回退会再改外框，留给后面的完整核验。
+                    if (context.VideoFits?.ContainsKey(window.Handle) != true && context.LimitReturn(window, r) == r)
+                    {
+                        if (window.Handle == context.GestureAnchor && r != original[i] && !context.AllowsReleaseFrame(window, r))
+                            continue;
+                        if (window.IsResizable && (r.Width < sizeFloors[i].Width || r.Height < sizeFloors[i].Height))
+                            continue;
+                        if ((!window.IsResizable || !context.Preferences.AllowUsefulResize) &&
+                            (r.Width != original[i].Width || r.Height != original[i].Height)) continue;
+                    }
                     var rects = seed.Rects.ToArray();
                     rects[i] = r;
                     var candidate = new Candidate("attention-layout", rects, order);
-                    if (next.TryAdd(CandidateKey(candidate), candidate)) candidates.Add(candidate);
+                    if (next.TryAdd(candidate, candidate)) candidates.Add(candidate);
                 }
             }
             if (i != steps[^1])

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
@@ -15,7 +16,6 @@ internal sealed class AutoTidyManager : IDisposable
     private const int MoveSizeStartMessage = 0x8000 + 71;
     private const int MoveSizeEndMessage = 0x8000 + 72;
     private const int PointerInputMessage = 0x8000 + 73;
-    private const int GesturePreviewMilliseconds = 48;
     private const int SettledPreviewRefreshMilliseconds = 300;
     private const int DragSampleMilliseconds = 25;
     private const int MaximumPointerSamples = 96;
@@ -78,7 +78,10 @@ internal sealed class AutoTidyManager : IDisposable
     internal event Action<nint>? GestureStarted;
     internal event Action<ManualWindowGesture>? GestureProgress;
     internal event Action? GesturePointerReleased;
-    internal event Action<ManualWindowGesture>? GestureObserved;
+    // 原生事件与消息由同一整理线程接收。若重入覆盖了时间戳，保留空值，不能借用另一轮的延迟。
+    private (nint Handle, uint Time, long Lag, long Stamp)? _postedRelease;
+    internal readonly record struct ReleaseReceipt(long? EventToCallbackMs, double? CallbackToMessageMs, long MessageStamp);
+    internal event Action<ManualWindowGesture, ReleaseReceipt>? GestureObserved;
     internal event Action<nint, uint, long, bool, bool>? TaskInput;
     internal event Action<nint, uint, uint, long>? ClipboardChanged;
     internal event Action<nint, uint, nint, uint, PointI, long>? CrossWindowGesture;
@@ -276,6 +279,8 @@ internal sealed class AutoTidyManager : IDisposable
         uint eventThread,
         uint eventTime)
     {
+        long callback = Stopwatch.GetTimestamp();
+        long tick = Environment.TickCount64;
         if (_disposed || hwnd == nint.Zero || AutomationGuard.IsUtility(hwnd))
         {
             return;
@@ -288,7 +293,10 @@ internal sealed class AutoTidyManager : IDisposable
                 : 0;
         if (message != 0)
         {
-            _ = NativeMethods.PostMessage(Handle, (uint)message, hwnd, unchecked((nint)(int)eventTime));
+            if (message == MoveSizeEndMessage)
+                _postedRelease = (hwnd, eventTime, unchecked((uint)tick - eventTime), callback);
+            if (!NativeMethods.PostMessage(Handle, (uint)message, hwnd, unchecked((nint)(int)eventTime)) &&
+                message == MoveSizeEndMessage) _postedRelease = null;
         }
     }
 
@@ -428,6 +436,13 @@ internal sealed class AutoTidyManager : IDisposable
 
     private void EndGesture(nint hwnd, uint eventTime)
     {
+        long message = Stopwatch.GetTimestamp();
+        var receipt = new ReleaseReceipt(null, null, message);
+        if (_postedRelease is { } posted && posted.Handle == hwnd && posted.Time == eventTime)
+        {
+            receipt = new(posted.Lag, Stopwatch.GetElapsedTime(posted.Stamp, message).TotalMilliseconds, message);
+            _postedRelease = null;
+        }
         var active = _activeGesture;
         if (_disposed || active == null || active.WindowHandle != hwnd) return;
         _activeGesture = null;
@@ -441,7 +456,7 @@ internal sealed class AutoTidyManager : IDisposable
         LastGesture = gesture;
         _awaitingPointerUp = NativeMethods.GetAsyncKeyState(0x01) < 0;
         if (_trackTaskInput && active.StartRect != endRect) TaskInput?.Invoke(hwnd, pid, observedAt, false, false);
-        GestureObserved?.Invoke(gesture);
+        GestureObserved?.Invoke(gesture, receipt);
     }
 
     private static ManualWindowGesture BuildGesture(ActiveGesture active, RectI rect, long now, long? releasedAt = null) =>
@@ -454,7 +469,7 @@ internal sealed class AutoTidyManager : IDisposable
         if (_activeGesture is not { } active) return;
         AddPointerSample(active);
         long now = Environment.TickCount64;
-        if (!_previewEnabled || now - active.PreviewTick < GesturePreviewMilliseconds ||
+        if (!_previewEnabled ||
             !WindowManager.TryGetVisualRect(active.WindowHandle, out var rect)) return;
         NativeMethods.GetWindowThreadProcessId(active.WindowHandle, out var pid);
         if (active.ProcessId != pid || NativeMethods.GetForegroundWindow() != active.WindowHandle) return;
@@ -463,16 +478,11 @@ internal sealed class AutoTidyManager : IDisposable
 
     private void PublishPreview(ActiveGesture active, RectI rect, long now)
     {
-        // Even if the frame stops changing, emit one settled speed sample after a fast
-        // approach. A held, settled frame keeps existing preview data fresh without
-        // submitting a new computation at pointer-sampling frequency.
-        active.PreviewTick = now;
-        bool settled = EstimateEndSpeed(active.Samples) < 100;
-        if (active.PreviewRect is { } last && WindowStateRules.Near(last, rect) && active.PreviewSettled == settled &&
-            (!settled || now - active.PreviewOfferedAt < SettledPreviewRefreshMilliseconds)) return;
+        // 只在原来的拖动采样点比较，不多开轮询。哪怕一像素也会改变遮挡，
+        // 不能用近似位置刷新旧预览。定住时只续期，最终速度由松手事件提供。
+        if (active.PreviewRect == rect && now - active.PreviewOfferedAt < SettledPreviewRefreshMilliseconds) return;
         active.PreviewOfferedAt = now;
         active.PreviewRect = rect;
-        active.PreviewSettled = settled;
         GestureProgress?.Invoke(BuildGesture(active, rect, now));
     }
 
@@ -597,10 +607,8 @@ internal sealed class AutoTidyManager : IDisposable
     {
         internal nint WindowHandle { get; } = windowHandle;
         internal uint ProcessId { get; } = processId;
-        internal long PreviewTick { get; set; }
         internal long PreviewOfferedAt { get; set; }
         internal RectI? PreviewRect { get; set; }
-        internal bool PreviewSettled { get; set; }
         internal RectI StartRect { get; } = startRect;
         internal RectI WorkArea { get; } = workArea;
         internal long StartTick { get; } = startTick;

@@ -17,7 +17,11 @@ internal sealed class LayoutRuleFile(string directory)
     {
         try
         {
-            using var input = new FileStream(Path.Combine(directory, Name), FileMode.Open, FileAccess.Read,
+            var path = Path.Combine(directory, Name);
+            // 没有自定义规则是正常状态，不要为每次松手构造文件不存在异常。
+            // 曾经加载过文件时仍需区分暂时无权读取与删除，继续逐字节检查同长度的外部编辑。
+            if (_lastBytes == null && !File.Exists(path)) return _active;
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
             if (input.Length is <= 0 or > 65536) return _active;
             var bytes = new byte[(int)input.Length];

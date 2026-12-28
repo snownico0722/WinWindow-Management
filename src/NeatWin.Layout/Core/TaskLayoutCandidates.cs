@@ -22,7 +22,7 @@ internal static partial class IntentLayoutPlanner
 
     private static LateralRelief[] FindLateralReliefs(VisibleWindow[] group, RectI[] original, RectI area,
         TaskLayoutContext context, TaskEvidence[] relations, AttentionTarget[]? goals,
-        WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order)
+        WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order, bool revealOnly)
     {
         if (goals == null || !context.PairPlanningEnabled || context.GeometryOnlyWindow != 0 ||
             context.Focus is not { Main: not 0 } focus || focus.Evidence == "handoff" ||
@@ -112,7 +112,7 @@ internal static partial class IntentLayoutPlanner
         // 先扣掉已经出屏的部分。只让后窗向外越界，刚松手的窗口仍由原有权限保护。
         var rear = group[peer].Window;
         int outer = rearLeft ? area.Left - a.Left : b.Right - area.Right;
-        if (roomLeft + roomRight < overlap && rear.ZOrder > group[main].Window.ZOrder &&
+        if (!revealOnly && roomLeft + roomRight < overlap && rear.ZOrder > group[main].Window.ZOrder &&
             !rear.IsForeground && !context.HoldsTextView(rear) && original[main].Intersect(area) == original[main] &&
             !WindowStateRules.FillsSide(rear.VisualRect, area))
         {

@@ -27,6 +27,29 @@ public sealed class IntentReferenceStore
     internal string DirectoryPath => _directory;
     internal PlacementHistoryStore Placement { get; }
     internal LayoutRuleFile Rules { get; }
+    private IntentReferenceDocument? _liveReference;
+    private Task<IntentReferenceDocument?>? _preparedReference;
+
+    // 实例只在整理线程读写。intent-reference 由自身学习生成，写盘完成前本轮结果已在内存中可见。
+    // 用户可在外部编辑的 compiled-rules 仍按请求核对内容。
+    internal void BeginSession()
+    {
+        Placement.UseBackgroundWrites();
+        if (Enabled) _preparedReference = Task.Run(ReadProfile);
+    }
+
+    private IntentReferenceDocument? CurrentReference()
+    {
+        if (Placement.Writes == null) return ReadProfile();
+        if (_liveReference != null) return _liveReference;
+        // 录制目录临时不可读时不记作空历史，也不覆盖磁盘原件。后台还在读时直接取现场，不等任务。
+        var prepared = _preparedReference;
+        _preparedReference = null;
+        return _liveReference = prepared is { IsCompletedSuccessfully: true, Result: { } document } ? document : ReadProfile();
+    }
+
+    internal IntentReferenceDocument ForLayout(bool enabled) =>
+        enabled ? CurrentReference() ?? IntentReferenceDocument.Empty : IntentReferenceDocument.Empty;
     private string ProfilePath => Path.Combine(_directory, "intent-reference.json");
     private string DisabledPath => Path.Combine(_directory, "reference-disabled");
     public IntentReferenceStore(string? directory = null)
@@ -40,23 +63,32 @@ public sealed class IntentReferenceStore
     public void SetEnabled(bool enabled)
     {
         Directory.CreateDirectory(_directory);
-        if (enabled) File.Delete(DisabledPath);
+        if (enabled)
+        {
+            File.Delete(DisabledPath);
+            if (Placement.Writes != null && _liveReference == null) _preparedReference ??= Task.Run(ReadProfile);
+        }
         else File.WriteAllText(DisabledPath, "Reference disabled by user.");
     }
 
     public IntentReferenceDocument Read(bool respectEnabled = true)
     {
         if (respectEnabled && !Enabled) return IntentReferenceDocument.Empty;
+        return ReadProfile() ?? IntentReferenceDocument.Empty;
+    }
+
+    private IntentReferenceDocument? ReadProfile()
+    {
         try
         {
             using var stream = new FileStream(ProfilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length > 512 * 1024) return IntentReferenceDocument.Empty;
+            if (stream.Length > 512 * 1024) return null;
             return IntentEvidence.Normalize(JsonSerializer.Deserialize<IntentReferenceDocument>(stream), DateTimeOffset.UtcNow);
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        { return IntentReferenceDocument.Empty; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
-        {
-            return IntentReferenceDocument.Empty;
-        }
+        { return null; }
     }
 
     // Recorder is the only profile writer. The main application is strictly a reader.
@@ -70,7 +102,6 @@ public sealed class IntentReferenceStore
     internal void AppendAdjustment(WindowAdjustmentObservation observation)
     {
         Directory.CreateDirectory(_directory);
-        Prune();
         var prefix = $"adjustments-{DateTime.UtcNow:yyyyMMdd}";
         var index = 0;
         string log;
@@ -78,6 +109,7 @@ public sealed class IntentReferenceStore
         while (File.Exists(log) && new FileInfo(log).Length > 2 * 1024 * 1024 && index < 1000);
         using (var writer = new StreamWriter(new FileStream(log, FileMode.Append, FileAccess.Write, FileShare.Read)))
             writer.WriteLine(JsonSerializer.Serialize(observation));
+        CheckRotation(log);
     }
 
     internal void LearnGeometry(WindowAdjustmentObservation observation)
@@ -87,22 +119,31 @@ public sealed class IntentReferenceStore
         var relation = IntentEvidence.ExtractRelation(observation);
         if (sample is not null || relation is not null)
         {
-            var document = Read(respectEnabled: false);
+            if (CurrentReference() is not { } document) return;
             if (sample is not null) document = IntentEvidence.Add(document, sample, DateTimeOffset.UtcNow);
             if (relation is not null) document = IntentEvidence.AddRelation(document, relation, DateTimeOffset.UtcNow);
-            var temporary = ProfilePath + ".tmp";
-            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+            if (Placement.Writes is { } writes)
             {
-                JsonSerializer.Serialize(stream, document);
-                stream.Flush(flushToDisk: true);
+                _liveReference = document;
+                writes.Submit(ProfilePath, () => SaveReference(document));
             }
-            File.Move(temporary, ProfilePath, overwrite: true);
+            else SaveReference(document);
         }
-        Prune();
+    }
+
+    private void SaveReference(IntentReferenceDocument document)
+    {
+        var temporary = ProfilePath + ".tmp";
+        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(stream, document);
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, ProfilePath, overwrite: true);
     }
 
     public void ExportReference(string destination) =>
-        File.WriteAllText(destination, JsonSerializer.Serialize(Read(respectEnabled: false), new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(destination, JsonSerializer.Serialize(ForLayout(enabled: true), new JsonSerializerOptions { WriteIndented = true }));
 
     private string BehaviorFitsPath => Path.Combine(_directory, "behavior-fit.json");
 
@@ -171,6 +212,8 @@ public sealed class IntentReferenceStore
     public void Clear()
     {
         Placement.Clear();
+        _preparedReference = null;
+        if (Placement.Writes != null) _liveReference = IntentReferenceDocument.Empty;
         if (!Directory.Exists(_directory)) return;
         foreach (var path in LogFiles()) File.Delete(path);
         File.Delete(ProfilePath);
@@ -184,6 +227,7 @@ public sealed class IntentReferenceStore
 
     internal void ExportRecords(string destination, object? diagnosticsCoverage)
     {
+        if (Placement.Writes?.Flush() == false) throw new IOException("Could not save the latest layout history.");
         using var archive = ZipFile.Open(destination, ZipArchiveMode.Create);
         var copied = new List<string>();
         var vanished = new List<string>();
@@ -240,7 +284,7 @@ public sealed class IntentReferenceStore
     internal void AppendInteractions(string session, List<DesktopInteraction> events, int dropped) =>
         AppendJson("interactions", new { Version = 1, Session = session, Events = events, Dropped = dropped });
     internal void AppendPointerStrokes(string session, List<DesktopInteraction> events, int dropped) =>
-        AppendJson("pointer-stream", new { Version = 1, Session = session, Events = events, Dropped = dropped }, pruneOnRotationOnly: true);
+        AppendJson("pointer-stream", new { Version = 1, Session = session, Events = events, Dropped = dropped });
     internal void AppendSurface(object row) => AppendJson("surfaces", row);
     internal void AppendGestures(GestureBatch batch) => AppendJson("gestures", batch);
     internal void AppendBehavior(WindowBehaviorFrame frame) => AppendJson("behavior", frame);
@@ -259,11 +303,11 @@ public sealed class IntentReferenceStore
             while (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024 && index < 1000);
             using (var writer = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)))
                 foreach (string row in rows) writer.WriteLine(row);
-            Prune();
+            CheckRotation(path);
         }
     }
 
-    private void AppendJson<T>(string prefix, T value, bool pruneOnRotationOnly = false)
+    private void AppendJson<T>(string prefix, T value)
     {
         Directory.CreateDirectory(_directory);
         var index = 0; string path;
@@ -271,7 +315,13 @@ public sealed class IntentReferenceStore
         while (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024 && index < 1000);
         using (var writer = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)))
             writer.WriteLine(JsonSerializer.Serialize(value));
-        if (!pruneOnRotationOnly || new FileInfo(path).Length > 2 * 1024 * 1024) Prune();
+        CheckRotation(path);
+    }
+
+    private void CheckRotation(string path)
+    {
+        // 写入线程只在分段轮换时清理。定时维护仍处理长期未轮换的文件。
+        if (new FileInfo(path).Length > 2 * 1024 * 1024) Prune();
     }
 
     public void Prune()

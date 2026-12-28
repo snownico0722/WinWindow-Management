@@ -6,7 +6,11 @@ public sealed record TaskLayoutProfile(bool AllowUsefulResize = true, bool Allow
     double SpatialContinuityWeight = 1, double ComfortableWidthDip = 1120,
     double ComfortableHeightDip = 800, bool ProtectWindowEdges = false)
 {
-    public TaskLayoutProfile Normalize() => this with
+    // 同一轮评分会反复查询该不可变配置。只为需要修正的外部输入构造副本。
+    public TaskLayoutProfile Normalize() =>
+        MaximumBleedDip is >= 0 and <= 48 && JointVisibilityWeight is >= .5 and <= 2 &&
+        SpatialContinuityWeight is >= .5 and <= 2 && ComfortableWidthDip is >= 480 and <= 2400 &&
+        ComfortableHeightDip is >= 320 and <= 1600 ? this : this with
     {
         MaximumBleedDip = Bound(MaximumBleedDip, 24, 0, 48),
         JointVisibilityWeight = Bound(JointVisibilityWeight, 1, .5, 2),
@@ -71,6 +75,16 @@ internal readonly record struct LayoutDecision(LayoutOccasion Occasion, nint Onl
     {
         LayoutOccasion.Opening => "opening", LayoutOccasion.Switch => "ongoing", _ => null
     };
+    // 生成、后处理和真机提交共用同一条边界。即使以后增加新的后处理，也不能恢复已禁止的层序或联动。
+    internal IntentLayoutPlan Constrain(IntentLayoutPlan plan)
+    {
+        var only = OnlyWindow;
+        if (only == 0 || plan.Layers.Count == 0 && plan.Moves.All(m => m.Window.Handle == only)) return plan;
+        return plan with { Moves = plan.Moves.Where(m => m.Window.Handle == only).ToArray(), Layers = [] };
+    }
+
+    internal bool CanReclaim(IntentLayoutPlan plan) => AllowsReclaim && !plan.IsDividerGesture && !plan.PreservesManualEdit;
+
     internal bool AllowsReclaim => OnlyWindow == 0 &&
         Occasion is LayoutOccasion.Explicit or LayoutOccasion.Release or LayoutOccasion.Switch or LayoutOccasion.Opening;
 }
@@ -175,7 +189,8 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     }
 
     internal DateTimeOffset? NavigationObservedAt { get; init; }
-    public TaskLayoutProfile Preferences => (Profile ?? new()).Normalize();
+    private static readonly TaskLayoutProfile DefaultProfile = new();
+    public TaskLayoutProfile Preferences => (Profile ?? DefaultProfile).Normalize();
     public bool PairPlanningEnabled => ExplicitArrange || UseWorkingPairs;
     internal bool IsAutomaticLayout => !ExplicitArrange && (IsWorkspaceObservation || GestureAnchor != 0);
     internal bool IsAutomaticBackground(WindowSnapshot window) => IsAutomaticLayout && !window.IsForeground && window.Handle != GestureAnchor;

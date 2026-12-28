@@ -96,6 +96,7 @@ public sealed class AutomaticLayoutScheduler
         {
             ChangeEvents = _changeEvents.Count == 0 ? null : _changeEvents.ToArray(),
             OmittedChanges = _omittedChanges, PointerRetries = _pointerRetries,
+            ReleaseTiming = stage == "queued" ? _releaseTiming : null,
         });
     }
 
@@ -112,6 +113,8 @@ public sealed class AutomaticLayoutScheduler
     private LayoutTrigger _trigger;
     private nint _foreground, _dragging;
     private ManualWindowGesture? _release;
+    private RecordedReleaseTiming? _releaseTiming;
+    private long _queuedAt;
     internal ManualWindowGesture? PendingRelease => _release;
     private WorkspaceChangeCause _cause;
     internal Func<WindowSnapshot, string, long?>? RecordChange { get; init; }
@@ -228,7 +231,9 @@ public sealed class AutomaticLayoutScheduler
         _manual.Add(handle); _own.Remove(handle);
     }
 
-    public void GestureCompleted(ManualWindowGesture gesture, long now)
+    public void GestureCompleted(ManualWindowGesture gesture, long now) => GestureCompleted(gesture, now, null);
+
+    internal void GestureCompleted(ManualWindowGesture gesture, long now, RecordedReleaseTiming? timing)
     {
         if (!AutomaticLayoutPolicy.UsesFullPlanner(Mode)) return;
         if (_dragging != 0 && _dragging != gesture.WindowHandle) return;
@@ -245,7 +250,7 @@ public sealed class AutomaticLayoutScheduler
         }
         _release = gesture.ProcessId == 0 && previous != null ? gesture with { ProcessId = previous.ProcessId } : gesture;
         _manual.Add(gesture.WindowHandle); _own.Remove(gesture.WindowHandle);
-        Queue(LayoutTrigger.AfterGesture, now, started: gesture.ReleasedTick);
+        Queue(LayoutTrigger.AfterGesture, now, started: gesture.ReleasedTick, releaseTiming: timing);
     }
 
     public void ApplicationRequested(IReadOnlyList<WindowSnapshot> before, IntentLayoutPlan plan, long now)
@@ -370,7 +375,12 @@ public sealed class AutomaticLayoutScheduler
             }
         }
         Report("dispatch", now, decision: release ? null : Timing?.Predict(navigationDepth > 0 ? WorkspaceTimingIntent.Navigation : _lastIntent, navigationDepth, learn, mouse));
-        var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause) { PointerRetries = _pointerRetries };
+        var schedule = new LayoutScheduleEvent(_id, _attempt, now, _started, "dispatch", _cause)
+        {
+            PointerRetries = _pointerRetries,
+            ReleaseTiming = release && _releaseTiming != null
+                ? _releaseTiming with { QueuedToDispatchMs = Math.Max(0, now - _queuedAt) } : null,
+        };
         _pending = false; _manual.Clear();
         _notBefore = Timing == null ? now + MinimumIntervalMilliseconds : now;
         var events = _trigger == LayoutTrigger.WorkspaceChange && _changeEvents.Count > 0 ? _changeEvents.ToArray() : null;
@@ -381,7 +391,7 @@ public sealed class AutomaticLayoutScheduler
 
     private WorkspaceTimingIntent _lastIntent;
     private void Queue(LayoutTrigger trigger, long now, WorkspaceChangeCause cause = WorkspaceChangeCause.Requested,
-        LayoutScheduleEvent? retry = null, long? started = null)
+        LayoutScheduleEvent? retry = null, long? started = null, RecordedReleaseTiming? releaseTiming = null)
     {
         bool start = !_pending || trigger == LayoutTrigger.AfterGesture;
         if (start)
@@ -390,6 +400,8 @@ public sealed class AutomaticLayoutScheduler
             _id = retry?.Id ?? (RecordSchedule == null ? Guid.Empty : Guid.NewGuid());
             _attempt = (retry?.Attempt ?? 0) + 1;
             _started = Math.Min(now, retry?.Started ?? started ?? now);
+            _queuedAt = now;
+            _releaseTiming = releaseTiming;
             _retryDue = retry?.Due ?? 0;
             _pointerRetry = retry?.Due.HasValue == true;
             _pointerRetries = retry?.PointerRetries ?? 0;
@@ -486,6 +498,21 @@ internal static class LayoutDispatch
 {
     internal const string ModelVersion = "Smart v3.16";
 
+    // 自动整理首次启用时，在已有桌面上走一次只读的常用双窗路径，提前承担首次编译成本。
+    // 不调用调度器、窗口执行、学习或记录；真实请求永远使用本次的焦点和授权。
+    internal static void Warmup(IReadOnlyList<WindowSnapshot> initial, TidyOptions options)
+    {
+        var sample = initial.Where(w => w.IsManageable && !w.IsTopmost && !w.VisualRect.IsEmpty && !w.WorkArea.IsEmpty)
+            .OrderByDescending(w => w.IsForeground).Take(2).ToArray();
+        if (sample.Length == 0) return;
+        var visible = new VisibilityAnalyzer().SelectVisibleWorkingSet(sample, includeStackAccess: true);
+        var first = sample[0].Handle;
+        var attention = sample.ToDictionary(w => w.Handle, w => new LayoutAttention(1, 1, 1, 1, w.IsForeground));
+        var context = new TaskLayoutContext(Focus: new(first, sample.Length > 1 ? sample[1].Handle : 0, 1),
+            Attention: attention, UseWorkingPairs: true) { IsWorkspaceObservation = true, FirstPlacementWindow = first };
+        _ = Create(LayoutRoute.LocalOpening, visible, options, null, sample, context with { StandardWorkspace = true });
+    }
+
     internal static IntentLayoutPlan Create(LayoutRoute route, IReadOnlyList<VisibleWindow> visible,
         TidyOptions options, IntentReferenceDocument? reference, IReadOnlyList<WindowSnapshot> desktop, TaskLayoutContext? context)
     {
@@ -513,7 +540,12 @@ internal static class LayoutDispatch
             IntentLayoutPlanner.CoupledDivider(visible, desktop, context, options) is { } divider)
             return divider with { Scene = context.Scene };
         var plan = IntentLayoutPlanner.CreateDetailedPlan(visible, options, reference, desktop, context);
-        if (context?.VideoHint != null && (context.GeometryOnlyWindow == 0 || context.GeometryOnlyWindow == context.VideoHint.WindowHandle)) plan = VideoAspectPostProcessor.Select(visible, desktop, plan, options, context);
-        return context?.Scene is { } finalScene ? plan with { Scene = finalScene } : plan;
+        if (context == null) return plan;
+        var decision = context.Decision;
+        if (!plan.PreservesManualEdit && context.VideoHint is { } hint &&
+            (decision.OnlyWindow == 0 || decision.OnlyWindow == hint.WindowHandle))
+            plan = VideoAspectPostProcessor.Select(visible, desktop, plan, options, context);
+        plan = decision.Constrain(plan);
+        return context.Scene is { } finalScene ? plan with { Scene = finalScene } : plan;
     }
 }

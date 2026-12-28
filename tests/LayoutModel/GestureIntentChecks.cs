@@ -36,11 +36,17 @@ internal static class GestureIntentChecks
             }
             foreach (var strength in new[] { SmartTidyStrength.Balanced, SmartTidyStrength.Assertive })
             {
-                var frames = Solve(pair, LayoutRoute.Smart, strength);
+                // 落点相同，横向移开时不可重新挤回；从同侧上下移动时仍应比较可信的尺寸。
+                var reveal = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(strength), null, desk, pair);
+                check(reveal.PreservesManualEdit && reveal.Moves.Count == 0 && reveal.Layers.Count == 0 &&
+                    !pair.Decision.CanReclaim(reveal),
+                    $"{strength} learned size cannot recapture space the user just revealed at x={x}");
+                var independent = pair with { RecentGesture = gesture with { StartRect = gesture.EndRect with { Y = 35 } } };
+                var frames = Solve(independent, LayoutRoute.Smart, strength);
                 check(frames[0] is { Width: 1100, Height: 800 } && frames[1] is { Width: 1000, Height: 700 } &&
                     frames[0].Intersect(frames[1]).Area > 0 && frames.All(r => r.Intersect(area) == r),
                     $"{strength} release at x={x} restores both learned work surfaces, retaining usable overlap");
-                var single = Solve(pair with { LocalPlacementWindow = 1 }, LayoutRoute.Smart, strength);
+                var single = Solve(independent with { LocalPlacementWindow = 1 }, LayoutRoute.Smart, strength);
                 check(single[0].Width > 800 && single[1] == desk[1].VisualRect,
                     $"{strength} single-window geometry constraint uses the same demand without moving its peer");
             }
@@ -111,7 +117,13 @@ internal static class GestureIntentChecks
             {
                 var habits = SizeHistory(mainSize, peerSize);
                 var bound = PlacementPreferences.Bind(entries, pair.Focus!, habits, [], now);
-                var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, pair with { Placement = bound });
+                var learned = pair with { Placement = bound };
+                var fromSide = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, learned);
+                bool cleared = !task.RecentGesture!.StartRect.Intersect(desktop[1].VisualRect).IsEmpty;
+                check(cleared ? fromSide.PreservesManualEdit && fromSide.Moves.Count == 0 : !fromSide.PreservesManualEdit,
+                    $"release scope follows exposed area, independent of the preferred sizes and gap {gap}");
+                var free = learned with { RecentGesture = task.RecentGesture with { StartRect = desktop[0].VisualRect with { Y = 30 } } };
+                var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, free);
                 var frames = TaskLayoutSession.Project(desktop, plan);
                 var mainFrame = frames[0].VisualRect;
                 var peerFrame = frames[1].VisualRect;
