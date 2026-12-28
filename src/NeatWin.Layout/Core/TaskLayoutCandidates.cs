@@ -6,16 +6,16 @@ internal static partial class IntentLayoutPlanner
     // 只让当前两窗参与。仍由规划器统一检查回拖、受保护区域、手势权限和实际收益。
     private sealed record LateralRelief(Candidate Move, int Stationary, double Gain);
 
-    private static LateralRelief? FindLateralRelief(VisibleWindow[] group, RectI[] original, RectI area,
+    private static LateralRelief[] FindLateralReliefs(VisibleWindow[] group, RectI[] original, RectI area,
         TaskLayoutContext context, TaskEvidence[] relations, AttentionTarget[]? goals,
         WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order)
     {
         if (goals == null || !context.PairPlanningEnabled || context.GeometryOnlyWindow != 0 ||
             context.Focus is not { Main: not 0 } focus || focus.Evidence == "handoff" ||
             focus.NavigationAncestors is { Length: > 0 } || focus.Navigation is { Length: > 0 } ||
-            context.Decision.Occasion == LayoutOccasion.Departure) return null;
+            context.Decision.Occasion == LayoutOccasion.Departure) return [];
         int main = Array.FindIndex(group, v => v.Window.Handle == focus.Main);
-        if (main < 0 || context.HoldsWorkAreaFrame(group[main].Window)) return null;
+        if (main < 0 || context.HoldsWorkAreaFrame(group[main].Window)) return [];
         int peer = -1;
         foreach (var relation in relations)
         {
@@ -27,14 +27,14 @@ internal static partial class IntentLayoutPlanner
             bool working = relation.Purpose is "read-together" or "keep-in-view" || context.HasSharedView(other.Handle);
             if (!working && !(context.ExplicitArrange && group[i].VisibleRatio >= .35)) continue;
             if (!HasLateralRoom(group[main].Window, other)) continue;
-            if (peer >= 0) return null; // 有多个可能的对侧工作窗，交给完整求解。
+            if (peer >= 0) return []; // 有多个可能的对侧工作窗，交给完整求解。
             peer = i;
         }
-        if (peer < 0) return null;
+        if (peer < 0) return [];
         int left = original[main].Left < original[peer].Left ? main : peer;
         int right = left == main ? peer : main;
         if (PairPreferenceFor(group[left].Window.Handle, group[right].Window.Handle, context) is
-            { HasPlacementTarget: true } or { Order: 1 }) return null;
+            { HasPlacementTarget: true } or { Order: 1 }) return [];
         var a = original[left];
         var b = original[right];
         int overlap = a.Right - b.Left;
@@ -50,7 +50,7 @@ internal static partial class IntentLayoutPlanner
                 hint?.InitialTextPlacement == true || hint?.UsefulWidthDip > 0 && r.Width < goals[i].Width ||
                 hint?.UsefulHeightDip > 0 && r.Height < goals[i].Height ||
                 context.Placement?.Any(p => p.Window == w.Handle && p.Confidence >= .40 &&
-                    (p.PreferCenter || p.PreferWidth || p.InnerOverlap.HasValue)) == true) return null;
+                    (p.PreferCenter || p.PreferWidth || p.InnerOverlap.HasValue)) == true) return [];
         }
         var neighbors = group.Where((_, i) => i != main && i != peer).ToArray();
         var others = neighbors.Select(v => v.Window).Concat(obstacles).ToArray();
@@ -76,38 +76,54 @@ internal static partial class IntentLayoutPlanner
         }
         int roomLeft = Room(left, true);
         int roomRight = Room(right, false);
-        int recover = Math.Min(overlap, roomLeft + roomRight);
-        // 若让出两边后仍大幅盖住正文，继续比较缩宽、分行等方案。
-        if (recover == 0 || overlap - recover > OcclusionMetrics.HorizontalInsetFraction * Math.Min(a.Width, b.Width))
-            return null;
-        // 相同收益优先保住前台及其鼠标落点，能动一扇时不拆成两次干预。
-        int dx = roomLeft >= recover && (peer == left || roomRight < recover) ? recover :
-            roomRight >= recover ? 0 : roomLeft;
-        var frames = (RectI[])original.Clone();
-        frames[left] = a with { X = a.X - dx };
-        frames[right] = b with { X = b.X + recover - dx };
-
-        // 在当前层序和两窗互换后分别计算露出的内容。扣掉屏外和其它前景的遮挡并集。
-        // 在任一层序下损害另一扇窗，或只是把遮挡挪到屏外，都不能优先于常规整理。
-        double gain = 0;
-        foreach (int i in new[] { main, peer })
+        if (roomLeft + roomRight == 0) return [];
+        // 在同一套介入代价下比较单窗与两窗。另一侧仅剩极窄空隙时，多挪一扇并不划算。
+        // 同样能完全让开时先保住前台。单边足够就不拆成两次干预。
+        var choices = new List<LateralRelief>(3);
+        int leftOnly = Math.Min(overlap, roomLeft);
+        int rightOnly = Math.Min(overlap, roomRight);
+        if (peer == left) Offer(leftOnly, 0);
+        Offer(0, rightOnly);
+        if (peer == right) Offer(leftOnly, 0);
+        if (leftOnly > 0 && rightOnly > 0 && Math.Max(leftOnly, rightOnly) < overlap)
         {
-            int j = i == main ? peer : main;
-            var w = group[i].Window;
-            foreach (bool behind in new[] { false, true })
-            {
-                int rank = behind ? Math.Max(group[i].Window.ZOrder, group[j].Window.ZOrder) :
-                    Math.Min(group[i].Window.ZOrder, group[j].Window.ZOrder);
-                var covers = others.Where(o => o.ZOrder < rank && !o.IsLocalTo(w)).Select(o => o.VisualRect);
-                double Visible(RectI[] boxes) => ScreenExposure(objectives[i].Content?.Content(boxes[i]) ?? boxes[i],
-                    behind ? covers.Append(boxes[j]) : covers, area, w.Dpi).Visible;
-                double delta = Visible(frames) - Visible(original);
-                if (delta < 0) return null;
-                gain += delta;
-            }
+            int recover = Math.Min(overlap, leftOnly + rightOnly);
+            int leftShift = peer == left ? leftOnly : recover - rightOnly;
+            Offer(leftShift, recover - leftShift);
         }
-        if (gain <= 0) return null;
-        return new(new("lateral-relief", frames, order), dx == 0 ? left : dx == recover ? right : -1, gain);
+        return choices.ToArray();
+
+        void Offer(int leftShift, int rightShift)
+        {
+            // 仍大幅盖住正文时，留给完整求解比较缩宽、分行等方案。
+            if (leftShift + rightShift == 0 || overlap - leftShift - rightShift > OcclusionMetrics.HorizontalInsetFraction * Math.Min(a.Width, b.Width))
+                return;
+            var frames = (RectI[])original.Clone();
+            frames[left] = a with { X = a.X - leftShift };
+            frames[right] = b with { X = b.X + rightShift };
+
+            // 在当前层序和两窗互换后分别计算露出的内容。扣掉屏外和其它前景的遮挡并集。
+            // 在任一层序下损害另一扇窗，或只是把遮挡挪到屏外，都不能优先于常规整理。
+            double gain = 0;
+            foreach (int i in new[] { main, peer })
+            {
+                int j = i == main ? peer : main;
+                var w = group[i].Window;
+                foreach (bool behind in new[] { false, true })
+                {
+                    int rank = behind ? Math.Max(group[i].Window.ZOrder, group[j].Window.ZOrder) :
+                        Math.Min(group[i].Window.ZOrder, group[j].Window.ZOrder);
+                    var covers = others.Where(o => o.ZOrder < rank && !o.IsLocalTo(w)).Select(o => o.VisualRect);
+                    double Visible(RectI[] boxes) => ScreenExposure(objectives[i].Content?.Content(boxes[i]) ?? boxes[i],
+                        behind ? covers.Append(boxes[j]) : covers, area, w.Dpi).Visible;
+                    double delta = Visible(frames) - Visible(original);
+                    if (delta < 0) return;
+                    gain += delta;
+                }
+            }
+            if (gain <= 0) return;
+            choices.Add(new(new("lateral-relief", frames, order), leftShift == 0 ? left : rightShift == 0 ? right : -1, gain));
+        }
     }
 
     private static void AddClippedEdgeRepairs(List<Candidate> candidates, VisibleWindow[] windows, RectI[] original,

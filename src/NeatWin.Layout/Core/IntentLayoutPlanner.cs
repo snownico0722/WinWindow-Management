@@ -124,7 +124,14 @@ internal static partial class IntentLayoutPlanner
                         sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
-                var relief = FindLateralRelief(group, original, area, groupContext, task, goals, demands, obstacles, order);
+                var reliefs = FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order);
+                LateralRelief? ReliefFor(Candidate c)
+                {
+                    // 只有逐个验过两种层序的原始提案可享受让位收益。后续修正出的新坐标不得继承。
+                    foreach (var item in reliefs)
+                        if (ReferenceEquals(c, item.Move)) return item;
+                    return null;
+                }
                 var stackSignal = StackSignal(group, original);
                 TaskCostBreakdown StandardCost(Candidate c) => EffectiveBreakdown(
                     TaskCost(group, original, c, task, demands, area, groupContext, hint, obstacles, goals, beforeExposure, horizontalPair),
@@ -235,7 +242,7 @@ internal static partial class IntentLayoutPlanner
                     var cost = StandardCost(c);
                     // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
                     // WorkingSurfaceObjective 每恢复一份可见比例的边际价值约为 2。
-                    if (relief?.Move == c)
+                    if (ReliefFor(c) is { } relief)
                         cost = cost with { InformationLoss = cost.InformationLoss - 2 * relief.Gain };
                     if (priceExternal) cost = cost with { InformationLoss = cost.InformationLoss +
                         (referenceCost ?? MeasureReferences(c).Cost) };
@@ -252,7 +259,7 @@ internal static partial class IntentLayoutPlanner
                 string? settledReason = scene?.Settings?.ReconsiderSettled == true ? null :
                     AttentionLayout.SettledWorkspaceReason(group, goals, beforeExposure, obstacles, groupContext,
                         strength, HorizontalSpaceLoss(original, area, horizontalPair));
-                if (relief == null && settledReason is { } reason)
+                if (reliefs.Length == 0 && settledReason is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
                     traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), "keep", stackSignal,
@@ -281,10 +288,11 @@ internal static partial class IntentLayoutPlanner
                 TaskCostBreakdown? beforeSimplifying = null;
                 // 原尺寸让位若已通过统一保护和介入门槛，就不用为这次小调整再生成分栏、缩放与换层方案。
                 // 让位被拦下或收益不足时，原本就可读的桌面继续保留。不要因尝试小幅平移而触发全组重排。
-                if (relief != null && portfolio.Offer(relief.Move))
+                if (reliefs.Length > 0)
                 {
-                    Evaluate(relief.Move, 0);
-                    var stop = best == relief.Move ? best.Kind : best.Kind == "keep" ? settledReason : null;
+                    foreach (var proposal in reliefs)
+                        if (portfolio.Offer(proposal.Move)) Evaluate(proposal.Move, 0);
+                    var stop = ReliefFor(best) != null ? best.Kind : best.Kind == "keep" ? settledReason : null;
                     if (stop != null)
                     {
                         portfolio.CompletionStop = stop;
@@ -513,7 +521,7 @@ internal static partial class IntentLayoutPlanner
                         !WindowLayerSafety.CanReorder(candidate.Order.Select(i => group[i].Window).ToArray(), desktop ?? all.Select(v => v.Window).ToArray(),
                             Enumerable.Range(0, group.Length).ToDictionary(i => group[i].Window.Handle, i => candidate.Rects[i]))
                         ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands, sizeFloors,
-                            candidate == relief?.Move ? relief : null) ? "geometry-budget" :
+                            ReliefFor(candidate)) ? "geometry-budget" :
                         HitsOutsideGroup(settled, group, original, candidate.Rects) ? "other-group" :
                         blockers.Any(w => candidate.Rects.Select((r, i) => !w.IsLocalTo(group[i].Window) && r.Intersect(w.VisualRect).Area > original[i].Intersect(w.VisualRect).Area).Any(b => b)) ? "fixed-occluder" :
                         null;

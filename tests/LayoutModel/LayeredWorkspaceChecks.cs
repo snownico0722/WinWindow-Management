@@ -170,6 +170,9 @@ internal static class LayeredWorkspaceChecks
         check(both[0].VisualRect == shared[0].VisualRect with { X = 0 } &&
             both[1].VisualRect == shared[1].VisualRect with { X = 940 },
             "when neither margin is sufficient, combine both without reflow or vertical movement");
+        WindowSnapshot[] sliver = [W(2, new(950, 60, 966, 930), true), W(1, new(120, 80, 990, 860))];
+        check(Plan(sliver, Task(2)).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 0 }],
+            "recover the large empty strip without nudging the foreground for four extra pixels");
         WindowSnapshot[] centered = [W(1, new(150, 70, 810, 900), true), W(2, new(960, 70, 810, 900))];
         check(Plan(centered, Task()).Moves.Count == 0 && Plan(centered, Task(manual: true)).Moves.Count == 0 &&
             Plan(centered, Task(manual: true) with { WindowHints = [new(1, UsefulWidthDip: 1030)] })
