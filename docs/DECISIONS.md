@@ -1,5 +1,7 @@
 # 产品与实现决定
 
+自动整理的现行目标与修正过的推断见[产品思考](LAYOUT_PRODUCT.md)。以下按版本保留当时的取舍。
+
 ## 2026-11-10 · 独立 WPF 重写
 
 用户决定：用 C# / WPF / .NET 10 在 WinWindow-Management 实现独立 Windows 窗口管理系统，采用 PaperTodo 视觉，取消透明度下限，加入强制最小化，主界面不能局促。

@@ -127,6 +127,7 @@
 - [Chrome / Edge 浏览器扩展](docs/BROWSER_EXTENSION.md)
 - [布局记录、回放与个人规则](docs/LAYOUT_RECORDING.md)
 - [第三方组件版权与许可](docs/THIRD_PARTY_NOTICES.md)
+- [自动整理的产品思考](docs/LAYOUT_PRODUCT.md)
 - [产品与实现决定](docs/DECISIONS.md)
 
 <details>
