@@ -1027,7 +1027,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 application.Failures.Count == 0 && reclaimed == 0 && !throughCapture && !detailed.IsDividerGesture)
                 _lastLayerPlacement = LayerReturnObservation.FromSubmission(requestId, application.FirstGeometrySubmittedTick ?? Environment.TickCount64, snapshot, detailed);
             if (useReference && !application.Interrupted && application.Failures.Count == 0 &&
-                reclaimed == 0 && onlyWindow == 0 && !throughCapture && !detailed.IsDividerGesture)
+                reclaimed == 0 && taskContext.GeometryOnlyWindow == 0 && !throughCapture && !detailed.IsDividerGesture)
                 _solverFeedback.Submitted(requestId, snapshot, detailed, Environment.TickCount64);
             if (verifyTaskRequest) _taskSession.BindRequest(requestId);
             if (hasUndo) _undoRequest = requestId;
