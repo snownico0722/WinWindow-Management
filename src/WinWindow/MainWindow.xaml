@@ -281,7 +281,6 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Checked="LayoutChoice_Checked"/>
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
-            <CheckBox x:Name="RescueWindows" Content="{DynamicResource Text.RescueOffscreen}" Click="LayoutPreference_Click"/>
             <Button Content="{DynamicResource Text.ResetLayout}" Click="ResetLayout_Click" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
           </StackPanel>
         </ScrollViewer>

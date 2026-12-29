@@ -224,6 +224,11 @@ internal static class AttentionLayout
         seen.AccessWidth >= RequiredDragWidth(dpi) &&
         seen.UsefulWidth >= .60 * Math.Min(frame.Width, area.Width / 2d) && seen.WeightedVisible >= .60;
 
+    // 出屏面积只能触发检查。仍有连续的操作入口和足够正文时，拉回必须靠实际收益胜出。
+    internal static bool NeedsRescue(RectI frame, RectI area, OcclusionMetrics.Exposure seen, uint dpi, bool adaptive) =>
+        (frame.Top < area.Top || frame.Bottom > area.Bottom || frame.Intersect(area).Area < frame.Area * .90) &&
+        (!adaptive || !UsableOuterEdge(frame, area, seen, dpi));
+
     // Once the current working surfaces are readable, small changes in
     // attention alone need not move the boundary between them. Re-evaluate actual
     // visibility on every observation so a covered title, a new task or lost space

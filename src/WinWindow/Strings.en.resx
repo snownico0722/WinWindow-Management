@@ -157,7 +157,6 @@
   <data name="Remembered" xml:space="preserve"><value>Remembered</value></data>
   <data name="RemoveHint" xml:space="preserve"><value>Unpin and remove from the list. The application stays open.</value></data>
   <data name="RemoveWindow" xml:space="preserve"><value>Remove window</value></data>
-  <data name="RescueOffscreen" xml:space="preserve"><value>Bring partially off-screen windows back</value></data>
   <data name="ResetLayout" xml:space="preserve"><value>Reset layout preferences</value></data>
   <data name="ResetWindow" xml:space="preserve"><value>Restore original settings</value></data>
   <data name="RestoreAll" xml:space="preserve"><value>Restore all</value></data>

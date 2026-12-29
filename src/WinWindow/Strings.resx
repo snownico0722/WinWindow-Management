@@ -157,7 +157,6 @@
   <data name="Remembered" xml:space="preserve"><value>已记住</value></data>
   <data name="RemoveHint" xml:space="preserve"><value>取消置顶并移出管理，不关闭目标程序</value></data>
   <data name="RemoveWindow" xml:space="preserve"><value>移出管理</value></data>
-  <data name="RescueOffscreen" xml:space="preserve"><value>拉回部分出屏的窗口</value></data>
   <data name="ResetLayout" xml:space="preserve"><value>恢复整理默认值</value></data>
   <data name="ResetWindow" xml:space="preserve"><value>恢复窗口原样</value></data>
   <data name="RestoreAll" xml:space="preserve"><value>恢复全部原样</value></data>

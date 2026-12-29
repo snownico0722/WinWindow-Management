@@ -315,8 +315,9 @@ internal static partial class IntentLayoutPlanner
                 var best = candidates[0]; var baselineBreakdown = Breakdown(best);
                 var baseline = baselineBreakdown.Total; var bestScore = baseline;
                 var baseThreshold = SelectionThreshold(strength, task) * .60;
-                var needsRescue = options.RescueOffscreenWindows && original.Any(r =>
-                    r.Intersect(area).Area < r.Area * .90 || r.Top < area.Top || r.Bottom > area.Bottom);
+                var needsRescue = options.RescueOffscreenWindows && order.Any(i =>
+                    AttentionLayout.NeedsRescue(original[i], area, beforeExposure[i], group[i].Window.Dpi,
+                        groupContext.Preferences.AdaptiveEdges));
                 var audits = new List<LayoutCandidateTrace>() { new("keep", baseline, null, baselineBreakdown) };
                 portfolio.Offer(best);
                 portfolio.Scored(best, baseline, false, baselineBreakdown);
@@ -361,7 +362,10 @@ internal static partial class IntentLayoutPlanner
                         sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 // 窗口本身尺寸未超过工作区而仅边缘越界时，优先做纯平移拉回（不擅自篡改窗口宽高或挤压邻窗）。
-                var rescue = group.Select(v => Fit(v.Window.VisualRect, v.Window, options,
+                var rescue = group.Select((v,i) => needsRescue && groupContext.Preferences.AdaptiveEdges &&
+                    v.Window.VisualRect.Intersect(area) != v.Window.VisualRect &&
+                    AttentionLayout.UsableOuterEdge(v.Window.VisualRect, area, beforeExposure[i], v.Window.Dpi)
+                    ? v.Window.VisualRect : Fit(v.Window.VisualRect, v.Window, options,
                     groupContext.Preferences.AllowUsefulResize && (v.Window.VisualRect.Width > v.Window.WorkArea.Width || v.Window.VisualRect.Height > v.Window.WorkArea.Height))).ToArray();
                 if (!rescue.SequenceEqual(original)) candidates.Add(new("rescue", rescue, order));
                 // 给约束一个可用的同侧候选，否则“不要横移”很容易退化成偏小的阅读窗口永远得不到放大。

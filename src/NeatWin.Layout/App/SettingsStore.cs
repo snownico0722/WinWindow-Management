@@ -35,7 +35,6 @@ internal sealed class SettingsStore
         return defaults with
         {
             SmartStrength = ReadEnum(stored.SmartStrength, defaults.SmartStrength),
-            RescueOffscreenWindows = stored.RescueOffscreenWindows ?? defaults.RescueOffscreenWindows,
         };
     }
 
@@ -78,7 +77,6 @@ internal sealed class SettingsStore
         UpdateStoredSettings(settings =>
         {
             settings.SmartStrength = (int)options.SmartStrength;
-            settings.RescueOffscreenWindows = options.RescueOffscreenWindows;
             settings.PreferReversibleVerticalFill = behavior.PreferReversibleVerticalFill;
             settings.RemoveVideoBlackBars = behavior.RemoveVideoBlackBars;
             settings.VideoBlackBarTendency = (int)behavior.VideoBlackBarTendency;
@@ -172,6 +170,7 @@ internal sealed class SettingsStore
         public bool? RemoveVideoBlackBars { get; set; }
         public int? VideoBlackBarTendency { get; set; }
 
+        // 旧客户端的选择只原样往返。当前整理始终检查窗口是否仍可操作。
         public bool? RescueOffscreenWindows { get; set; }
 
         internal static StoredSettings CreateDefault() => new() { AutoTidyEnabled = false };

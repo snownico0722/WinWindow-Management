@@ -262,7 +262,10 @@ internal static partial class IntentLayoutPlanner
                 (a.Width > area.Width || a.Height > area.Height) &&
                 b == Fit(a, window, options, allowResize: false);
             // 允许原样保留已核验的搭档外缘。新增的横向出屏许可只随核过的原始提案生效。
-            if (!IntentEvidence.IsValidRect(b) || ((b != a || i != relief?.Stationary && options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
+            bool keptOuterEdge = b == a && context.Preferences.AdaptiveEdges && (a.Left < area.Left || a.Right > area.Right) &&
+                AttentionLayout.UsableOuterEdge(a, area, previous[i], window.Dpi);
+            if (!IntentEvidence.IsValidRect(b) || ((b != a || !keptOuterEdge && i != relief?.Stationary &&
+                options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
                 (b.Left < area.Left - bleed.Left || b.Right > area.Right + bleed.Right ||
                  b.Top < area.Top || b.Bottom > area.Bottom))) return false;
             if (window.IsTopmost && b != a) return false;
@@ -282,6 +285,7 @@ internal static partial class IntentLayoutPlanner
             if (a.Height <= area.Height && (b.Height < heightFloor || !gestureEndpoint && b.Height > Math.Max(a.Height * 1.50, goals?[i].Height ?? 0))) return false;
             var cellWeights = context.InteractionCells?.GetValueOrDefault(window.Handle);
             var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi, cellWeights);
+            if (keptOuterEdge && !AttentionLayout.UsableOuterEdge(b, area, after, window.Dpi)) return false;
             if (goals?[i].Role is not (AttentionRole.Return or AttentionRole.Waiting) && context.Attention != null && (context.Focus?.Main == window.Handle ||
                 context.Focus?.Companion == window.Handle || context.HasRecentInput(window.Handle)))
             {

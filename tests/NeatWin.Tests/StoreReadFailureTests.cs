@@ -43,7 +43,9 @@ public sealed class StoreReadFailureTests : IDisposable
         store.VisualSampling = true;
         Assert.True(store.VisualSampling);
         Assert.True(store.RecordingEnabled);
-        Assert.False(store.LoadTidyOptions().RescueOffscreenWindows);
+        Assert.True(store.LoadTidyOptions().RescueOffscreenWindows);
+        using var persisted = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        Assert.False(persisted.RootElement.GetProperty("RescueOffscreenWindows").GetBoolean());
     }
 
     [Fact]

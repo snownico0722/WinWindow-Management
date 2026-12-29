@@ -22,7 +22,9 @@ public sealed class AutomationSettingsTests
                 store.SaveAutomaticLayoutMode(mode);
                 var reloaded = new SettingsStore(path);
                 Assert.Equal(mode, reloaded.LoadAutomaticLayoutMode());
-                Assert.False(reloaded.LoadTidyOptions().RescueOffscreenWindows);
+                Assert.True(reloaded.LoadTidyOptions().RescueOffscreenWindows);
+                using var persisted = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+                Assert.False(persisted.RootElement.GetProperty("RescueOffscreenWindows").GetBoolean());
             }
         }
         finally { Directory.Delete(dir, true); }

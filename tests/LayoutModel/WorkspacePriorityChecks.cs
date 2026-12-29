@@ -5,6 +5,12 @@ internal static class WorkspacePriorityChecks
     internal static void Run(Action<bool,string> check)
     {
         var area = new RectI(0,0,1920,1080);
+        var usableEdge = new RectI(-240,80,1200,800);
+        var clipped = IntentLayoutPlanner.ScreenExposure(usableEdge, [], area, 96);
+        check(!AttentionLayout.NeedsRescue(usableEdge, area, clipped, 96, true) &&
+            AttentionLayout.NeedsRescue(usableEdge, area, clipped with { AccessWidth = 20 }, 96, true) &&
+            AttentionLayout.NeedsRescue(usableEdge, area, clipped, 96, false),
+            "a usable outer edge remains eligible for keep while loss of the drag affordance still calls for rescue");
         var frame = new RectI(20,80,1000,800);
         var corner = new RectI(520,80,500,440);
         var a = OcclusionMetrics.Measure(frame, [corner], 96);
@@ -16,6 +22,11 @@ internal static class WorkspacePriorityChecks
         check(OrderedWindowChain.FitBetweenAnchors(0, 1920, slots, 10) && slots[0].PreferredWidth == 620 &&
             slots[2].PreferredWidth == 540 && OrderedWindowChain.Place(0,1920,slots,10) is [0,630,1290],
             "a fixed middle frame isolates shortages even when total width fits");
+        HorizontalSlot[] edgeAnchors = [new(0,500,500,false,1),new(510,600,600,false,1),
+            new(1130,460,380,true,1),new(1530,390,390,false,1)];
+        check(OrderedWindowChain.FitBetweenAnchors(0,1920,edgeAnchors,10) &&
+            edgeAnchors[2].PreferredWidth == 400 && OrderedWindowChain.Place(0,1920,edgeAnchors,10) is [0,510,1120,1530],
+            "flush and adjacent anchors need exactly one gap per neighboring pair and no exterior gap");
         WindowSnapshot Window(int id, RectI r) => new(id, r, r, area, 1, default, true, id == 1, true, id, 96, 3);
         VisibleWindow Visible(WindowSnapshot w) => new(w, w.VisualRect.Area, w.VisualRect.Area, 1);
         var group = Enumerable.Range(1,5).Select(i => Visible(Window(i, frame with { X = i * 100 }))).ToArray();

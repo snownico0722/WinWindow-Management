@@ -16,8 +16,10 @@ internal static class OrderedWindowChain
         for (int stop = 0; stop <= slots.Length; stop++)
         {
             if (stop < slots.Length && slots[stop].Movable) continue;
-            int bound = stop == slots.Length ? end : slots[stop].X - gap;
-            int budget = bound - start - gap * Math.Max(0, stop - first - 1);
+            // 间距只放在两扇窗之间。首尾固定在屏边时不向屏外预留，相邻固定窗之间也只扣一次。
+            int bound = stop == slots.Length ? end : slots[stop].X;
+            int neighbors = (first > 0 ? 1 : 0) + (stop < slots.Length ? 1 : 0);
+            int budget = bound - start - gap * Math.Max(0, stop - first + neighbors - 1);
             if (bound < start) return false;
             var segment = slots[first..stop];
             if (segment.Sum(s => s.MinimumWidth) > budget) return false;
@@ -47,7 +49,7 @@ internal static class OrderedWindowChain
                     }
             }
             if (stop < slots.Length)
-                start = slots[stop].X + slots[stop].PreferredWidth + gap;
+                start = slots[stop].X + slots[stop].PreferredWidth;
             first = stop + 1;
         }
         return true;

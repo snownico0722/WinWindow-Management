@@ -98,7 +98,6 @@ public partial class MainWindow
         finally { _displayingLayoutChoices = false; }
         VerticalFill.IsChecked = b.PreferReversibleVerticalFill;
         VideoBars.IsChecked = b.RemoveVideoBlackBars;
-        RescueWindows.IsChecked = o.RescueOffscreenWindows;
         ReferenceEnabled.IsChecked = value.UseReference;
         ImportedPlacementEnabled.IsChecked = value.UseImportedPlacement;
         VisualSampling.IsChecked = value.VisualSampling;
@@ -152,7 +151,6 @@ public partial class MainWindow
         {
             nameof(VerticalFill) => v with { Behavior = v.Behavior with { PreferReversibleVerticalFill = on } },
             nameof(VideoBars) => v with { Behavior = v.Behavior with { RemoveVideoBlackBars = on } },
-            nameof(RescueWindows) => v with { Options = v.Options with { RescueOffscreenWindows = on } },
             nameof(VisualSampling) => v with { VisualSampling = on },
             nameof(ReferenceEnabled) => v with { UseReference = on },
             nameof(ImportedPlacementEnabled) => v with { UseImportedPlacement = on },
