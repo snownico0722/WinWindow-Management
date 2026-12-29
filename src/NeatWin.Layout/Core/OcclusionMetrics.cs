@@ -16,6 +16,15 @@ internal static class OcclusionMetrics
     {
         // 一块可见矩形可直接按宽高判定。只有碎片会把不同位置的宽和高拼成一个虚假的阅读区。
         internal RectI[]? SplitBy { get; init; }
+        // 记录的值语义包括碎片几何。相同遮挡集合不能因枚举次序或数组实例不同而触发重复整理。
+        public bool Equals(Exposure? other) => other != null &&
+            Visible.Equals(other.Visible) && CenterVisible.Equals(other.CenterVisible) &&
+            AccessWidth == other.AccessWidth && UsefulWidth == other.UsefulWidth &&
+            EmpiricalVisible == other.EmpiricalVisible && MouseLanding == other.MouseLanding &&
+            SplitBy.AsSpan().SequenceEqual(other.SplitBy);
+        public override int GetHashCode() =>
+            HashCode.Combine(Visible, CenterVisible, AccessWidth, UsefulWidth, EmpiricalVisible, MouseLanding, SplitBy?.Length);
+
         internal bool Fits(RectI frame, double width, double height) =>
             SplitBy == null ? UsefulWidth >= width && UsefulHeight(frame) >= height :
             IntentLayoutPlanner.HasClearRectangle(frame, SplitBy, (int)Math.Ceiling(width), (int)Math.Ceiling(height));
@@ -57,7 +66,9 @@ internal static class OcclusionMetrics
         }
         if (first.IsEmpty) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null,
             mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, [rect], mouse, pointer));
-        RectI[] blockers = multiple == null ? [first] : multiple.OrderBy(r => r.Left).ToArray();
+        RectI[] blockers = multiple == null ? [first] : multiple.ToArray();
+        if (blockers.Length > 1)
+            Array.Sort(blockers, static (a,b) => (a.X,a.Y,a.Width,a.Height).CompareTo((b.X,b.Y,b.Width,b.Height)));
         var pieces = VisiblePieces(rect, blockers);
         var insetX = (int)Math.Round(rect.Width * HorizontalInsetFraction);
         var insetY = (int)Math.Round(rect.Height * 0.08);

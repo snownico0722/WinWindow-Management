@@ -225,12 +225,12 @@
   <data name="VisualSampling" xml:space="preserve"><value>记录可见区域的画面变化（仅存变化标记）</value></data>
   <data name="PlacementLearning" xml:space="preserve"><value>摆放习惯</value></data>
   <data name="BehaviorLearning" xml:space="preserve"><value>窗口行为学习</value></data>
-  <data name="LocalPlacementHint" xml:space="preserve"><value>根据你稳定的手动移动和缩放，学习常用位置、宽度和主副窗关系。</value></data>
+  <data name="LocalPlacementHint" xml:space="preserve"><value>根据你重复的手动调整，学习常用位置、尺寸、搭档关系和介入程度。</value></data>
   <data name="UseImportedPlacement" xml:space="preserve"><value>应用已导入的摆放规则</value></data>
   <data name="ImportPlacementHint" xml:space="preserve"><value>把「记录与导出」生成的 ZIP 交给 AI，分析和回放后导入返回的摆放规则。</value></data>
   <data name="ImportPlacementRules" xml:space="preserve"><value>导入摆放规则</value></data>
-  <data name="LearnBehaviorTiming" xml:space="preserve"><value>从日常操作中学习执行时机</value></data>
-  <data name="BehaviorLearningHint" xml:space="preserve"><value>分别学习每条规则的操作时机。完整模式下，已启用的规则可自动执行。</value></data>
+  <data name="LearnBehaviorTiming" xml:space="preserve"><value>学习窗口切换与使用习惯</value></data>
+  <data name="BehaviorLearningHint" xml:space="preserve"><value>学习共同使用、切回和退出时机。完整模式下，已启用的规则可自动执行。</value></data>
   <data name="AutoEnableBehavior" xml:space="preserve"><value>自动启用可靠的新最小化规则</value></data>
   <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>仅对开启后新学成的高置信最小化规则生效。新关闭规则需逐条启用。</value></data>
   <data name="BehaviorWait" xml:space="preserve"><value>等待约 {0:0.0} 秒</value></data>

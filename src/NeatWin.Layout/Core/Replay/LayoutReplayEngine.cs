@@ -118,8 +118,10 @@ internal static class LayoutReplayEngine
     private static TaskLayoutContext WithRecordedWindowEvidence(TaskLayoutContext context,
         TaskLayoutContext? recorded, Dictionary<nint, int>? mapping, IReadOnlyList<WindowSnapshot> desktop)
     {
-        if (mapping == null || recorded == null || recorded.BehaviorHints == null && recorded.ReturnAnchors == null)
-            return context;
+        if (mapping == null || recorded == null) return context;
+        context = context with { Profile = recorded.Profile, Calibration = recorded.Calibration,
+            PreferReversibleVerticalFill = recorded.PreferReversibleVerticalFill };
+        if (recorded.BehaviorHints == null && recorded.ReturnAnchors == null) return context;
         var visible = desktop.Select(w => w.Handle).ToHashSet();
         Dictionary<nint, T>? Bind<T>(IReadOnlyDictionary<nint, T>? evidence) where T : class
         {
@@ -131,7 +133,11 @@ internal static class LayoutReplayEngine
             return result;
         }
 
-        return context with { BehaviorHints = Bind(recorded.BehaviorHints), ReturnAnchors = Bind(recorded.ReturnAnchors) };
+        var anchors = Bind(recorded.ReturnAnchors);
+        if (recorded.LocalPlacementWindow != 0 && mapping.TryGetValue(recorded.LocalPlacementWindow, out var only) &&
+            anchors?.GetValueOrDefault(only)?.Restore != null && context.Decision.Occasion == LayoutOccasion.Departure)
+            context = context with { LocalPlacementWindow = only };
+        return context with { BehaviorHints = Bind(recorded.BehaviorHints), ReturnAnchors = anchors };
     }
 
     private sealed record ReplayRuleBinding(string Field, int Index, nint[] Handles);

@@ -14,6 +14,24 @@ public sealed class StoreReadFailureTests : IDisposable
     private static FileStream BlockReads(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Delete);
 
     [Fact]
+    public void ParameterHistorySurvivesRestartAndHonorsDisableAndClear()
+    {
+        var store = new IntentReferenceStore(_dir);
+        var entry = new FitSample("ongoing", 101, 2, 4);
+        store.SaveFit(new(1, [entry]));
+        var next = new IntentReferenceStore(_dir);
+        Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
+        next.SetEnabled(false);
+        Assert.Null(next.ReadFit());
+        next.SaveFit(new(1, []));
+        next.SetEnabled(true);
+        Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
+        next.Clear();
+        Assert.Null(next.ReadFit());
+        Assert.False(File.Exists(Path.Combine(_dir, "parameter-fit.json")));
+    }
+
+    [Fact]
     public void SettingsWriteSkipsUnreadableFileAndRetriesAfterUnlock()
     {
         var path = Path.Combine(_dir, "settings.json");
