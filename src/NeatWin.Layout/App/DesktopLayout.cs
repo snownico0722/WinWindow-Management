@@ -6,7 +6,7 @@ using NeatWin.Recording;
 namespace NeatWin.App;
 
 internal sealed record LayoutPreferences(AutomaticLayoutMode Mode, TidyOptions Options,
-    SmartBehaviorOptions Behavior, TaskPreferences Task, bool UseReference, bool VisualSampling = false, bool UseImportedPlacement = true);
+    SmartBehaviorOptions Behavior, bool UseReference, bool VisualSampling = false, bool UseImportedPlacement = true);
 
 // 独立消息线程接收窗口事件与输入采样，避免整理求解和外部窗口调用阻塞工作台。
 internal sealed class DesktopLayout : IDisposable

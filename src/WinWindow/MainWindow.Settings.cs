@@ -39,10 +39,10 @@ public partial class MainWindow
     private void SelectSettingsSection()
     {
         var page = (SettingsNav.SelectedItem as ListBoxItem)?.Tag as string;
-        var pages = new[] { GeneralSection, KeysSection, LayoutSection, ViewingSection, DataSection, PlacementSection, BehaviorSection };
+        var pages = new[] { GeneralSection, KeysSection, LayoutSection, DataSection, PlacementSection, BehaviorSection };
         foreach (var section in pages)
             section.Visibility = section.Name == page ? Visibility.Visible : Visibility.Collapsed;
-        if (page is nameof(LayoutSection) or nameof(ViewingSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
+        if (page is nameof(LayoutSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
             _layoutPreferences is null && _layoutLoad is null)
             _ = LoadLayoutSettingsAsync();
         else if (page == nameof(BehaviorSection) && _layoutLoad is null)
@@ -59,7 +59,7 @@ public partial class MainWindow
 
     private async Task ReadLayoutSettingsAsync()
     {
-        LayoutSection.IsEnabled = ViewingSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = FooterModes.IsEnabled = false;
+        LayoutSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = FooterModes.IsEnabled = false;
         try
         {
             var snapshot = await EnsureLayout().ReadSettingsAsync();
@@ -72,7 +72,7 @@ public partial class MainWindow
         finally
         {
             FooterModes.IsEnabled = true;
-            LayoutSection.IsEnabled = ViewingSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = _layoutPreferences is not null;
+            LayoutSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = _layoutPreferences is not null;
         }
     }
 
@@ -87,7 +87,6 @@ public partial class MainWindow
         _layoutPreferences = value;
         var o = value.Options;
         var b = value.Behavior;
-        var p = value.Task.Profile;
         _displayingLayoutChoices = true;
         try
         {
@@ -98,19 +97,9 @@ public partial class MainWindow
         VerticalFill.IsChecked = b.PreferReversibleVerticalFill;
         VideoBars.IsChecked = b.RemoveVideoBlackBars;
         RescueWindows.IsChecked = o.RescueOffscreenWindows;
-        UsefulResize.IsChecked = p.AllowUsefulResize;
-        AllowBleed.IsChecked = p.AllowPeripheralBleed;
-        ProtectEdges.IsChecked = p.ProtectWindowEdges;
         ReferenceEnabled.IsChecked = value.UseReference;
         ImportedPlacementEnabled.IsChecked = value.UseImportedPlacement;
         VisualSampling.IsChecked = value.VisualSampling;
-        BleedAmount.Text = p.MaximumBleedDip.ToString("0");
-        ComfortWidth.Text = p.ComfortableWidthDip.ToString("0");
-        ComfortHeight.Text = p.ComfortableHeightDip.ToString("0");
-        var calibration = value.Task.Calibration;
-        Calibrate.IsChecked = calibration is not null;
-        PhysicalWidth.Text = (calibration?.WidthMillimeters ?? 600).ToString("0");
-        ViewDistance.Text = (calibration?.DistanceMillimeters ?? 600).ToString("0");
         UpdateLayoutFields(value);
     }
 
@@ -119,8 +108,6 @@ public partial class MainWindow
         LayoutModelNumber.Text = LayoutDispatch.ModelVersion;
         LearningModelNumber.Text = PlacementPreferences.ModelVersion;
         VideoChoices.Visibility = value.Behavior.RemoveVideoBlackBars ? Visibility.Visible : Visibility.Collapsed;
-        BleedAmount.IsEnabled = value.Task.Profile.AllowPeripheralBleed;
-        CalibrationFields.Visibility = value.Task.Calibration is null ? Visibility.Collapsed : Visibility.Visible;
         DisplayMode(value.Mode);
     }
 
@@ -142,15 +129,6 @@ public partial class MainWindow
             DisplayMode(AutomaticLayoutMode.Off);
     }
 
-    private ViewingCalibration CalibrateDisplay()
-    {
-        var monitor = new Native.MonitorInfo();
-        _ = Native.GetMonitorInfo(Native.MonitorFromWindow(_hwnd, 2), ref monitor);
-        var work = monitor.Work;
-        var dpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
-        return new(RectI.FromEdges(work.Left, work.Top, work.Right, work.Bottom), dpi, 600, 600);
-    }
-
     private async void LayoutChoice_Checked(object sender, RoutedEventArgs e)
     {
         if (_displayingLayoutChoices || _layoutPreferences is not { } v ||
@@ -167,53 +145,15 @@ public partial class MainWindow
     private async void LayoutPreference_Click(object sender, RoutedEventArgs e)
     {
         if (_layoutPreferences is not { } v || sender is not CheckBox box) return;
-        var task = v.Task;
-        var profile = task.Profile;
         bool on = box.IsChecked == true;
         var next = box.Name switch
         {
             nameof(VerticalFill) => v with { Behavior = v.Behavior with { PreferReversibleVerticalFill = on } },
             nameof(VideoBars) => v with { Behavior = v.Behavior with { RemoveVideoBlackBars = on } },
             nameof(RescueWindows) => v with { Options = v.Options with { RescueOffscreenWindows = on } },
-            nameof(UsefulResize) => v with { Task = task with { Profile = profile with { AllowUsefulResize = on } } },
-            nameof(ProtectEdges) => v with { Task = task with { Profile = profile with { ProtectWindowEdges = on } } },
-            nameof(AllowBleed) => v with { Task = task with { Profile = profile with { AllowPeripheralBleed = on } } },
-            nameof(Calibrate) => v with { Task = task with { Calibration = on ? CalibrateDisplay() : null } },
             nameof(VisualSampling) => v with { VisualSampling = on },
             nameof(ReferenceEnabled) => v with { UseReference = on },
             nameof(ImportedPlacementEnabled) => v with { UseImportedPlacement = on },
-            _ => v
-        };
-        if (box == Calibrate && on) PhysicalWidth.Text = ViewDistance.Text = "600";
-        await SaveLayoutPreferencesAsync(next);
-    }
-
-    private void LayoutNumber_Key(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        e.Handled = true;
-        ((TextBox)sender).MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
-    }
-
-    private async void LayoutNumber_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
-    {
-        if (_quitting || _layoutPreferences is not { } v || sender is not TextBox box) return;
-        var limits = ((string)box.Tag).Split(',');
-        if (!int.TryParse(box.Text, out var n) || n < int.Parse(limits[0]) || n > int.Parse(limits[1]))
-        {
-            DisplayPreferences(v);
-            ShowStatus(UiText.Format("IntegerRange", limits[0], limits[1]));
-            return;
-        }
-        var t = v.Task;
-        var p = t.Profile;
-        var next = box.Name switch
-        {
-            nameof(BleedAmount) => v with { Task = t with { Profile = p with { MaximumBleedDip = n } } },
-            nameof(ComfortWidth) => v with { Task = t with { Profile = p with { ComfortableWidthDip = n } } },
-            nameof(ComfortHeight) => v with { Task = t with { Profile = p with { ComfortableHeightDip = n } } },
-            nameof(PhysicalWidth) when t.Calibration is { } c => v with { Task = t with { Calibration = c with { WidthMillimeters = n } } },
-            nameof(ViewDistance) when t.Calibration is { } c => v with { Task = t with { Calibration = c with { DistanceMillimeters = n } } },
             _ => v
         };
         await SaveLayoutPreferencesAsync(next);

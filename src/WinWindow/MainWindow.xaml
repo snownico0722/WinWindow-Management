@@ -208,9 +208,6 @@
             <ListBoxItem Tag="LayoutSection" AutomationProperties.Name="{DynamicResource Text.DesktopLayout}">
               <TextBlock Text="{DynamicResource Text.DesktopLayout}" TextWrapping="Wrap"/>
             </ListBoxItem>
-            <ListBoxItem Tag="ViewingSection" AutomationProperties.Name="{DynamicResource Text.AdvancedViewing}">
-              <TextBlock Text="{DynamicResource Text.AdvancedViewing}" TextWrapping="Wrap"/>
-            </ListBoxItem>
             <ListBoxItem Tag="DataSection" AutomationProperties.Name="{DynamicResource Text.DataAndRecords}">
               <TextBlock Text="{DynamicResource Text.DataAndRecords}" TextWrapping="Wrap"/>
             </ListBoxItem>
@@ -258,37 +255,6 @@
             <TextBlock Text="{DynamicResource Text.BackgroundSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <CheckBox x:Name="EnhancedBackgroundBox" Content="{DynamicResource Text.EnhancedBackground}" Click="Settings_Click" ToolTip="{DynamicResource Text.EnhancedBackgroundHint}"/>
             <CheckBox x:Name="LockCursorPosBox" Content="{DynamicResource Text.LockBackgroundCursor}" Click="Settings_Click" ToolTip="{DynamicResource Text.LockBackgroundCursorHint}"/>
-          </StackPanel>
-        </ScrollViewer>
-        <ScrollViewer x:Name="ViewingSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
-          <StackPanel Margin="18,0,10,14">
-            <TextBlock Text="{DynamicResource Text.AdvancedViewing}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
-            <CheckBox x:Name="UsefulResize" Content="{DynamicResource Text.AllowResize}" Click="LayoutPreference_Click"/>
-            <CheckBox x:Name="ProtectEdges" Content="{DynamicResource Text.ProtectEdges}" Click="LayoutPreference_Click"/>
-            <CheckBox x:Name="AllowBleed" Content="{DynamicResource Text.AllowBleed}" Click="LayoutPreference_Click"/>
-            <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-              <TextBox x:Name="BleedAmount" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="0,48" AutomationProperties.Name="{DynamicResource Text.MaxBleed}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-              <TextBlock Text="{DynamicResource Text.MaxBleed}" VerticalAlignment="Center"/>
-            </DockPanel>
-            <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-              <TextBox x:Name="ComfortWidth" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="480,2400" AutomationProperties.Name="{DynamicResource Text.ComfortWidth}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-              <TextBlock Text="{DynamicResource Text.ComfortWidth}" VerticalAlignment="Center"/>
-            </DockPanel>
-            <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-              <TextBox x:Name="ComfortHeight" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="320,1600" AutomationProperties.Name="{DynamicResource Text.ComfortHeight}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-              <TextBlock Text="{DynamicResource Text.ComfortHeight}" VerticalAlignment="Center"/>
-            </DockPanel>
-            <CheckBox x:Name="Calibrate" Content="{DynamicResource Text.Calibrate}" Click="LayoutPreference_Click"/>
-            <StackPanel x:Name="CalibrationFields">
-              <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                <TextBox x:Name="PhysicalWidth" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="150,4000" AutomationProperties.Name="{DynamicResource Text.DisplayWidth}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                <TextBlock Text="{DynamicResource Text.DisplayWidth}" VerticalAlignment="Center"/>
-              </DockPanel>
-              <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320">
-                <TextBox x:Name="ViewDistance" DockPanel.Dock="Right" Width="76" MinHeight="26" Padding="5,3" Tag="200,3000" AutomationProperties.Name="{DynamicResource Text.ViewingDistance}" LostKeyboardFocus="LayoutNumber_LostFocus" KeyDown="LayoutNumber_Key"/>
-                <TextBlock Text="{DynamicResource Text.ViewingDistance}" VerticalAlignment="Center"/>
-              </DockPanel>
-            </StackPanel>
           </StackPanel>
         </ScrollViewer>
         <ScrollViewer x:Name="LayoutSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">

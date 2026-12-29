@@ -434,6 +434,22 @@ class RecordingAnalysisTests(unittest.TestCase):
             candidate.write_text("\n".join(map(json.dumps, rows[1:])), encoding="utf-8")
             self.assertFalse(analysis.compare(baseline, candidate)["CompletePairing"])
 
+    def test_exact_replay_compares_once_and_rejects_mixed_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = [Path(tmp) / name for name in ("base", "trial")]
+            row = dict(Session="s", RequestId="r", InputFingerprint="x", Truncated=False,
+                       CapturedSolverInput=True, assumeResizable=True, Moves=[])
+            a.write_text(json.dumps(row), encoding="utf-8")
+            report = analysis.compare(a, a)
+            self.assertTrue(report["CompletePairing"])
+            self.assertEqual(list(report["Sessions"]["s"]["Assumptions"]), ["captured"])
+            b.write_text(chr(10).join(json.dumps(dict(row, CapturedSolverInput=False, assumeResizable=r))
+                                       for r in (True, False)), encoding="utf-8")
+            self.assertTrue(analysis.compare(b, b)["CompletePairing"])
+            self.assertFalse(analysis.compare(a, b)["CompletePairing"])
+            b.write_text(json.dumps(dict(row, CapturedSolverInput=False)), encoding="utf-8")
+            self.assertFalse(analysis.compare(b, b)["CompletePairing"])
+
     def test_distance_and_protection_need_comparable_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / name for name in ("base", "trial")]

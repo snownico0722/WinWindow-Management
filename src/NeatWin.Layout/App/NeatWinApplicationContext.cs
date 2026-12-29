@@ -13,7 +13,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private readonly WindowManager _windowManager = new();
     private readonly VisibilityAnalyzer _visibilityAnalyzer = new();
     private readonly SettingsStore _settingsStore;
-    private readonly string _preferencesPath;
     private readonly CancellationToken _stopping;
     private readonly BrowserObservations _browser;
     private readonly BrowserVideoBlackBarDetector _videoBlackBarDetector;
@@ -59,7 +58,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private WindowSnapshot? _mouseOrigin;
     private (long Tick, MouseMotionFeatures Features)? _settledMotion;
     private bool _useTimingPersonalization;
-    private TaskPreferences _taskPreferences;
+    // 旧 human-factors.json 只留给旧版本。实时布局不再从隐藏开关恢复出屏上限或观看距离。
+    private static readonly TaskLayoutProfile LayoutDefaults = new();
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
     private readonly TaskSurfaces _surfaces;
@@ -83,8 +83,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _browser = new(directory);
         _videoBlackBarDetector = new(_browser.PageKey, _browser.PlayerViewport);
         _settingsStore = new SettingsStore(Path.Combine(directory, "settings.json"));
-        _preferencesPath = Path.Combine(directory, "human-factors.json");
-        _taskPreferences = TaskPreferences.Load(_preferencesPath);
         _referenceStore = new IntentReferenceStore(Path.Combine(directory, "Recorder"));
         _useTimingPersonalization = _referenceStore.Enabled;
         _referenceStore.BeginSession();
@@ -328,7 +326,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private void OnBrowserTick(object? sender, EventArgs e) => _browser.ObserveForeground();
 
     internal LayoutPreferences Preferences => new(_automaticMode, _tidyOptions, _smartBehaviorOptions,
-        _taskPreferences, _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
+        _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
     internal RecorderStatus Recorder => _recorder.Status;
     internal BehaviorSettings Behavior => _behaviorMonitor.Status;
     internal void SetBehaviorLearning(bool enabled) => _behaviorMonitor.SetLearning(enabled);
@@ -356,11 +354,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _smartBehaviorOptions = value.Behavior;
             if (!_smartBehaviorOptions.RemoveVideoBlackBars) _videoBlackBarDetector.Reset();
             if (!_smartBehaviorOptions.PreferReversibleVerticalFill) _verticalFillManager.Track([], false);
-        }
-        if (value.Task != _taskPreferences)
-        {
-            value.Task.Save(_preferencesPath);
-            _taskPreferences = value.Task;
         }
         if (value.VisualSampling != _recorder.VisualSampling)
         {
@@ -851,7 +844,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             }
             liveHints = WindowUseRoles.Bind(snapshot, liveHints, focus, attention, placements,
                 window => window.Handle == front?.Handle ? frontRole : _recorder.SemanticRole(window, reading), reading.Caret ? reading.Root : 0, activities,
-                reading.Root, firstPlacement ? front!.Handle : 0, _taskPreferences.Profile, instanceUses);
+                reading.Root, firstPlacement ? front!.Handle : 0, LayoutDefaults, instanceUses);
             if (_journal.WantsDiagnostic) browserEvidence = [];
             liveHints = _browser.Bind(snapshot, liveHints, firstPlacement ? front!.Handle : 0, browserEvidence);
             if (liveHints.Any(h => h.InitialTextPlacement)) initialReading = reading;
@@ -868,8 +861,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _lastFocus = focus;
             _lastLiveHints = liveHints;
             preferencesReady = Stopwatch.GetTimestamp();
-            var taskContext = _taskSession.Capture(snapshot, _taskPreferences.Profile, Displays(),
-                _taskPreferences.Calibration, DateTimeOffset.UtcNow, explicitSmart) with
+            var taskContext = _taskSession.Capture(snapshot, LayoutDefaults, Displays(),
+                null, DateTimeOffset.UtcNow, explicitSmart) with
             {
                 PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
                 Focus = focus,

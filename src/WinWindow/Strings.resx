@@ -9,12 +9,9 @@
   <data name="AddAndPinHint" xml:space="preserve"><value>加入列表并立即置顶</value></data>
   <data name="AddWindow" xml:space="preserve"><value>添加窗口</value></data>
   <data name="AddWindowHint" xml:space="preserve"><value>点击「添加窗口」，选择要管理的应用。</value></data>
-  <data name="AdvancedViewing" xml:space="preserve"><value>尺寸与间距</value></data>
   <data name="AggressiveCheck" xml:space="preserve"><value>激进防遮挡检查</value></data>
   <data name="AggressiveHint" xml:space="preserve"><value>开启最高层时，每 500 毫秒检查其他置顶窗口遮挡</value></data>
   <data name="AllRestored" xml:space="preserve"><value>已恢复全部窗口原样。</value></data>
-  <data name="AllowBleed" xml:space="preserve"><value>允许窗口略微超出屏幕外缘</value></data>
-  <data name="AllowResize" xml:space="preserve"><value>允许调整窗口大小</value></data>
   <data name="AlreadyParked" xml:space="preserve"><value>窗口已收起。</value></data>
   <data name="AppearanceStartup" xml:space="preserve"><value>外观与启动</value></data>
   <data name="Apply" xml:space="preserve"><value>应用</value></data>
@@ -43,7 +40,6 @@
   <data name="WindowMute" xml:space="preserve"><value>窗口静音</value></data>
   <data name="Balanced" xml:space="preserve"><value>平衡</value></data>
   <data name="Busy" xml:space="preserve"><value>处理中</value></data>
-  <data name="Calibrate" xml:space="preserve"><value>使用当前显示器的实际观看尺寸</value></data>
   <data name="ChangeOpacity" xml:space="preserve"><value>调整不透明度</value></data>
   <data name="ChangeStyle" xml:space="preserve"><value>修改窗口样式</value></data>
   <data name="ChooseOpenWindow" xml:space="preserve"><value>从当前打开的窗口中选择加入管理</value></data>
@@ -56,15 +52,12 @@
   <data name="Close" xml:space="preserve"><value>关闭</value></data>
   <data name="ClosedDuringOperation" xml:space="preserve"><value>操作期间目标窗口已关闭。</value></data>
   <data name="CollapseHint" xml:space="preserve"><value>点击收起为悬浮胶囊，按住拖动窗口</value></data>
-  <data name="ComfortHeight" xml:space="preserve"><value>参考窗口高度（DIP）</value></data>
-  <data name="ComfortWidth" xml:space="preserve"><value>参考窗口宽度（DIP）</value></data>
   <data name="CopyWindowInfo" xml:space="preserve"><value>复制窗口信息</value></data>
   <data name="DarkTheme" xml:space="preserve"><value>深色主题</value></data>
   <data name="DataAndRecords" xml:space="preserve"><value>记录与导出</value></data>
   <data name="DecreaseOpacity" xml:space="preserve"><value>降低不透明度（-）</value></data>
   <data name="DesktopLayout" xml:space="preserve"><value>智能整理</value></data>
   <data name="DesktopScope" xml:space="preserve"><value>整个桌面</value></data>
-  <data name="DisplayWidth" xml:space="preserve"><value>屏幕物理宽度（毫米）</value></data>
   <data name="DragAndRelease" xml:space="preserve"><value>按住并拖到目标窗口松开，立即置顶并加入管理</value></data>
   <data name="DragInstructions" xml:space="preserve"><value>按住「拖拽置顶」并拖向目标窗口后松开即可置顶。</value></data>
   <data name="DragToPin" xml:space="preserve"><value>拖拽置顶</value></data>
@@ -113,7 +106,6 @@
   <data name="Manual" xml:space="preserve"><value>关闭</value></data>
   <data name="ManualArrange" xml:space="preserve"><value>关闭自动整理</value></data>
   <data name="ManualHint" xml:space="preserve"><value>仅点击整理桌面或按快捷键时整理</value></data>
-  <data name="MaxBleed" xml:space="preserve"><value>外缘最大超出距离（DIP）</value></data>
   <data name="MaximizeOrRestore" xml:space="preserve"><value>最大化 / 还原</value></data>
   <data name="Minimize" xml:space="preserve"><value>最小化</value></data>
   <data name="Minimized" xml:space="preserve"><value>已最小化</value></data>
@@ -153,7 +145,6 @@
   <data name="PinnedNotice" xml:space="preserve"><value>{0} 已置顶</value></data>
   <data name="PreferEnlarge" xml:space="preserve"><value>优先放大</value></data>
   <data name="PreferShrink" xml:space="preserve"><value>优先缩小</value></data>
-  <data name="ProtectEdges" xml:space="preserve"><value>保护四侧窗口边缘</value></data>
   <data name="Quit" xml:space="preserve"><value>退出</value></data>
   <data name="ReadPlacement" xml:space="preserve"><value>读取窗口位置</value></data>
   <data name="RecordActivity" xml:space="preserve"><value>记录窗口活动习惯</value></data>
@@ -222,7 +213,6 @@
   <data name="UseRecordedHabits" xml:space="preserve"><value>智能整理时参考已记录习惯</value></data>
   <data name="VerticalFill" xml:space="preserve"><value>接近全高时自动填满，拖动后恢复</value></data>
   <data name="VideoBars" xml:space="preserve"><value>调整视频窗口比例以减少黑边</value></data>
-  <data name="ViewingDistance" xml:space="preserve"><value>观看距离（毫米）</value></data>
   <data name="WaitingForWindow" xml:space="preserve"><value>等待窗口出现</value></data>
   <data name="WakeFailed" xml:space="preserve"><value>未能唤醒正在运行的 WinWindow。</value></data>
   <data name="WakePermission" xml:space="preserve"><value>跨权限唤醒未启用（{0}）。</value></data>
@@ -241,8 +231,8 @@
   <data name="ImportPlacementRules" xml:space="preserve"><value>导入摆放规则</value></data>
   <data name="LearnBehaviorTiming" xml:space="preserve"><value>从日常操作中学习执行时机</value></data>
   <data name="BehaviorLearningHint" xml:space="preserve"><value>分别学习每条规则的操作时机。完整模式下，已启用的规则可自动执行。</value></data>
-  <data name="AutoEnableBehavior" xml:space="preserve"><value>自动启用新学到的规则</value></data>
-  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>只适用于开启后新学成的本机规则，包括最小化和关闭。</value></data>
+  <data name="AutoEnableBehavior" xml:space="preserve"><value>自动启用可靠的新最小化规则</value></data>
+  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>仅对开启后新学成的高置信最小化规则生效。新关闭规则需逐条启用。</value></data>
   <data name="BehaviorWait" xml:space="preserve"><value>等待约 {0:0.0} 秒</value></data>
   <data name="BehaviorClose" xml:space="preserve"><value>关闭窗口</value></data>
   <data name="BehaviorMinimize" xml:space="preserve"><value>最小化窗口</value></data>

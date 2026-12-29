@@ -624,8 +624,8 @@ internal static class SmokeTests
             shell.UpdateLayout(); Capture(shell, Path.Combine(output, "settings-layout.png"));
             Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion &&
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");
-            OpenSection("ViewingSection");
-            await WaitAsync("calibration has a separate working page", () => ((CheckBox)shell.FindName("Calibrate")).IsVisible && !layoutPage.IsVisible);
+            Assert(shell.FindName("ViewingSection") == null && shell.FindName("AllowBleed") == null &&
+                shell.FindName("ComfortWidth") == null, "geometry tuning is retired from the live settings");
             OpenSection("BehaviorSection");
             var learnBehavior = (CheckBox)shell.FindName("LearnBehaviorSwitch");
             var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");
