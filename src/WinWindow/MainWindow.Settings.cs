@@ -26,6 +26,7 @@ public partial class MainWindow
         foreach (var item in Manager.Items) item.NotifyLanguage();
         if (_lastRecorderStatus is { } recorder) DisplayRecorder(recorder);
         if (_behaviorSettings is { } behavior) DisplayBehavior(behavior);
+        DisplaySuggestions(_suggestions);
         DismissStatus();
         RefreshView();
         _store.SaveSoon();
@@ -45,7 +46,7 @@ public partial class MainWindow
         if (page is nameof(LayoutSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
             _layoutPreferences is null && _layoutLoad is null)
             _ = LoadLayoutSettingsAsync();
-        else if (page == nameof(BehaviorSection) && _layoutLoad is null)
+        else if (page is nameof(BehaviorSection) or nameof(PlacementSection) && _layoutLoad is null)
             _ = ReadBehaviorsAsync();
     }
 
@@ -67,6 +68,7 @@ public partial class MainWindow
             DisplayPreferences(snapshot.Preferences);
             DisplayRecorder(snapshot.Recorder);
             DisplayBehavior(snapshot.Behavior);
+            DisplaySuggestions(snapshot.Suggestions);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
         finally
@@ -157,6 +159,7 @@ public partial class MainWindow
             _ => v
         };
         await SaveLayoutPreferencesAsync(next);
+        if (box == ReferenceEnabled) await ReadBehaviorsAsync();
     }
 
     private async Task SaveLayoutPreferencesAsync(LayoutPreferences next)
@@ -179,6 +182,29 @@ public partial class MainWindow
         var defaults = v with { Options = new(), Behavior = new() };
         await SaveLayoutPreferencesAsync(defaults);
         if (_layoutPreferences is { } current) DisplayPreferences(current);
+    }
+
+    private LayoutScene[] _suggestions = [];
+    private void DisplaySuggestions(LayoutScene[] scenes)
+    {
+        _suggestions = scenes;
+        string Summary(LayoutScene scene)
+        {
+            var label = scene.Weights switch
+            {
+                { Intervention: < 1 } => "AdviceLessOften",
+                { Intervention: > 1 } => "AdviceMoreOften",
+                { Information: > 1 } => "AdviceJointView",
+                { Switching: > 1 } => "AdviceSwitchBack",
+                { Continuity: > 1 } => "AdviceLessMotion",
+                { Continuity: < 1 } => "AdviceMoreMotion",
+                { Reflow: > 1 } => "AdviceKeepSize",
+                _ => "AdviceResize",
+            };
+            return UiText.Format(scene.WorkspaceEvent == "opening" ? "AdviceOpening" : "AdviceSwitch", UiText.Get(label));
+        }
+        LearnedChoices.Text = string.Join(Environment.NewLine, scenes.Select(Summary));
+        LearnedChoices.Visibility = scenes.Length > 0 && ReferenceEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private BehaviorSettings? _behaviorSettings;
@@ -231,6 +257,11 @@ public partial class MainWindow
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 8),
             };
+            if (item.Evidence is { Recent.Length: > 0 } evidence)
+            {
+                int matched = evidence.Recent.Count(c => c == (rule.Action == WindowBehaviorAction.Close ? 'c' : 'm'));
+                fitText.Text += Environment.NewLine + UiText.Format("BehaviorEvidence", evidence.Recent.Length, matched);
+            }
             fitText.SetResourceReference(TextBlock.StyleProperty, "MutedText");
             BehaviorRulesPanel.Children.Add(fitText);
         }
@@ -241,7 +272,9 @@ public partial class MainWindow
         try
         {
             var snapshot = await EnsureLayout().ReadSettingsAsync();
-            if (!_quitting) DisplayBehavior(snapshot.Behavior);
+            if (_quitting) return;
+            DisplayBehavior(snapshot.Behavior);
+            DisplaySuggestions(snapshot.Suggestions);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
     }

@@ -273,4 +273,15 @@
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows 资源管理器暂时不可用，无法启动程序。</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>此窗口未能收起为图标。</value></data>
   <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>交接证据不足，暂不执行。</value></data>
+  <data name="AdviceOpening" xml:space="preserve"><value>开窗时倾向于{0}。</value></data>
+  <data name="AdviceSwitch" xml:space="preserve"><value>切窗时倾向于{0}。</value></data>
+  <data name="AdviceLessOften" xml:space="preserve"><value>少介入</value></data>
+  <data name="AdviceMoreOften" xml:space="preserve"><value>更主动地整理</value></data>
+  <data name="AdviceLessMotion" xml:space="preserve"><value>少挪动窗口</value></data>
+  <data name="AdviceMoreMotion" xml:space="preserve"><value>多挪一点来换取空间</value></data>
+  <data name="AdviceKeepSize" xml:space="preserve"><value>保留原来的尺寸</value></data>
+  <data name="AdviceResize" xml:space="preserve"><value>通过缩放腾出空间</value></data>
+  <data name="AdviceJointView" xml:space="preserve"><value>让更多内容同时可读</value></data>
+  <data name="AdviceSwitchBack" xml:space="preserve"><value>保留切回时熟悉的位置</value></data>
+  <data name="BehaviorEvidence" xml:space="preserve"><value>最近 {0} 次有效交接中，{1} 次出现了这个动作。</value></data>
 </root>

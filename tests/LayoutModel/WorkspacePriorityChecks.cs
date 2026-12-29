@@ -46,14 +46,20 @@ internal static class WorkspacePriorityChecks
         for (int i = 0; i < 3; i++)
         {
             int tick = i * 20_000;
-            habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], tick);
+            habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], tick, _ => 20);
             var restore = habit.Depart(adjusted, 10, [adjusted], tick + 6000);
             check(i == 2 ? restore == home.VisualRect : restore == null,
                 $"companion departure needs two earlier inverse manual sequences, round {i}");
-            habit.Manual(home, 10, adjusted.VisualRect, [home], tick + 8000);
+            habit.Manual(home, 10, adjusted.VisualRect, [home], tick + 8000, _ => 20);
         }
-        habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], 80_000);
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], 80_000, _ => 20);
         check(habit.Depart(adjusted, 11, [adjusted], 85_000) == null, "new instances never inherit a manual restoration");
+        var restoreContext = context with { Focus = new(1,0,0), LocalPlacementWindow = 1, WorkspaceCause = WorkspaceChangeCause.Removed,
+            ReturnAnchors = new Dictionary<nint,ReturnAnchor> { [1] = new(adjusted.VisualRect, null, 0, home.VisualRect) } };
+        var result = IntentLayoutPlanner.CreateDetailedPlan([Visible(adjusted)], new(), null, [adjusted], restoreContext);
+        check(result.Groups.Any(g => g.Candidates.Any(c => c.Kind == "companion-return" && c.Rejection == null)) &&
+            result.Moves.All(m => m.Window.Handle == 1 && m.TargetVisualRect == home.VisualRect) && result.Layers.Count == 0,
+            "the learned old frame competes with keep through the normal safety and scoring checks");
         var memory = new ReturnMemory();
         var rear = Window(9, new(260,160,1200,700));
         var click = new PointI(640,172);

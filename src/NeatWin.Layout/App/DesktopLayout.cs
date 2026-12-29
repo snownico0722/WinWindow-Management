@@ -60,10 +60,10 @@ internal sealed class DesktopLayout : IDisposable
     internal Task RefreshPointerObservationAsync() => RunAsync(context => context.RefreshPointerObservation());
     internal Task ArrangeAsync() => RunAsync(context => context.RunTidy());
     internal Task UndoAsync() => RunAsync(context => context.UndoTidy());
-    internal async Task<(LayoutPreferences Preferences, RecorderStatus Recorder, BehaviorSettings Behavior)> ReadSettingsAsync()
+    internal async Task<(LayoutPreferences Preferences, RecorderStatus Recorder, BehaviorSettings Behavior, LayoutScene[] Suggestions)> ReadSettingsAsync()
     {
         var context = await _ready.Task.ConfigureAwait(false);
-        return await context.ReadAsync(() => (context.Preferences, context.Recorder, context.Behavior)).ConfigureAwait(false);
+        return await context.ReadAsync(() => (context.Preferences, context.Recorder, context.Behavior, context.Suggestions)).ConfigureAwait(false);
     }
     internal Task ApplyAsync(LayoutPreferences value) => RunAsync(context => context.ApplyPreferences(value));
     internal Task SetRecordingAsync(bool value) => RunAsync(context => context.SetRecording(value));

@@ -273,4 +273,15 @@ Click to expand · Drag to move</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows Explorer is unavailable. The application could not be launched.</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>This window could not be collapsed to an icon.</value></data>
   <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>Paused until more consistent handoffs are observed.</value></data>
+  <data name="AdviceOpening" xml:space="preserve"><value>When a window opens, tend to {0}.</value></data>
+  <data name="AdviceSwitch" xml:space="preserve"><value>When switching windows, tend to {0}.</value></data>
+  <data name="AdviceLessOften" xml:space="preserve"><value>intervene less often</value></data>
+  <data name="AdviceMoreOften" xml:space="preserve"><value>arrange more readily</value></data>
+  <data name="AdviceLessMotion" xml:space="preserve"><value>move windows less</value></data>
+  <data name="AdviceMoreMotion" xml:space="preserve"><value>move farther for more space</value></data>
+  <data name="AdviceKeepSize" xml:space="preserve"><value>preserve the current size</value></data>
+  <data name="AdviceResize" xml:space="preserve"><value>resize to free up space</value></data>
+  <data name="AdviceJointView" xml:space="preserve"><value>keep more content readable together</value></data>
+  <data name="AdviceSwitchBack" xml:space="preserve"><value>preserve familiar positions for switching back</value></data>
+  <data name="BehaviorEvidence" xml:space="preserve"><value>This action occurred in {1} of the last {0} verified handoffs.</value></data>
 </root>

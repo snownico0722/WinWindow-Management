@@ -626,6 +626,8 @@ internal static class SmokeTests
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");
             Assert(shell.FindName("ViewingSection") == null && shell.FindName("AllowBleed") == null &&
                 shell.FindName("ComfortWidth") == null, "geometry tuning is retired from the live settings");
+            Assert(shell.FindName("LearnedChoices") is TextBlock { Visibility: Visibility.Collapsed },
+                "a new profile does not show an invented preference");
             OpenSection("BehaviorSection");
             var learnBehavior = (CheckBox)shell.FindName("LearnBehaviorSwitch");
             var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");

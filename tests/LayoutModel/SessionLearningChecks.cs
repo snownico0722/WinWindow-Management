@@ -40,7 +40,7 @@ internal static class SessionLearningChecks
         copy.Load(fit.Snapshot(), at.AddDays(31));
         check(copy.Best("ongoing") == null, "stale ballots expire");
         int serial = 0;
-        void Adjust(RectI end, bool keep = false, string kind = "Switch", string? invalid = null, bool same = false)
+        void Adjust(RectI end, bool keep = false, string kind = "Switch", string? invalid = null, bool same = false, double? price = null)
         {
             int n = ++serial;
             int a = same ? 1 : 2 * n + 1, b = a + 1;
@@ -57,7 +57,8 @@ internal static class SessionLearningChecks
                 [new([0, 1], [0, 1], ["single"], invalid != "impossible", true, .5)], new(), 0, 0, 0, null);
             var receipt = new LayoutRunObservation(LayoutRunObservation.CurrentVersion, "desktop", id, "automatic-workspace",
                 Frame(0, origin), keep ? [] : [new(a, applied)], [],
-                [new([a, b], keep ? "keep" : "single", 0, [], Portfolio: portfolio)],
+                [price.HasValue ? Prices(price.Value) with { Ids = [a] } :
+                    new([a, b], keep ? "keep" : "single", 0, [], Portfolio: portfolio)],
                 Frame(1, applied), invalid == "failed" ? "observed-difference" : keep ? "kept-original" : "observed-match", [],
                 Signals: signals, SubmitGuard: invalid == "blocked" ? "input" : null);
             learning.Next(id);
@@ -76,6 +77,16 @@ internal static class SessionLearningChecks
             learning.Learn(trial, edit, LayoutHabits.Coalesce([edit])[0]);
         }
 
+        int saved = 0;
+        learning.Save = snapshot => saved = snapshot.Samples.Length;
+        for (int i = 0; i < 4; i++) Adjust(origin, price: .5);
+        check(learning.Apply(defaults) == defaults && saved == 0,
+            "real receipts with price data do not fall back to guessing intervention from an uninformative reversal");
+        for (int i = 0; i < 4; i++) Adjust(origin, price: .89);
+        check(learning.Suggestions is [{ WorkspaceEvent: "ongoing", Weights.Intervention: < 1 }] && saved == 4 &&
+            learning.Apply(defaults).Scenes is [{ Weights.Intervention: < 1 }],
+            "only independent verified disagreements update the stored profile, live rules and read-only advice together");
+        learning.Reset();
         foreach (string excluded in new[] { "stale", "failed", "blocked", "assisted", "moved-peer", "reset" })
         {
             for (int i = 0; i < 4; i++) Adjust(origin, invalid: excluded);

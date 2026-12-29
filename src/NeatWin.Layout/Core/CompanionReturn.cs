@@ -3,7 +3,7 @@ namespace NeatWin.Core;
 // 同一实例给搭档让出空间，搭档离场后又亲手回到旧外框。只比较这两个端点，不推断离场原因。
 internal sealed class CompanionReturn
 {
-    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, RectI Home, long Start);
+    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, int PeerInstance, RectI Home, long Start);
     private Episode? _adjusted, _departed, _confirmed;
     private long _departure;
     private int _hits;
@@ -17,7 +17,8 @@ internal sealed class CompanionReturn
     private static bool Neighbor(WindowSnapshot w, WindowSnapshot current) => w.Handle != current.Handle &&
         w.IsManageable && w.MonitorHandle == current.MonitorHandle && w.Owner == 0 && !w.IsTopmost;
 
-    internal void Manual(WindowSnapshot w, int instance, RectI from, IReadOnlyList<WindowSnapshot> desktop, long tick)
+    internal void Manual(WindowSnapshot w, int instance, RectI from, IReadOnlyList<WindowSnapshot> desktop, long tick,
+        Func<WindowSnapshot,int> identity)
     {
         if (!w.IsForeground || !w.IsManageable || w.IsTopmost || w.Owner != 0 || from == w.VisualRect) return;
         var peers = desktop.Where(o => Neighbor(o,w)).Take(2).ToArray();
@@ -36,11 +37,11 @@ internal sealed class CompanionReturn
         if (peers is not [var peer] || peer.ProcessId == 0 || w.ProcessId == 0 || peer.ProcessId == w.ProcessId ||
             from.Intersect(w.WorkArea) != from || w.VisualRect.Intersect(w.WorkArea) != w.VisualRect ||
             from.Intersect(peer.VisualRect).Area - w.VisualRect.Intersect(peer.VisualRect).Area < .08 * from.Area) return;
-        _adjusted = new(w, instance, peer, from, tick);
+        _adjusted = new(w, instance, peer, identity(peer), from, tick);
     }
 
     private bool Same(Episode e, long tick) => _confirmed is { } old && tick - old.Start is >= 0 and <= 600_000 &&
-        e.Instance == old.Instance && e.Peer.ProcessId == old.Peer.ProcessId && e.Peer.Handle == old.Peer.Handle &&
+        e.Instance == old.Instance && e.PeerInstance == old.PeerInstance && e.Peer.ProcessId == old.Peer.ProcessId && e.Peer.Handle == old.Peer.Handle &&
         WindowStateRules.Matches(old.Window, e.Window, old.Window.VisualRect, 8) &&
         WindowStateRules.Matches(old.Peer, e.Peer, old.Peer.VisualRect, 8) && WindowStateRules.Near(e.Home, old.Home, 8);
 

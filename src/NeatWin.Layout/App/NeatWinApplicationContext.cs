@@ -242,7 +242,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                         int instance = _recorder.Identity.Id(moved);
                         _returnMemory.Place(moved, instance, release);
                         if (_behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode))
-                            _companionReturn.Manual(moved, instance, gesture.StartRect, releasedDesktop, release);
+                            _companionReturn.Manual(moved, instance, gesture.StartRect, releasedDesktop, release, _recorder.Identity.Id);
                     }
                     if (_referenceStore.Enabled)
                     {
@@ -342,6 +342,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
 
     internal LayoutPreferences Preferences => new(_automaticMode, _tidyOptions, _smartBehaviorOptions,
         _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
+    internal LayoutScene[] Suggestions => _recorder.SessionLearning.Suggestions;
     internal RecorderStatus Recorder => _recorder.Status;
     internal BehaviorSettings Behavior => _behaviorMonitor.Status;
     internal void SetBehaviorLearning(bool enabled)

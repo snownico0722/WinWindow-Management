@@ -7,6 +7,7 @@ internal sealed class SessionLayoutLearning
         RectI Before, RectI Applied, RectI Area, uint Dpi, int Peer, RectI PeerRect, string? MainUse,
         string? PeerUse, RectI[]? Alternatives, Dictionary<int, RectI> Desktop, PlannedGroup? FitGroup);
     private readonly LocalParameterFit _fit = new();
+    internal LayoutScene[] Suggestions => _scenes.ToArray();
     internal Action<FitHistory>? Save { get; set; }
     internal void Load(FitHistory? history)
     {
@@ -155,7 +156,12 @@ internal sealed class SessionLayoutLearning
             }
         }
 
-        bool fitted = trial.FitGroup != null && _fit.Observe(trial.Event, settled.Time, trial.FitGroup, trial.Main, edit.End);
+        // 视频比例等后处理可能改变求解器的赢家。真实起点和终点都吻合才有资格比较。
+        int index = trial.FitGroup == null ? -1 : Array.IndexOf(trial.FitGroup.Ids, trial.Main);
+        bool fitted = index >= 0 && trial.FitGroup is { Portfolio: { } portfolio } fitGroup &&
+            SolverFeedbackSession.Box(portfolio, portfolio.Ballots[0], index) == trial.Before &&
+            WindowStateRules.Near(SolverFeedbackSession.Box(portfolio, portfolio.Ballots[portfolio.Selected], index), trial.Applied) &&
+            _fit.Observe(trial.Event, settled.Time, fitGroup, trial.Main, edit.End);
         if (fitted) Save?.Invoke(_fit.Snapshot());
 
         // 角色方向只认拖动前就成立、到稳定时仍未移动的搭档。单纯撤销系统摆放不教学偏好。

@@ -27,7 +27,8 @@ internal static class OcclusionMetrics
 
         internal bool Fits(RectI frame, double width, double height) =>
             SplitBy == null ? UsefulWidth >= width && UsefulHeight(frame) >= height :
-            IntentLayoutPlanner.HasClearRectangle(frame, SplitBy, (int)Math.Ceiling(width), (int)Math.Ceiling(height));
+            width > 0 && height > 0 && height <= frame.Height && width <= frame.Width &&
+            ClearBand(frame, SplitBy, (int)Math.Ceiling(height)) >= width;
 
         internal double ReadableFraction(RectI frame, double width, double height)
         {
@@ -114,8 +115,11 @@ internal static class OcclusionMetrics
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。
     private static int ClearWidth(RectI frame, RectI[] blockers, double heightFraction)
+        => ClearBand(frame, blockers, (int)Math.Ceiling(frame.Height * heightFraction));
+
+    // 同一视野的几次高度试探共享有序遮挡物，不在候选热路径上反复排序和分配。
+    private static int ClearBand(RectI frame, RectI[] blockers, int height)
     {
-        int height = (int)Math.Ceiling(frame.Height * heightFraction);
         // 把一条无遮挡的横带向上平移，直到顶边碰到窗口顶端或某个遮挡物的底边，原有宽度仍然可用。只需枚举这些高度。
         int best = GapAt(frame.Top);
         foreach (var blocker in blockers)

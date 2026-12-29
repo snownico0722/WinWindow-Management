@@ -9,7 +9,7 @@ using NeatWin.Windows;
 namespace NeatWin.App;
 
 internal sealed record BehaviorConfiguration(bool Learn = false, string[]? Enabled = null, bool AutoEnableNewRules = false);
-internal sealed record BehaviorRuleStatus(WindowBehaviorRule Rule, bool Enabled, WindowBehaviorFit Fit, bool NeedsEvidence = false);
+internal sealed record BehaviorRuleStatus(WindowBehaviorRule Rule, bool Enabled, WindowBehaviorFit Fit, bool NeedsEvidence = false, BehaviorHistory? Evidence = null);
 internal sealed record BehaviorSettings(bool Learn, BehaviorRuleStatus[] Rules, bool AutoEnableNewRules = false);
 
 internal sealed class WindowBehaviorMonitor : IDisposable
@@ -89,7 +89,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     internal bool Learning => _configuration.Learn;
     internal BehaviorSettings Status => new(_configuration.Learn, _entries
-        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule), !Supported(e))).ToArray(), _configuration.AutoEnableNewRules);
+        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule), !Supported(e),
+            e.Key == null ? null : _discovery.History.GetValueOrDefault(e.Key))).ToArray(), _configuration.AutoEnableNewRules);
 
     // 求解不等待下一次采样，也不额外查询进程或模拟前台事件。
     internal Dictionary<nint, WindowBehaviorHint>? LayoutHints(IReadOnlyList<WindowSnapshot> desktop)
