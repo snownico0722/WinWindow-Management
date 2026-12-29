@@ -35,6 +35,8 @@ internal static class WorkspacePriorityChecks
         VisibleWindow[] covers = [Visible(Window(1, new(0,0,564,660))), Visible(Window(2, new(708,0,1100,660)))];
         var anchors = memory.Bind([rear], _ => 10, 120);
         var sites = ReturnAccess.Compile(covers, [rear], context with { ReturnAnchors = anchors });
+        var buried = ReturnAccess.Compile([Visible(Window(1, area))], [rear], context with { ReturnAnchors = anchors });
+        check(buried.Length == 0, "a fully covered rear window has no exposed click or title site");
         var boxes = covers.Select(v => v.Window.VisualRect).ToArray();
         var other = boxes.Select(r => r with { X = r.X + 152 }).ToArray();
         check(sites.Length == 1 && ReturnAccess.Loss(sites, covers, boxes, [0,1]) == 0 &&

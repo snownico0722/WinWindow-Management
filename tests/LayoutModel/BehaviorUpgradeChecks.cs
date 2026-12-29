@@ -23,15 +23,19 @@ internal static class BehaviorUpgradeChecks
         Tick(1200, [b], BehaviorDeparture.Closed);
         check(Tick(12000, [b]).Count == 0 && observed.History.Count == 0,
             "source gone on first sight of a target does not establish a directed handoff");
+        var ab = new WindowBehaviorRule("learned-ab", "forward", a.App, [b.App]);
+        var ba = new WindowBehaviorRule("learned-ba", "return", b.App, [a.App]);
         Start(b);
         Tick(3200, [b], BehaviorDeparture.Minimized, auto: true);
-        check(Tick(13300, [b]).Count == 0 && observed.History.Values.Single() is { Unknown: 1, Recent: "" },
+        check(Tick(13300, [b]).Count == 0 && observed.Evidence(ab) is { Unknown: 1, Recent: "" },
             "automatic cleanup cannot teach itself or consume a valid opportunity");
         Start(b);
         Tick(3200, [b], BehaviorDeparture.Minimized);
         Tick(4000, [a, b with { Foreground = false }]);
-        check(Tick(14200, [a]).Count == 0 && observed.History.Values.Single().Recent == "r",
-            "restoring a manually dismissed source disqualifies it and supplies evidence for return");
+        // A 返回时 B 还在，建立了一次反向交接。下一帧丢失 B 但没有离开原因，只影响反向的未知计数。
+        check(Tick(14200, [a]).Count == 0 && observed.Evidence(ab) is { Unknown: 1, Recent: "r" } &&
+            observed.Evidence(ba) is { Unknown: 1, Recent: "" },
+            "a manual restore counts as a return while the reverse handoff has its own unknown outcome");
 
         for (int i = 0; i < 97; i++)
         {
@@ -67,6 +71,19 @@ internal static class BehaviorUpgradeChecks
             !new BehaviorHistory("mmmmc").Supports(WindowBehaviorAction.Close),
             "conflicting exit kinds cannot race a low-support alternative into execution");
 
+        int? TryLocal(BehaviorWindow target, bool ambiguous = false)
+        {
+            var sequence = new WindowBehaviorSequence(minimize);
+            var noDepartures = new Dictionary<int, BehaviorDeparture>();
+            sequence.Observe(0, 1000, [a], noDepartures, fit, true, true);
+            BehaviorWindow[] shown = ambiguous ? [back, back with { Id = 28 }, target] : [back, target];
+            sequence.Observe(1200, 2200, shown, noDepartures, fit, true, true);
+            return sequence.Observe(5000, 6000, [back, target], noDepartures, fit, true, true).Dismiss;
+        }
+        check(TryLocal(b) == a.Id && TryLocal(b with { ProcessStartedUtc = 1500 }) == null &&
+            TryLocal(b, ambiguous: true) == null && TryLocal(b with { Independent = false }) == null,
+            "local actions require the learned launch condition and an unambiguous independent handoff");
+
         observed.History.Clear();
         var same = b with { App = a.App };
         for (int i = 0; i < 2; i++)
@@ -74,7 +91,14 @@ internal static class BehaviorUpgradeChecks
             Start(same);
             Tick(3300, [a, same with { Foreground = false }]);
         }
-        Start(same);
+        observed.Reset();
+        BehaviorWindow[] prior = [a, same with { Foreground = false }];
+        Tick(0, prior);
+        check(observed.Preview(same, 900, prior) == null &&
+            observed.Preview(same, 1200, prior) is { Source: 17, Hint.ReturnSoon: > 0 } &&
+            !observed.Hints(same.Id).Any() && !observed.Changed,
+            "between samples, a known pair can inform geometry without committing a handoff");
+        Tick(1200, [back, same]);
         check(observed.Hints(same.Id).Single().Hint is { ExitSoon: 0, ReturnSoon: > 0, SharedUse: > 0 },
             "repeated same-program round trips give return and companion hints");
         Start(same with { Class = "other" });
@@ -107,7 +131,7 @@ internal static class BehaviorUpgradeChecks
         var gone = next with { Tick = 3000, Time = first.Time.AddMilliseconds(3000),
             Events = [new(a.Id, a.App, 1, "minimized", "winwindow", null)] };
         BehaviorReplay.Predict([first, next, gone], [], shadow);
-        check(shadow.History.Values.Single() is { Unknown: 1, Recent: "" },
+        check(shadow.Evidence(ab) is { Unknown: 1, Recent: "" },
             "sparse replay also excludes automated departures");
         var replayRule = new WindowBehaviorRule("demo", "demo", a.App, [b.App]);
         var interrupted = next with { Tick = 20000, Time = first.Time.AddMilliseconds(20000), Events = [] };

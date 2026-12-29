@@ -14,6 +14,22 @@ public sealed class IntentReferenceStore
     private int _prunedLogs;
     private string TimingPath => Path.Combine(_directory, "workspace-timing.json");
 
+    private string FitPath => Path.Combine(_directory, "parameter-fit.json");
+    internal FitHistory? ReadFit()
+    {
+        if (!Enabled) return null;
+        try { return ReadCandidate<FitHistory>(FitPath, LayoutRuleFile.Json); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    internal void SaveFit(FitHistory history)
+    {
+        if (!Enabled) return;
+        if (Placement.Writes is { } writes)
+            writes.Submit(FitPath, () => WriteCandidate(FitPath, history, LayoutRuleFile.Json));
+        else WriteCandidate(FitPath, history, LayoutRuleFile.Json);
+    }
+
     internal WorkspaceTimingProfile? ReadTiming()
     {
         try { return ReadCandidate<WorkspaceTimingProfile>(TimingPath, LayoutRuleFile.Json); }
@@ -224,6 +240,7 @@ public sealed class IntentReferenceStore
         File.Delete(ProfilePath + ".tmp");
         File.Delete(BehaviorFitsPath);
         File.Delete(TimingPath);
+        File.Delete(FitPath);
         Interlocked.Exchange(ref _prunedLogs, 0);
     }
 

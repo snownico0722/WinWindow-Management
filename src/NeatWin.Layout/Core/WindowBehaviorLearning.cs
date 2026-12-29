@@ -22,7 +22,7 @@ public sealed record WindowBehaviorRule(string Id, string Name, string SourceApp
     // Closing can end a task entirely, so a rule without timing evidence waits longer than minimization.
     internal int InitialDelay => DelayMilliseconds ?? (Action == WindowBehaviorAction.Close ? 4500 : 2000);
 
-    internal bool IsLocal => Id.StartsWith(WindowBehaviorRules.LearnedPrefix, StringComparison.Ordinal);
+    internal bool IsLocal => Id?.StartsWith(WindowBehaviorRules.LearnedPrefix, StringComparison.Ordinal) == true;
 
     internal string FitKey => $"{Id}|{SourceApp}|{string.Join(',', NextApps ?? [])}|{Action}|{RequireNewProcess}".ToLowerInvariant();
 
@@ -163,6 +163,26 @@ internal sealed class WindowBehaviorDiscovery
                 yield return (edge.Source.Id, hint);
     }
 
+    private static bool SameApp(BehaviorWindow a, BehaviorWindow b) => StringComparer.OrdinalIgnoreCase.Equals(a.App, b.App);
+
+    private Handoff Start(BehaviorWindow source, BehaviorWindow target, long tick, string? via = null)
+    {
+        bool fresh = target.ProcessStartedUtc >= _focusedUtc;
+        bool same = SameApp(source, target);
+        return new(source, target, tick, fresh, Key(source.App, target.App, fresh, via,
+            same ? source.Class : null, same ? target.Class : null), via == null);
+    }
+
+    // 自动布局常赶在定时采样前。只查询上一帧已见过的两扇窗，不提前确认交接或改写序列。
+    internal (int Source, WindowBehaviorHint Hint)? Preview(BehaviorWindow next, long tick, IEnumerable<BehaviorWindow> cached)
+    {
+        if (_foreground is not { Independent: true } old || !next.Independent || old.Id == next.Id ||
+            tick - _focusedAt < 1000 || (!SameApp(old, next) && cached.Count(w => SameApp(old, w)) != 1))
+            return null;
+        var edge = Start(old, next, tick);
+        return History.GetValueOrDefault(edge.Key)?.Hint() is { } hint ? (old.Id, hint) : null;
+    }
+
     internal void Correct(WindowBehaviorRule rule)
     {
         if (PatternKey(rule) is { } key) Count(key, 'r');
@@ -183,8 +203,7 @@ internal sealed class WindowBehaviorDiscovery
     {
         Changed = false;
         var foreground = windows.FirstOrDefault(window => window.Foreground);
-        bool Present(BehaviorWindow w) => windows.Any(item => item.Id == w.Id);
-        static bool SameApp(BehaviorWindow a, BehaviorWindow b) => StringComparer.OrdinalIgnoreCase.Equals(a.App, b.App);
+        bool Present(BehaviorWindow w) => windows.Any(item => item.Id == w.Id && item.Independent);
         var learned = new List<DiscoveredBehavior>();
         foreach (var p in _pending.ToArray())
         {
@@ -203,9 +222,9 @@ internal sealed class WindowBehaviorDiscovery
         Handoff? Update(Handoff? edge)
         {
             if (edge == null) return null;
-            if (foreground?.Id != edge.Target.Id)
+            if (foreground is not { Independent: true } || foreground.Id != edge.Target.Id)
             {
-                Count(edge, foreground?.Id == edge.Source.Id && Present(edge.Target)
+                Count(edge, foreground is { Independent: true } && foreground.Id == edge.Source.Id && Present(edge.Target)
                     ? tick - edge.Tick >= 1000 ? 's' : 'r' : '?');
                 return null;
             }
@@ -222,14 +241,6 @@ internal sealed class WindowBehaviorDiscovery
             return null;
         }
 
-        Handoff Start(BehaviorWindow source, BehaviorWindow target, string? via = null)
-        {
-            bool fresh = target.ProcessStartedUtc >= _focusedUtc;
-            bool same = SameApp(source, target);
-            return new(source, target, tick, fresh, Key(source.App, target.App, fresh, via,
-                same ? source.Class : null, same ? target.Class : null), via == null);
-        }
-
         // 先结算上一轮。切换当帧旧窗已经离开，可能只是下层露出，不能发明一次交接。
         var previous = _handoff;
         _chain = Update(_chain);
@@ -240,10 +251,10 @@ internal sealed class WindowBehaviorDiscovery
             {
                 if (tick - _focusedAt >= 1000 &&
                     (SameApp(old, next) || windows.Count(w => SameApp(old, w)) == 1))
-                    _handoff = Start(old, next);
+                    _handoff = Start(old, next, tick);
                 if (previous != null && previous.Target.Id == old.Id && previous.Source.Id != next.Id &&
                     tick - previous.Tick <= 10_000 && Present(previous.Source))
-                    _chain = Start(previous.Source, next, old.App);
+                    _chain = Start(previous.Source, next, tick, old.App);
             }
             _foreground = foreground;
             _focusedAt = tick;
@@ -347,14 +358,20 @@ internal sealed class WindowBehaviorSequence(WindowBehaviorRule rule)
         if (sourceForeground && foreground!.Id == _source.Id && _target is null)
             _sourceTick = tick;
 
+        // 本机只在独立窗之间学习。交接时有多个源实例，即使稍后只剩一扇也不再推断退出。
+        if (rule.IsLocal && !sourceForeground && (!foreground.Independent || !_source.Independent ||
+            windows.Any(w => rule.MatchesSource(w.App) && (w.Id != _source.Id || !w.Independent))))
+        {
+            ClearVisit();
+            return new();
+        }
         if (_target is null && !sourceForeground)
         {
             // 本机采样将已有进程与新进程分开，不能把旧进程学成的规则放宽到所有新进程。
             // 同一帧切换并离开也不能给导入规则贡献一个零延迟样本。
             bool fresh = foreground.ProcessStartedUtc >= _sourceUtc;
             if (tick - _visitStarted < 1000 || !windows.Any(w => w.Id == _source.Id) ||
-                (rule.RequireNewProcess || rule.IsLocal) && fresh != rule.RequireNewProcess ||
-                rule.IsLocal && (!_source.Independent || !foreground.Independent))
+                (rule.RequireNewProcess || rule.IsLocal) && fresh != rule.RequireNewProcess)
             {
                 ClearVisit();
                 return new();

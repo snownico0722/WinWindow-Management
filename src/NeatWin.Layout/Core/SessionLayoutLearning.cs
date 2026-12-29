@@ -1,11 +1,18 @@
 namespace NeatWin.Core;
 
-// 只保留一轮可归因的请求和少量匿名投票。录制开关不影响本机学习，也不因学习而开启写盘。
+// 现场和角色只在会话内使用。跨会话只保存预设参数相对中性对照的匿名胜负。
 internal sealed class SessionLayoutLearning
 {
     internal sealed record Trial(int Epoch, string Request, string Event, DateTimeOffset Verified, int Main,
         RectI Before, RectI Applied, RectI Area, uint Dpi, int Peer, RectI PeerRect, string? MainUse,
-        string? PeerUse, RectI[]? Alternatives, Dictionary<int, RectI> Desktop);
+        string? PeerUse, RectI[]? Alternatives, Dictionary<int, RectI> Desktop, PlannedGroup? FitGroup);
+    private readonly LocalParameterFit _fit = new();
+    internal Action<FitHistory>? Save { get; set; }
+    internal void Load(FitHistory? history)
+    {
+        _fit.Load(history, DateTimeOffset.UtcNow);
+        Rebuild();
+    }
 
     private sealed record Vote(string Event, string Cost, int Direction, int Main, int Peer,
         string? First = null, string? Second = null, double? Depth = null);
@@ -22,6 +29,7 @@ internal sealed class SessionLayoutLearning
         _epoch++;
         Next(null);
         _votes.Clear();
+        _fit.Load(null, default);
         _scenes = [];
         _pairs = [];
     }
@@ -79,7 +87,8 @@ internal sealed class SessionLayoutLearning
         _ready = new(_epoch, run.RequestId, signals.DecisionKind == "Opening" ? "opening" : "ongoing",
             actual.Time, main, before.Rect, front.Rect, front.WorkArea, front.Dpi, peer?.Id ?? 0, peer?.Rect ?? default,
             signals.InstanceUses?.GetValueOrDefault(main), signals.InstanceUses?.GetValueOrDefault(peer?.Id ?? 0), alternatives,
-            actual.Windows.Where(w => w.Manageable && !w.LocalSurface).ToDictionary(w => w.Id, w => w.Rect));
+            actual.Windows.Where(w => w.Manageable && !w.LocalSurface).ToDictionary(w => w.Id, w => w.Rect),
+            run.Groups.FirstOrDefault(g => g.Ids.Contains(main) && g.Portfolio?.Ballots.FirstOrDefault()?.Components != null));
     }
 
     // 在用户接手时消费一次。后续松手辅助可能先于稳定回执到达，不能拿它替换用户开始拖动时的现场。
@@ -107,10 +116,16 @@ internal sealed class SessionLayoutLearning
             if (!trial.Desktop.TryGetValue(w.Id, out var rect) || !WindowStateRules.Near(rect, w.Rect)) return;
             visible++;
         }
-        if (visible != trial.Desktop.Count) return;
+        if (visible != trial.Desktop.Count || settled.Windows.Count(w => w.Manageable && !w.LocalSurface) != visible ||
+            settled.Windows.Any(w => w.Manageable && !w.LocalSurface && w.Id != trial.Main &&
+                (!trial.Desktop.TryGetValue(w.Id, out var r) || !WindowStateRules.Near(r, w.Rect)))) return;
 
         int count = _votes.Count;
-        void Cost(string cost, int direction) => _votes.Add(new(trial.Event, cost, direction, trial.Main, trial.Peer));
+        // 只有不含价格分解的旧回执沿用会话方向票，和新画像不叠乘。
+        void Cost(string cost, int direction)
+        {
+            if (trial.FitGroup == null) _votes.Add(new(trial.Event, cost, direction, trial.Main, trial.Peer));
+        }
         if (trial.Alternatives != null)
         {
             if (edit.AfterRequest != null) return;
@@ -140,6 +155,9 @@ internal sealed class SessionLayoutLearning
             }
         }
 
+        bool fitted = trial.FitGroup != null && _fit.Observe(trial.Event, settled.Time, trial.FitGroup, trial.Main, edit.End);
+        if (fitted) Save?.Invoke(_fit.Snapshot());
+
         // 角色方向只认拖动前就成立、到稳定时仍未移动的搭档。单纯撤销系统摆放不教学偏好。
         if (eligible.HasFlag(HabitAxes.Position) && trial.Peer != 0 && !LayoutHabits.HasLinkedReversal(edit) &&
             edit.StartUsage is { } use && use.SupportsPair(trial.Main, trial.Peer) &&
@@ -158,7 +176,7 @@ internal sealed class SessionLayoutLearning
                     reverse ? trial.Main : trial.Peer, reverse ? second : first, reverse ? first : second,
                     edit.End.HorizontalOverlapRatio(trial.PeerRect)));
         }
-        if (_votes.Count == count) return;
+        if (_votes.Count == count && !fitted) return;
         if (_votes.Count > 64) _votes.RemoveRange(0, _votes.Count - 64);
         Rebuild();
     }
@@ -173,7 +191,7 @@ internal sealed class SessionLayoutLearning
         {
             // 会话样本未经跨天回放，限制在一档轻微修正，暂停或清空本机学习后即失效。
             double Weight(string axis) => Math.Pow(1.20, Direction(_votes.Where(v => v.Event == kind && v.Cost == axis).TakeLast(8).ToArray()));
-            var weights = new SceneWeights(Intervention: Weight("Intervention"), Continuity: Weight("Continuity"), Reflow: Weight("Reflow"));
+            var weights = _fit.Best(kind) ?? new SceneWeights(Intervention: Weight("Intervention"), Continuity: Weight("Continuity"), Reflow: Weight("Reflow"));
             if (weights != new SceneWeights()) scenes.Add(new("session-" + kind, "workspace", Weights: weights, WorkspaceEvent: kind));
         }
         _scenes = scenes.ToArray();

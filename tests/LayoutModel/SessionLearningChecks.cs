@@ -11,6 +11,34 @@ internal static class SessionLearningChecks
         var peer = new RectI(110, 45, 780, 980);
         var shifted = origin with { X = 520 };
         var manual = origin with { X = 975 };
+        var fit = new LocalParameterFit();
+        var at = DateTimeOffset.UnixEpoch;
+        PlannedGroup Prices(double cost, bool applied = false)
+        {
+            var prices = new SceneWeights(Intervention: 1 / 1.2);
+            var threshold = applied ? .12 : .1;
+            var selectKeep = cost >= 1 - threshold;
+            SolverBallot[] rows = [
+                new([0], [0], ["keep"], true, false, 1) { Components = new(0,0,0,0,1,0,0,0) },
+                new([1], [0], ["move"], true, !selectKeep, cost)
+                    { Components = new(0,0,0,0,cost,0,0,0), Threshold = threshold }];
+            return new([1], selectKeep ? "keep" : "move", 0, [], Portfolio: new SolverPortfolio("single",
+                [[origin.X, origin.Y, origin.Width, origin.Height],[shifted.X, shifted.Y, shifted.Width, shifted.Height]],
+                rows, new(), selectKeep ? 0 : 1, selectKeep ? 0 : 1, 0, null) { Applied = applied ? prices : null });
+        }
+        check(!fit.Observe("opening", at, Prices(.5), 1, origin) &&
+            !fit.Observe("opening", at, Prices(.89), 1, manual), "no vote for identical decisions or unsupported manual choices");
+        for (int i = 0; i < 3; i++) fit.Observe("ongoing", at.AddMinutes(i), Prices(.89), 1, origin);
+        check(fit.Best("ongoing") == null, "profile needs a separate confirmation");
+        fit.Observe("ongoing", at.AddMinutes(4), Prices(.89), 1, origin);
+        var copy = new LocalParameterFit();
+        copy.Load(fit.Snapshot(), at.AddDays(1));
+        check(copy.Best("ongoing") is { Intervention: < 1 } && copy.Best("opening") == null,
+            "bounded anonymous votes survive restart and keep event scopes separate");
+        copy.Observe("ongoing", at.AddDays(2), Prices(.89, true), 1, shifted);
+        check(copy.Best("ongoing") == null, "active prices are reversed before comparison, fresh contradiction retires a profile");
+        copy.Load(fit.Snapshot(), at.AddDays(31));
+        check(copy.Best("ongoing") == null, "stale ballots expire");
         int serial = 0;
         void Adjust(RectI end, bool keep = false, string kind = "Switch", string? invalid = null, bool same = false)
         {

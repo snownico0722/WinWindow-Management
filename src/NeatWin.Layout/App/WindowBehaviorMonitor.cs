@@ -90,20 +90,30 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     internal BehaviorSettings Status => new(_configuration.Learn, _entries
         .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule), !Supported(e))).ToArray(), _configuration.AutoEnableNewRules);
 
-    // 只复用最近一次完整交接。求解不等待采样，也不额外查询进程或模拟前台事件。
+    // 求解不等待下一次采样，也不额外查询进程或模拟前台事件。
     internal Dictionary<nint, WindowBehaviorHint>? LayoutHints(IReadOnlyList<WindowSnapshot> desktop)
     {
-        if (!_configuration.Learn || _discovery.History.Count == 0 || Environment.TickCount64 - _lastSample > 1500 ||
+        long tick = Environment.TickCount64;
+        if (!_configuration.Learn || _discovery.History.Count == 0 || tick - _lastSample > 1500 ||
             desktop.FirstOrDefault(w => w.IsForeground) is not { } front) return null;
         int id = _recorder.Identity.Id(front);
-        if (!_previous.TryGetValue(id, out var target) || !target.Behavior.Foreground ||
+        if (!_previous.TryGetValue(id, out var target) || !Independent(front) ||
             target.Window.Handle != front.Handle || target.Window.ProcessId != front.ProcessId) return null;
 
         Dictionary<nint, WindowBehaviorHint>? result = null;
-        foreach (var (source, hint) in _discovery.Hints(id))
+        void Add(int source, WindowBehaviorHint hint)
+        {
             if (_previous.TryGetValue(source, out var item) && desktop.Any(w => w.Handle == item.Window.Handle &&
-                w.ProcessId == item.Window.ProcessId && !w.IsForeground && _recorder.Identity.Id(w) == source))
+                w.ProcessId == item.Window.ProcessId && !w.IsForeground && Independent(w) && _recorder.Identity.Id(w) == source))
                 (result ??= [])[item.Window.Handle] = hint;
+        }
+
+        if (target.Behavior.Foreground)
+        {
+            foreach (var (source, hint) in _discovery.Hints(id)) Add(source, hint);
+        }
+        else if (_discovery.Preview(target.Behavior, tick, _previous.Values.Select(w => w.Behavior)) is { } preview)
+            Add(preview.Source, preview.Hint);
         return result;
     }
 
@@ -445,6 +455,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             new(w.Behavior.Id, w.Behavior.App, w.Behavior.ProcessStartedUtc, type, cause, rule, w.Class, w.Behavior.Independent);
     }
 
+    private static bool Independent(WindowSnapshot window) =>
+        window.Owner == 0 && window.LocalRoot == 0 && !window.IsTransientMenu && !window.IsPassiveBrowserTool;
+
     private Dictionary<int, Observed> Capture(out Guid desktopId)
     {
         var captured = _windows.CaptureCoalesced();
@@ -465,8 +478,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             }
             var id = _recorder.Identity.Id(window);
             var windowClass = _previous.GetValueOrDefault(id)?.Class ?? ClassName(window.Handle);
-            var item = new BehaviorWindow(id, process.App, process.Started, window.IsForeground, windowClass,
-                window.Owner == 0 && window.LocalRoot == 0 && !window.IsTransientMenu && !window.IsPassiveBrowserTool);
+            var item = new BehaviorWindow(id, process.App, process.Started, window.IsForeground, windowClass, Independent(window));
             observed[id] = new(window, item, windowClass);
         }
         return observed;

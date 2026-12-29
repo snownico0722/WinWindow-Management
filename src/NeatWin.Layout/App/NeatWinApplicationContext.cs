@@ -373,6 +373,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             if (!value.UseReference) SaveWorkspaceTiming();
             _referenceStore.SetEnabled(value.UseReference);
             _recorder.SessionLearning.Reset();
+            if (value.UseReference) _recorder.SessionLearning.Load(_referenceStore.ReadFit());
             _returnMemory.Clear();
             _useTimingPersonalization = value.UseReference;
             if (value.UseReference && AutomaticLayoutPolicy.UsesFullPlanner(value.Mode))

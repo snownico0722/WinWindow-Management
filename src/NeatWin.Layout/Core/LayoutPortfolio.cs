@@ -1,7 +1,12 @@
 namespace NeatWin.Core;
 
 // 矩形和整桌提案分别去重。即使两个算法交出同一份坐标，仍保留两个来源；窗口下标始终对应组内 Ids。
-public sealed record SolverBallot(int[] Frames, int[] Order, string[] Sources, bool Feasible, bool Eligible, double? Rank);
+public sealed record SolverBallot(int[] Frames, int[] Order, string[] Sources, bool Feasible, bool Eligible, double? Rank)
+{
+    // 引用本轮已有分解，仅供实时纠正时复算。录制文件沿用原格式。
+    internal TaskCostBreakdown? Components { get; init; }
+    internal double Threshold { get; init; }
+}
 public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverBallot[] Ballots,
     Dictionary<string, int> Representatives, int WithoutReputation, int Selected, double MaximumSpread,
     IntentAlternative[]? Hypotheses)
@@ -9,6 +14,8 @@ public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverB
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ContinuationDecision? Continuation { get; init; }
     public SolverSearchTrace? Search { get; init; }
+    internal SceneWeights? Applied { get; init; }
+    internal bool SuppressFit { get; init; }
 }
 public sealed record SolverSearchTrace(int Offers, int Unique, int Scored, int GenerationPasses,
     string CompletionStop, string Continuation, int ContinuationCandidates, IReadOnlyDictionary<string, int> Rejected);
@@ -45,6 +52,8 @@ internal static partial class IntentLayoutPlanner
             internal readonly HashSet<string> Sources = [];
             internal double? Rank;
             internal bool Eligible;
+            internal TaskCostBreakdown? Components;
+            internal double Threshold;
         }
         private readonly Dictionary<Candidate, int> _ids = new(SameGeometry);
         private readonly List<Entry> _entries = [];
@@ -70,12 +79,17 @@ internal static partial class IntentLayoutPlanner
             return fresh;
         }
 
-        internal void Scored(Candidate c, double rank, bool eligible)
+        internal void Scored(Candidate c, double rank, bool eligible, TaskCostBreakdown? cost = null, double threshold = 0)
         {
             _scored++;
             Intern(c);
             var e = _entries[_ids[c]];
-            e.Rank = Math.Min(e.Rank ?? double.PositiveInfinity, rank);
+            if (e.Rank == null || rank < e.Rank)
+            {
+                e.Rank = rank;
+                e.Components = cost;
+                e.Threshold = threshold;
+            }
             e.Eligible |= eligible;
         }
 
@@ -155,7 +169,7 @@ internal static partial class IntentLayoutPlanner
                 return id;
             }
             var ballots = _entries.Select(e => new SolverBallot(e.Candidate.Rects.Select(Intern).ToArray(), e.Candidate.Order,
-                e.Sources.ToArray(), e.Rank.HasValue, e.Eligible, e.Rank)).ToArray();
+                e.Sources.ToArray(), e.Rank.HasValue, e.Eligible, e.Rank) { Components = e.Components, Threshold = e.Threshold }).ToArray();
             return (selected == original ? best : _entries[selected].Candidate,
                 new SolverPortfolio(context, rectangles.ToArray(), ballots, reps, original, selected, maxSpread, hypotheses)
                     { Continuation = future, Search = audits == null ? null : new(_offers, _entries.Count, _scored,

@@ -151,6 +151,8 @@ internal sealed partial class RecorderSession : IDisposable
     internal RecorderSession(IntentReferenceStore store, bool recordingEnabled)
     {
         _store = store;
+        SessionLearning.Load(store.ReadFit());
+        SessionLearning.Save = store.SaveFit;
         _activity = new(store.Placement);
         _paused = !recordingEnabled;
         var directoryBytes = System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(store.DirectoryPath).ToUpperInvariant());

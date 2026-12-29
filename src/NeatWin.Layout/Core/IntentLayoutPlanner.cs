@@ -313,7 +313,7 @@ internal static partial class IntentLayoutPlanner
                     r.Intersect(area).Area < r.Area * .90 || r.Top < area.Top || r.Bottom > area.Bottom);
                 var audits = new List<LayoutCandidateTrace>() { new("keep", baseline, null, baselineBreakdown) };
                 portfolio.Offer(best);
-                portfolio.Scored(best, baseline, false);
+                portfolio.Scored(best, baseline, false, baselineBreakdown);
                 double minimumThreshold = baseThreshold / (groupContext.InterventionWeight(false) * (weights?.Intervention ?? 1));
                 HashSet<RectI>? localTargets = localPlacement >= 0 ? [original[localPlacement]] : null;
                 int gestureIndex = Array.FindIndex(group, v => v.Window.Handle == groupContext.GestureAnchor);
@@ -631,7 +631,7 @@ internal static partial class IntentLayoutPlanner
                         axis.Matches(candidate.Rects[Array.FindIndex(group, v => v.Window.Handle == axis.Window)]));
                     double rank = score + (centerTieCost ?? 0) - (matchesShadowRank ? baseThreshold * .5 : 0);
                     minimumThreshold = Math.Min(minimumThreshold, threshold);
-                    if (breakdown.Feedback == 0) portfolio.Scored(candidate, rank, score < baseline - threshold);
+                    if (breakdown.Feedback == 0) portfolio.Scored(candidate, rank, score < baseline - threshold, breakdown, threshold);
                     // 动作代价已计入总分。仅在真正平局时偏向少动，不用介入门槛为删减再次让分。
                     bool sameBenefit = hold != null && candidate.Kind == "retain-existing-edges" &&
                         groupContext.IsWorkspaceObservation && candidate.Order.SequenceEqual(best.Order) &&
@@ -666,6 +666,11 @@ internal static partial class IntentLayoutPlanner
                         groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
                         continuation, continuationBudget: .25 * tieBudget,
                         audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
+                    decision.Portfolio = decision.Portfolio with
+                    {
+                        Applied = weights,
+                        SuppressFit = scene?.Settings is { Id: not ("session-opening" or "session-ongoing") } || needsRescue,
+                    };
                     best = decision.Chosen;
                     for (var i = 0; i < group.Length; i++)
                     {

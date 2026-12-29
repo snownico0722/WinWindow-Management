@@ -87,7 +87,7 @@ internal sealed record ReturnAccess(WindowSnapshot Window, int Index, RectI Site
                 if (other.ZOrder < w.ZOrder && !other.IsLocalTo(w))
                     pieces = RectRegion.Subtract(pieces, other.VisualRect, 128);
             var site = pieces.Where(q => !q.IsEmpty && (hit ? PointerAim.Contains(q, anchor!.Click!.Value) :
-                q.Width >= scale * 2 && q.Height >= scale * .65)).MaxBy(q => q.Area);
+                q.Width >= scale * 2 && q.Height >= scale * .65)).DefaultIfEmpty().MaxBy(q => q.Area);
             if (site.IsEmpty && anchor?.Placed == null) continue;
             double weight = hit ? .65 + .35 * anchor!.Hits : .25 + .55 * (habit?.ReturnSoon ?? 0);
             result.Add(new(w, Array.FindIndex(group, v => v.Window.Handle == w.Handle), site, anchor?.Placed, weight));
