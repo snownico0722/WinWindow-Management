@@ -57,8 +57,6 @@ internal static class PairWidthProjection
 
 internal static partial class IntentLayoutPlanner
 {
-    private const double PreferredPairWidthSum = 1.30;
-
     private static TaskEvidence? HorizontalReadingPair(VisibleWindow[] group, TaskEvidence[] relations,
         AttentionTarget[]? goals, TaskLayoutContext context)
     {
@@ -102,12 +100,12 @@ internal static partial class IntentLayoutPlanner
         if (pair == null) return 0;
         var a = frames[pair.First].Intersect(area);
         var b = frames[pair.Second].Intersect(area);
-        double shared = Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left));
-        double covered = (a.Width + b.Width - shared) / area.Width;
-        double widthSum = (a.Width + b.Width) / (double)area.Width;
-        // 半屏后的整窗也不能靠重叠宽度凑满屏。130% 以上逐渐加价，固定尺寸和真实阅读需求仍可胜出。
-        return 2 * (1 - covered) + .5 * (1 - a.VerticalOverlapRatio(b)) +
-            3 * Math.Max(0, widthSum - PreferredPairWidthSum);
+        var shared = a.Intersect(b);
+        // 只有争用同一块屏幕才有横向损失。上下两行、两侧空白都不构成扩窗需求。
+        if (shared.IsEmpty) return 0;
+        // 按失去的横向空间计价。分母只取工作区宽度，增大外框不能稀释遮挡。
+        double overlap = shared.Width / (double)area.Width;
+        return 2 * overlap * a.VerticalOverlapRatio(b);
     }
 
     private static void AddPairProjections(List<Candidate> candidates, VisibleWindow[] group, RectI[] original,
@@ -140,18 +138,18 @@ internal static partial class IntentLayoutPlanner
             Propose(true, -Math.Min(allowance, Math.Min(goals[left].Width, goals[right].Width) - 1));
         if (horizontalPair == null) return;
 
-        // 单独比较铺满两侧的水平方案。使用事前工作尺寸，避免其它候选先分摊的宽度抹掉真实需求。
+        // 用事前工作尺寸分配紧缺宽度。还有余量时够用即可，不按比例把空白强行摊给两窗。
         var leftSlot = Slot(left, true, true);
         var rightSlot = Slot(right, true, true);
-        Fill(0);
+        Share(0);
         if (context.Preferences.ProtectWindowEdges ||
             context.WindowHints?.Any(h => (h.Handle == group[left].Window.Handle || h.Handle == group[right].Window.Handle) &&
                 (h.ProtectPeriphery || h.ProtectedRegions is { Length: > 0 })) == true) return;
         int needed = Math.Max(0, leftSlot.MinimumWidth + rightSlot.MinimumWidth - area.Width);
         int desired = Math.Max(0, leftSlot.PreferredWidth + rightSlot.PreferredWidth - area.Width);
-        int overlap = Math.Max(needed, Math.Min(desired, (int)Math.Floor(area.Width * (PreferredPairWidthSum - 1))));
+        int overlap = Math.Max(needed, desired);
         if (preference?.Overlap != null) overlap = Math.Min(overlap, allowance);
-        if (overlap > 0) Fill(overlap);
+        if (overlap > 0) Share(overlap);
 
         // 刚改过的宽度本轮视为已知量。先把剩余预算交给搭档，避免求出一个违反手势的分界后整案被废弃。
         bool CanResizeWidth(int i) => goals[i].Movable && goals[i].Resizable &&
@@ -171,33 +169,24 @@ internal static partial class IntentLayoutPlanner
             return new(original[i].X, Math.Clamp(target, Math.Min(floor, area.Width), area.Width), floor, g.Movable, resistance);
         }
 
-        void Fill(int overlap)
+        void Share(int overlap)
         {
-            int spare = area.Width + overlap - leftSlot.PreferredWidth - rightSlot.PreferredWidth;
-            var l = leftSlot;
-            var r = rightSlot;
-            if (spare > 0)
-            {
-                // 用剩余空间补足可伸展的工作面；需求不对称时沿用各自的宽度比例。
-                int leftShare = !CanResizeWidth(left) ? 0 : !CanResizeWidth(right) ? spare :
-                    (int)Math.Round(spare * (double)l.PreferredWidth / (l.PreferredWidth + r.PreferredWidth));
-                if (CanResizeWidth(left)) l = l with { PreferredWidth = l.PreferredWidth + leftShare };
-                if (CanResizeWidth(right)) r = r with { PreferredWidth = r.PreferredWidth + spare - leftShare };
-            }
-            Offer(l, r, -overlap, "horizontal-reading-pair");
+            Offer(leftSlot, rightSlot, -overlap, "horizontal-reading-pair");
             // 完整分宽也要能保住其中一扇的原框。直接求另一扇的剩余空间，
             // 否则当共同移动不可行时，后面的逐轴删减根本没有可用的起点。
             if (CanResizeWidth(right))
             {
                 int x = original[left].Right - overlap;
-                if (x >= area.Left && area.Right - x >= r.MinimumWidth && overlap < Math.Min(original[left].Width, area.Right - x))
-                    WithNeighbourFixed(right, x, area.Right - x);
+                int width = Math.Min(area.Right - x, rightSlot.PreferredWidth);
+                if (x >= area.Left && width >= rightSlot.MinimumWidth && overlap < Math.Min(original[left].Width, width))
+                    WithNeighbourFixed(right, x, width);
             }
             if (CanResizeWidth(left))
             {
-                int width = original[right].Left + overlap - area.Left;
-                if (width <= area.Width && width >= l.MinimumWidth && overlap < Math.Min(original[right].Width, width))
-                    WithNeighbourFixed(left, area.Left, width);
+                int end = original[right].Left + overlap;
+                int width = Math.Min(end - area.Left, leftSlot.PreferredWidth);
+                if (end <= area.Right && width >= leftSlot.MinimumWidth && overlap < Math.Min(original[right].Width, width))
+                    WithNeighbourFixed(left, end - width, width);
             }
         }
 

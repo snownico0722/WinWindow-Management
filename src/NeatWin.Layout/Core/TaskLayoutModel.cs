@@ -102,8 +102,14 @@ internal static partial class IntentLayoutPlanner
                 other.VisibleRatio is >= .15 and <= .52 && overlapRatio >= .40;
             return freshlyOccludedActivePeer || coVisible * TaskAffinity(primary.Window, other.Window, context) * activity >= .35;
         }
-        var passive = context.WindowHints?.Where(h => h.MediaCompanion && !h.Anchor && h.Handle != mainHandle &&
-            members.Contains(h.Handle) && CanJoin(h.Handle)).Take(2).ToArray();
+        // 兼看窗不一定有鼠标输入。只有当前已经露出、与主窗分处两侧且互相遮挡时，
+        // 才允许直接的观看证据补足输入。多个可能的搭档仍保留歧义。
+        bool VisibleBesideMain(nint handle) => main != null && windows.Any(v => v.Window.Handle == handle &&
+            v.Window.IsManageable && !v.Window.IsTopmost && v.VisibleRatio >= .35 &&
+            OverlappingColumns(main.Window, v.Window));
+        var passive = context.WindowHints?.Where(h => !h.Anchor && h.Handle != mainHandle && members.Contains(h.Handle) &&
+            (h.MediaCompanion && CanJoin(h.Handle) ||
+             (h.MediaCompanion || h.PassiveVisual) && VisibleBesideMain(h.Handle))).Take(2).ToArray();
         if (mainHandle != 0 && members.Contains(mainHandle) && passive is { Length: 1 })
             return context with { Focus = new(mainHandle, passive[0].Handle, 0, "visible-media-pair") };
         return context;
@@ -119,10 +125,22 @@ internal static partial class IntentLayoutPlanner
             ? first.Intersect(second) : default;
     }
 
+    internal static bool OverlappingColumns(WindowSnapshot first, WindowSnapshot second)
+    {
+        var area = first.WorkArea;
+        var a = first.VisualRect;
+        var b = second.VisualRect;
+        return second.WorkArea == area &&
+            AttentionLayout.HorizontalSide(a, area) * AttentionLayout.HorizontalSide(b, area) < 0 &&
+            !InnerEdgeOverlap(a, b).IsEmpty;
+    }
+
     // Off-screen pixels must never earn visible-information utility.
     internal static OcclusionMetrics.Exposure ScreenExposure(RectI rect, IEnumerable<RectI> occluders,
         RectI area, uint dpi, double[]? cellWeights = null, MouseHabitProfile? mouse = null, PointI? pointer = null)
     {
+        if (rect.Left >= area.Left && rect.Top >= area.Top && rect.Right <= area.Right && rect.Bottom <= area.Bottom)
+            return OcclusionMetrics.Measure(rect, occluders, dpi, cellWeights, mouse, pointer);
         var blockers = occluders.ToList();
         if (rect.Left < area.Left) blockers.Add(RectI.FromEdges(rect.Left, rect.Top, area.Left, rect.Bottom));
         if (rect.Right > area.Right) blockers.Add(RectI.FromEdges(area.Right, rect.Top, rect.Right, rect.Bottom));
@@ -131,18 +149,22 @@ internal static partial class IntentLayoutPlanner
         return OcclusionMetrics.Measure(rect, blockers, dpi, cellWeights, mouse, pointer);
     }
 
-    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context)
+    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context, bool balance = false)
     {
         var profile = context.Preferences;
         // Keep a fully on-screen current input surface inside its display. The facing
         // edges can still overlap, and an explicit arrangement can use peripheral bleed.
         if (!context.ExplicitArrange && context.Focus?.Main == window.Handle && context.Attention != null &&
             window.WorkArea.Intersect(window.VisualRect) == window.VisualRect) return (0, 0);
-        if (!profile.AllowPeripheralBleed || profile.ProtectWindowEdges || context.WindowHints?.Any(h => h.Handle == window.Handle && h.ProtectPeriphery) == true)
+        if (!context.AllowsOuterEdge(window))
             return (0, 0);
         var display = context.Displays?.FirstOrDefault(d => d.Monitor == window.MonitorHandle && d.WorkArea == window.WorkArea);
         if (display is null) return (0, 0);
-        var amount = (int)Math.Round(Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
+        // 旧 Bleed 配置限制普通候选的小幅外伸。只有经两种层序验证的后台平移可按
+        // 实际工作宽度另算出屏空间。两种路径都不越过任务栏、相邻显示区域或受保护的边。
+        var amount = balance
+            ? Math.Max(0, window.VisualRect.Width - AttentionLayout.RequiredDragWidth(window.Dpi))
+            : (int)Math.Round(Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
         var left = display.WorkArea.Left == display.Bounds.Left ? amount : 0;
         var right = display.WorkArea.Right == display.Bounds.Right ? amount : 0;
         foreach (var other in context.Displays!.Where(d => d.Monitor != display.Monitor))
@@ -170,7 +192,7 @@ internal static partial class IntentLayoutPlanner
     private static bool TaskSafe(VisibleWindow[] windows, RectI[] original, Candidate candidate,
         RectI area, TidyOptions options, TaskLayoutContext context, WindowSnapshot[]? obstacles = null,
         OcclusionMetrics.Exposure[]? beforeExposure = null, AttentionTarget[]? goals = null, WindowLayoutObjective[]? objectives = null,
-        (int Width, int Height)[]? sizeFloors = null)
+        (int Width, int Height)[]? sizeFloors = null, LateralRelief? relief = null)
     {
         if (context.IsWorkspaceObservation && !context.ExplicitArrange && context.GestureAnchor == 0 &&
             context.Focus is { OpeningResidentLeft: null } orderedFocus && goals != null)
@@ -195,6 +217,9 @@ internal static partial class IntentLayoutPlanner
             var window = windows[i].Window; var a = original[i]; var b = candidate.Rects[i];
             // 松手后的快照已经包含用户亲自改出的大小。普通自动候选不能再把铺满工作区的外框改成分栏。
             if (a != b && context.HoldsWorkAreaFrame(window)) return false;
+            // 桌面还有第三扇窗时，搭档可能重新配对。没有入选搭档也不能让刚摆好的窗替另一组让路。
+            if (GesturePlacement.FollowsPeerEdit(context, window.Handle) &&
+                (a != b || Array.IndexOf(candidate.Order, i) != i)) return false;
             bool gestureEndpoint = context.AllowsReleaseFrame(window, b);
             var content = objectives == null ? MeasuredContent(window, context) : objectives[i].Content;
             // 只保护用户刚选的半屏。另一扇窗获得焦点或也被拖回同一侧，不能授权把前一扇当成分栏的牺牲品。
@@ -228,7 +253,7 @@ internal static partial class IntentLayoutPlanner
                 !goals[i].Resizable && !gestureEndpoint && (a.Width != b.Width || a.Height != b.Height) &&
                 !(candidate.Kind == "refined" && content != null))) return false;
             if (window.Handle == context.GestureAnchor && a != b && !gestureEndpoint) return false;
-            var bleed = BleedBudget(window, context);
+            var bleed = BleedBudget(window, context, i == relief?.BalancedPeer);
             // A fixed/resize-disabled window larger than the work area cannot fit entirely.
             // Only the explicit rescue candidate may retain that unavoidable overflow; it must
             // equal the bounded rescue target and cannot resize the window or invent more area.
@@ -236,7 +261,8 @@ internal static partial class IntentLayoutPlanner
                 (!window.IsResizable || !context.Preferences.AllowUsefulResize) &&
                 (a.Width > area.Width || a.Height > area.Height) &&
                 b == Fit(a, window, options, allowResize: false);
-            if (!IntentEvidence.IsValidRect(b) || ((b != a || options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
+            // 允许原样保留已核验的搭档外缘。新增的横向出屏许可只随核过的原始提案生效。
+            if (!IntentEvidence.IsValidRect(b) || ((b != a || i != relief?.Stationary && options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
                 (b.Left < area.Left - bleed.Left || b.Right > area.Right + bleed.Right ||
                  b.Top < area.Top || b.Bottom > area.Bottom))) return false;
             if (window.IsTopmost && b != a) return false;
@@ -296,9 +322,19 @@ internal static partial class IntentLayoutPlanner
                 if ((shrinksReadableArea && !revealsSubstantialContent) ||
                     afterFocusVisible + .05 < Math.Min(centerFloor, beforeFocusVisible)) return false;
             }
-            if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
-            var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
-            if (after.AccessWidth + 1 < access && after.UsefulWidth < Math.Min(200 * window.Dpi / 96.0, previous[i].UsefulWidth)) return false;
+            // 手动整理会枚举整张桌面。无使用证据、露出不足普通工作集门槛且连一个
+            // 可点击入口都不够的后台残边，不能单独否决两栏让位。保护区仍由整桌复核。
+            bool idleEdge = relief != null && context.ExplicitArrange && b == a && i != relief.Stationary &&
+                goals?[i].Role == AttentionRole.Background && windows[i].VisibleRatio < new VisibilityOptions().MinimumVisibleRatio &&
+                previous[i].AccessWidth < 96 * scale && previous[i].UsefulWidth < 96 * scale &&
+                context.Attention?.GetValueOrDefault(window.Handle)?.Weight is not >= .35 &&
+                !context.HasRecentInput(window.Handle) && !context.HasSharedView(window.Handle);
+            if (!idleEdge)
+            {
+                if (after.Visible < Math.Min(.035, previous[i].Visible) - .001) return false;
+                var access = Math.Min(96 * window.Dpi / 96.0, previous[i].AccessWidth);
+                if (after.AccessWidth + 1 < access && after.UsefulWidth < Math.Min(200 * window.Dpi / 96.0, previous[i].UsefulWidth)) return false;
+            }
             front.Add(b);
         }
         if (HasRegionProtection(context))
@@ -403,13 +439,12 @@ internal static partial class IntentLayoutPlanner
                 }
                 if (target.FrameWidth > target.Width)
                 {
-                    // Shared margins belong inside the workspace. Offscreen width and deep
-                    // overlap cannot substitute for visible content on the two-window desktop.
                     var outside = Math.Max(0, area.Left - b.Left) + Math.Max(0, b.Right - area.Right);
                     int allowed = target.FrameWidth - target.Width +
                         candidate.Order.Take(rank).Sum(j => Math.Max(0, (goals?[j].FrameWidth ?? 0) - (goals?[j].Width ?? 0)));
                     var shared = front.Select(r => InnerEdgeOverlap(b, r).Width).DefaultIfEmpty().Max();
-                    double waste = outside + Math.Max(0, shared - allowed);
+                    // 同样多的内容藏在内外两侧时，按合计缺口计价。切回仍在屏外的损失另计。
+                    double waste = Math.Max(0, outside + shared - allowed);
                     accessDeficit += simultaneous * Math.Ceiling(Math.Max(0, waste - 3 * scale) / Math.Max(1, target.AccessWidth));
 
                     // A few hidden edge pixels can preserve an application's useful content
@@ -631,7 +666,7 @@ internal static partial class IntentLayoutPlanner
             var decision = context.Decision;
             double authority = decision.Occasion is LayoutOccasion.Switch or LayoutOccasion.Opening &&
                 context.Scene?.Settings?.Intent == null ? decision.Authority : 1;
-            disruption = .035 * (affected - 1) / authority;
+            disruption = TaskCostBreakdown.ExtraWindowCost * (affected - 1) / authority;
         }
         return new(information, switching, continuity, reflow, peripheral, alignment, uncertainty, feedback, personal, pairCost,
             new(mainDeficit, accessDeficit, comfortDeficit), interruption)

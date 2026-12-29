@@ -32,10 +32,15 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
             // 让能一次解除明显遮挡的完整方案有机会胜过只移动一小段的方案。
             change += excess * excess;
         }
+        // 一次挪动兼改大小只打扰一次。判断错了仍要找边、恢复宽高，所以这笔代价
+        // 不随松手时机打折。每轴沿用最近动作的相对尺度，最多计一份附带干扰基础价。
+        double recovery = TaskCostBreakdown.ExtraWindowCost *
+            (Math.Min(1, 12 * Math.Abs(target.Width - (double)frame.Width) / frame.Width) +
+             Math.Min(1, 12 * Math.Abs(target.Height - (double)frame.Height) / frame.Height));
         static double Mid(RectI r) => r.X + .5 * r.Width;
         bool returning = RestoredFrame is { } old && Math.Abs(Mid(target) - Mid(old)) < Math.Abs(Mid(frame) - Mid(old));
         double timing = AssistedTarget == target ? .18 : returning ? .30 : Timing;
-        return timing * (Resistance * change + .08 * RecentMove * Math.Min(1, 12 * change));
+        return recovery + timing * (Resistance * change + .08 * RecentMove * Math.Min(1, 12 * change));
     }
 }
 

@@ -79,5 +79,29 @@ internal static class GesturePreviewChecks
         _ = cache.Offer(gesture, 600);
         cache.Clear();
         check(cache.Take(gesture, live, 1, 610) == null, "cancelled gesture cannot publish an old result");
+        var onePixel = gesture with { EndRect = end with { X = end.X + 1 } };
+        foreach (bool back in new[] { false, true })
+        {
+            cache.Begin(() => new(original));
+            cache.Offer(gesture, 900).GetAwaiter().GetResult();
+            cache.Offer(onePixel, 925).GetAwaiter().GetResult();
+            var release = back ? gesture : onePixel;
+            var atRelease = At(release.EndRect);
+            var chosen = cache.Take(release, atRelease, 1, 928);
+            check(chosen?.WorkingSet(release, atRelease, false, false)?.SequenceEqual(
+                analyzer.SelectVisibleWorkingSet(atRelease, includeStackAccess: true)) == true &&
+                cache.LastTake.Outcome == (back ? "previous" : "available"),
+                $"one pixel counts at a release and after returning to the previous frame (back={back})");
+        }
+        cache.Begin(() => new(original));
+        cache.Offer(gesture, 1200).GetAwaiter().GetResult();
+        cache.Offer(onePixel, 1640).GetAwaiter().GetResult();
+        check(cache.Take(gesture, live, 1, 1660) == null,
+            "a neighboring sample cannot renew expired geometry");
+        cache.Begin(() => new(original));
+        cache.Offer(gesture, 1700).GetAwaiter().GetResult();
+        cache.Offer(onePixel, 1725).GetAwaiter().GetResult();
+        check(cache.Take(gesture, reusedHandle, 1, 1730) == null,
+            "returning to an earlier exact frame still verifies the real window instance");
     }
 }

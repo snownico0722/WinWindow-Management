@@ -97,8 +97,10 @@ public static class IntentEvidence
 
     public static IntentHint Resolve(IntentReferenceDocument? document, RectI area, uint dpi, DateTimeOffset now)
     {
-        var samples = Normalize(document, now).Samples.Where(s => s.Context == ContextFor(area)).ToArray();
-        var related = Normalize(document, now).Relations?.Where(s => s.Context == ContextFor(area)).ToArray() ?? [];
+        var clean = Normalize(document, now);
+        var key = ContextFor(area);
+        var samples = clean.Samples.Where(s => s.Context == key).ToArray();
+        var related = clean.Relations?.Where(s => s.Context == key).ToArray() ?? [];
         var dispersed = related.Length >= 6 && related.Select(s => s.Time.ToUnixTimeSeconds() / 300).Distinct().Count() >= 3;
         // Geometry observations are weak evidence; never infer satisfaction or semantic importance.
         var stackPreference = dispersed ? Math.Min(0.08, related.Where(s => s.Kind == "stack").Sum(s => Math.Pow(0.5, (now - s.Time).TotalDays / 14)) / 160.0) : 0;

@@ -31,11 +31,23 @@ internal static partial class IntentLayoutPlanner
             !desktop.Any(w => w.IsForeground)) return new([], [], []);
         taskContext = ResolveExplicitFocus(visible, taskContext.WithCurrentCorrections(desktop));
         if (taskContext.GestureAnchor != 0)
-            taskContext = GesturePlacement.Resolve(ResolveWorkingPair(visible.ToArray(), taskContext), visible);
+            taskContext = ResolveWorkingPair(visible.ToArray(), taskContext);
+        var scope = GesturePlacement.Scope(taskContext, desktop);
+        if (scope is ReleaseScope.Resize or ReleaseScope.Continuing)
+        {
+            string reason = scope == ReleaseScope.Resize ? "manual-resize" : "continued-adjustment";
+            return new([], [], [new([taskContext.GestureAnchor], "keep", 0, [],
+                new([], "search-skipped", [reason]))]) { PreservesManualEdit = true };
+        }
+        bool revealing = scope == ReleaseScope.Reveal;
+        if (taskContext.GestureAnchor != 0)
+            taskContext = GesturePlacement.Resolve(taskContext, visible);
         visible = IncludeWorkingCompanion(visible, desktop, taskContext);
         if (taskContext is { ExplicitArrange: false, Attention: not null })
         {
-            var focus = ResolveWorkingPair(visible.ToArray(), taskContext).Focus;
+            // 已认出搭档时无需再次遍历候选。补入被遮住的工作窗仍可能给未配对的主窗提供新证据。
+            var focus = taskContext.Focus is { Companion: not 0 } paired ? paired
+                : ResolveWorkingPair(visible.ToArray(), taskContext).Focus;
             if (focus is not { Main: not 0 } || visible.FirstOrDefault(v => v.Window.Handle == focus.Main) is not { } primary ||
                 primary.Window.WorkArea.IsEmpty || primary.Window.VisualRect.IsEmpty)
                 return new([], [], []);
@@ -98,6 +110,7 @@ internal static partial class IntentLayoutPlanner
                         (p.Partner == 0 || handles.Contains(p.Partner))).ToArray() };
                 var hint = IntentEvidence.Resolve(reference, area, group[0].Window.Dpi, groupContext.ShadowTime ?? DateTimeOffset.UtcNow);
                 var original = group.Select(v => v.Window.VisualRect).ToArray();
+                if (groupContext.GeometryOnlyWindow != 0 && !handles.Contains(groupContext.GeometryOnlyWindow)) continue;
                 var task = InferTask(group, original, groupContext);
                 var goals = AttentionLayout.Targets(group, groupContext, strength);
                 var alternative = AmbiguousPair.Create(group, task, goals, groupContext);
@@ -106,7 +119,6 @@ internal static partial class IntentLayoutPlanner
                 var order = Enumerable.Range(0, group.Length).ToArray();
                 int localPlacement = groupContext.GeometryOnlyWindow == 0 ? -1 :
                     Array.FindIndex(group, v => v.Window.Handle == groupContext.GeometryOnlyWindow);
-                if (groupContext.GeometryOnlyWindow != 0 && localPlacement < 0) continue;
                 var obstacles = desktop.Where(w => !handles.Contains(w.Handle) &&
                     (group.Length != 1 || !w.IsLocalTo(group[0].Window))).Select(w => w with
                     { VisualRect = settled.GetValueOrDefault(w.Handle, w.VisualRect),
@@ -118,12 +130,20 @@ internal static partial class IntentLayoutPlanner
                 var blockers = obstacles.Where(w => !monitorHandles.Contains(w.Handle) && w.ZOrder < lastRank &&
                     (!w.IsTopmost || w.VisualRect.Intersect(area).Area >= area.Area * .15)).ToArray();
                 var sizeFloors = group.Select(v => groupContext.MinimumLayoutSize(v.Window, options)).ToArray();
-                var packingAreas = localOnly || group.Length < 2 ? [area] : RectRegion.FreeRectangles(area,
-                        obstacles.Where(w => !handles.Contains(w.Owner) && (w.ZOrder < lastRank || monitorHandles.Contains(w.Handle) || anchors.Contains(w.Handle)))
-                            .Select(w => w.VisualRect),
-                        sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
-                    .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
+                bool hasReleasedPair = !revealing ||
+                    handles.Contains(taskContext.GestureAnchor) && handles.Contains(taskContext.Focus!.Companion);
+                var reliefs = hasReleasedPair
+                    ? FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order, revealing)
+                    : [];
+                LateralRelief? ReliefFor(Candidate c)
+                {
+                    // 同一工作组内，只有和已核过两种层序的提案几何完全相同才共享收益和授权。
+                    // 限幅、投影或修复只要改变任一坐标或层序都必须重新过保护检查。
+                    foreach (var item in reliefs)
+                        if (SameGeometry.Equals(c, item.Move)) return item;
+                    return null;
+                }
                 var stackSignal = StackSignal(group, original);
                 TaskCostBreakdown StandardCost(Candidate c) => EffectiveBreakdown(
                     TaskCost(group, original, c, task, demands, area, groupContext, hint, obstacles, goals, beforeExposure, horizontalPair),
@@ -229,9 +249,23 @@ internal static partial class IntentLayoutPlanner
                     }
                     return (cost, null, 0);
                 }
+                // 前沿搜索先试算了一部分完整外框。只在本组、本次现场内复用这些分数。
+                // 安全性、参考区域、回拖和介入门槛仍逐项复核，不能缓存上次的提交许可。
+                Dictionary<Candidate, TaskCostBreakdown>? estimates = null;
+                TaskCostBreakdown Estimate(Candidate c)
+                {
+                    estimates ??= new(SameGeometry);
+                    if (estimates.TryGetValue(c, out var known)) return known;
+                    return estimates[c] = Breakdown(c);
+                }
                 TaskCostBreakdown Breakdown(Candidate c, double? referenceCost = null)
                 {
+                    if (estimates != null && estimates.TryGetValue(c, out var known)) return known;
                     var cost = StandardCost(c);
+                    // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
+                    // WorkingSurfaceObjective 每恢复一份可见比例的边际价值约为 2。
+                    if (ReliefFor(c) is { } relief)
+                        cost = cost with { InformationLoss = cost.InformationLoss - 2 * relief.Gain };
                     if (priceExternal) cost = cost with { InformationLoss = cost.InformationLoss +
                         (referenceCost ?? MeasureReferences(c).Cost) };
                     if (alternative != null)
@@ -244,9 +278,13 @@ internal static partial class IntentLayoutPlanner
                 }
                 var viewingModel = groupContext.Calibration?.Matches(area, group[0].Window.Dpi) == true
                     ? "calibrated-flat-screen-angle" : "normalized-distance-not-gaze";
-                if (scene?.Settings?.ReconsiderSettled != true &&
+                string? settledReason = scene?.Settings?.ReconsiderSettled == true ? null :
                     AttentionLayout.SettledWorkspaceReason(group, goals, beforeExposure, obstacles, groupContext,
-                        HorizontalSpaceLoss(original, area, horizontalPair)) is { } reason)
+                        strength, HorizontalSpaceLoss(original, area, horizontalPair));
+                // 给另一扇窗让位时，仅允许已经核过两种层序、原尺寸、无新增出屏的平移。
+                // 只有摆开的那对窗口有这个权限。不能借此挪动第三扇或重新分配两窗宽度。
+                if (revealing) settledReason = "manual-reveal";
+                if (reliefs.Length == 0 && settledReason is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
                     traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), "keep", stackSignal,
@@ -255,6 +293,48 @@ internal static partial class IntentLayoutPlanner
                 }
                 var generationNotes = new List<LayoutCandidateTrace>();
                 var candidates = new List<Candidate> { new("keep", original, order) };
+                var portfolio = new PortfolioBuilder();
+                var best = candidates[0]; var baselineBreakdown = Breakdown(best);
+                var baseline = baselineBreakdown.Total; var bestScore = baseline;
+                var baseThreshold = SelectionThreshold(strength, task) * .60;
+                var needsRescue = options.RescueOffscreenWindows && original.Any(r =>
+                    r.Intersect(area).Area < r.Area * .90 || r.Top < area.Top || r.Bottom > area.Bottom);
+                var audits = new List<LayoutCandidateTrace>() { new("keep", baseline, null, baselineBreakdown) };
+                portfolio.Offer(best);
+                portfolio.Scored(best, baseline, false);
+                double minimumThreshold = baseThreshold / (groupContext.InterventionWeight(false) * (weights?.Intervention ?? 1));
+                HashSet<RectI>? localTargets = localPlacement >= 0 ? [original[localPlacement]] : null;
+                int gestureIndex = Array.FindIndex(group, v => v.Window.Handle == groupContext.GestureAnchor);
+                var shadowAxes = (groupContext.ShadowAxes ?? []).Where(axis => handles.Contains(axis.Window)).ToArray();
+                var axes = groupContext.Diagnostics.TraceCandidateAxes ? new LayoutAxisEvidence() : null;
+                axes?.Observe(original, true);
+                HeldLayoutAxes? hold = null;
+                var bestBreakdown = baselineBreakdown;
+                TaskCostBreakdown? beforeSimplifying = null;
+                // 原尺寸让位若已通过统一保护和介入门槛，就不用为这次小调整再生成分栏、缩放与换层方案。
+                // 让位被拦下或收益不足时，原本就可读的桌面继续保留。不要因尝试小幅平移而触发全组重排。
+                if (reliefs.Length > 0)
+                {
+                    foreach (var proposal in reliefs)
+                    {
+                        if (proposal.InsetOf != null && !ReferenceEquals(proposal.InsetOf, best)) continue;
+                        if (portfolio.Offer(proposal.Move)) Evaluate(proposal.Move, 0);
+                    }
+                    var stop = ReliefFor(best) is { Readable: true } ? best.Kind : best.Kind == "keep" ? settledReason : null;
+                    if (revealing) stop = "manual-reveal";
+                    if (stop != null)
+                    {
+                        portfolio.CompletionStop = stop;
+                        FinishGroup();
+                        continue;
+                    }
+                }
+                // 保持或单纯横移不需要枚举整桌可用分区。只有进入完整搜索才构造。
+                var packingAreas = localOnly || group.Length < 2 ? [area] : RectRegion.FreeRectangles(area,
+                        obstacles.Where(w => !handles.Contains(w.Owner) && (w.ZOrder < lastRank || monitorHandles.Contains(w.Handle) || anchors.Contains(w.Handle)))
+                            .Select(w => w.VisualRect),
+                        sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
+                    .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 // 窗口本身尺寸未超过工作区而仅边缘越界时，优先做纯平移拉回（不擅自篡改窗口宽高或挤压邻窗）。
                 var rescue = group.Select(v => Fit(v.Window.VisualRect, v.Window, options,
                     groupContext.Preferences.AllowUsefulResize && (v.Window.VisualRect.Width > v.Window.WorkArea.Width || v.Window.VisualRect.Height > v.Window.WorkArea.Height))).ToArray();
@@ -333,26 +413,10 @@ internal static partial class IntentLayoutPlanner
                     AddOrderedChain(candidates, group, original, goals, demands, groupContext, area, hint.GapPixels, order);
                 }
                 if (goals != null)
-                    AddAttentionLayouts(candidates, group, original, goals, area, obstacles, hint.GapPixels, order, strength, groupContext, c => Breakdown(c));
-                var portfolio = new PortfolioBuilder();
-                candidates = candidates.Where(portfolio.Offer).ToList();
-                var best = candidates[0]; var baselineBreakdown = Breakdown(best);
-                var baseline = baselineBreakdown.Total; var bestScore = baseline;
-                var baseThreshold = SelectionThreshold(strength, task) * .60;
-                var needsRescue = options.RescueOffscreenWindows && original.Any(r =>
-                    r.Intersect(area).Area < r.Area * .90 || r.Top < area.Top || r.Bottom > area.Bottom);
-                var audits = new List<LayoutCandidateTrace>(generationNotes) { new("keep", baseline, null, baselineBreakdown) };
-                portfolio.Scored(best, baseline, false);
-                double minimumThreshold = baseThreshold / (groupContext.InterventionWeight(false) * (weights?.Intervention ?? 1));
-                HashSet<RectI>? localTargets = localPlacement >= 0 ? [original[localPlacement]] : null;
-                int gestureIndex = Array.FindIndex(group, v => v.Window.Handle == groupContext.GestureAnchor);
-                var shadowAxes = (groupContext.ShadowAxes ?? []).Where(axis => handles.Contains(axis.Window)).ToArray();
-                var axes = groupContext.Diagnostics.TraceCandidateAxes ? new LayoutAxisEvidence() : null;
-                axes?.Observe(original, true);
-                HeldLayoutAxes? hold = null;
-                var bestBreakdown = baselineBreakdown;
-                TaskCostBreakdown? beforeSimplifying = null;
-                foreach (var candidate in candidates.Skip(1)) Evaluate(candidate, 0);
+                    AddAttentionLayouts(candidates, group, original, goals, area, obstacles, hint.GapPixels, order, strength, groupContext, sizeFloors, Estimate);
+                audits.AddRange(generationNotes);
+                foreach (var candidate in candidates.Skip(1))
+                    if (portfolio.Offer(candidate)) Evaluate(candidate, 0);
                 if (shadowAxes.Any(axis => axis.Change == ShadowChange.Generate))
                 {
                     // 每个新候选只改变经过人工回拖验证的那一轴。完整的安全拦截仍由 Evaluate 执行。
@@ -474,6 +538,8 @@ internal static partial class IntentLayoutPlanner
 
                 void EvaluateFeasible(Candidate candidate, int generation)
                 {
+                    // 边界回退或回拖限幅若改写了原提案，其无损收益需要重证，不能沿用。
+                    if (revealing && ReliefFor(candidate) == null) return;
                     if (groupContext.Attention != null && Array.Exists(order, i =>
                         groupContext.LimitReturn(group[i].Window, candidate.Rects[i]) != candidate.Rects[i]))
                     {
@@ -491,7 +557,8 @@ internal static partial class IntentLayoutPlanner
                         ? "layer-preserve-foreground-or-occluded" : !naturalOrder &&
                         !WindowLayerSafety.CanReorder(candidate.Order.Select(i => group[i].Window).ToArray(), desktop ?? all.Select(v => v.Window).ToArray(),
                             Enumerable.Range(0, group.Length).ToDictionary(i => group[i].Window.Handle, i => candidate.Rects[i]))
-                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands, sizeFloors) ? "geometry-budget" :
+                        ? "layer-band-or-interleaved-window" : !TaskSafe(group, original, candidate, area, options, groupContext, obstacles, beforeExposure, goals, demands, sizeFloors,
+                            ReliefFor(candidate)) ? "geometry-budget" :
                         HitsOutsideGroup(settled, group, original, candidate.Rects) ? "other-group" :
                         blockers.Any(w => candidate.Rects.Select((r, i) => !w.IsLocalTo(group[i].Window) && r.Intersect(w.VisualRect).Area > original[i].Intersect(w.VisualRect).Area).Any(b => b)) ? "fixed-occluder" :
                         null;
@@ -557,7 +624,12 @@ internal static partial class IntentLayoutPlanner
                     bool sameBenefit = hold != null && candidate.Kind == "retain-existing-edges" &&
                         groupContext.IsWorkspaceObservation && candidate.Order.SequenceEqual(best.Order) &&
                         rank == bestScore;
-                    if (breakdown.Feedback == 0 && (score < baseline - threshold && (best.Kind == "keep" || rank < bestScore || sameBenefit) ||
+                    // 屏内微调不能推动一次介入。原落点已胜出，且微调本身也过门槛时，
+                    // 最多容许一份附带打扰基础价的差异。正文与入口缺口不得因此扩大。
+                    bool preferInset = ReliefFor(candidate)?.InsetOf is { } edge && ReferenceEquals(best, edge) &&
+                        breakdown.Goal.Main <= bestBreakdown.Goal.Main && breakdown.Goal.Access <= bestBreakdown.Goal.Access &&
+                        rank <= bestScore + TaskCostBreakdown.ExtraWindowCost;
+                    if (breakdown.Feedback == 0 && (score < baseline - threshold && (best.Kind == "keep" || rank < bestScore || sameBenefit || preferInset) ||
                         best.Kind == "keep" && needsRescue && candidate.Kind == "rescue"))
                     { best = candidate; bestScore = rank; bestBreakdown = breakdown; }
                 }
@@ -566,30 +638,35 @@ internal static partial class IntentLayoutPlanner
                 SearchReplayTranslations(groupContext, group, area, () => best,
                     proposal => { if (portfolio.Offer(proposal)) Evaluate(proposal, 1); });
 
-                string reputationContext = alternative != null ? "ambiguous-pair" : task.Select(r => r.Purpose)
-                    .FirstOrDefault(p => p != null) ?? (group.Length == 1 ? "single" : "workspace");
-                if (group.Length >= 3) reputationContext = "multi-window";
-                var continuation = alternative == null ? null :
-                    PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
-                // 提高介入门槛只应淘汰小收益。限制近似平局的范围，避免信誉和后续可达性也随之放大。
-                // 上限约为原普通观察下的门槛，主动整理和跟手仍用各自更小的余量。
-                double tieBudget = Math.Min(minimumThreshold, 3 * baseThreshold);
-                var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
-                    groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
-                    continuation, continuationBudget: .25 * tieBudget,
-                    audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
-                best = decision.Chosen;
-                for (var i = 0; i < group.Length; i++)
+                FinishGroup();
+
+                void FinishGroup()
                 {
-                    settled[group[i].Window.Handle] = best.Rects[i];
-                    settledRanks[group[best.Order[i]].Window.Handle] = group[i].Window.ZOrder;
-                    if (best.Rects[i] != group[i].Window.VisualRect) moves.Add(new(group[i].Window, best.Rects[i]));
+                    string reputationContext = alternative != null ? "ambiguous-pair" : task.Select(r => r.Purpose)
+                        .FirstOrDefault(p => p != null) ?? (group.Length == 1 ? "single" : "workspace");
+                    if (group.Length >= 3) reputationContext = "multi-window";
+                    var continuation = alternative == null ? null :
+                        PairContinuation.Create(alternative.Main, alternative.Peer, group, goals!, area, obstacles, groupContext);
+                    // 提高介入门槛只应淘汰小收益。限制近似平局的范围，避免信誉和后续可达性也随之放大。
+                    // 上限约为原普通观察下的门槛，主动整理和跟手仍用各自更小的余量。
+                    double tieBudget = Math.Min(minimumThreshold, 3 * baseThreshold);
+                    var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
+                        groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
+                        continuation, continuationBudget: .25 * tieBudget,
+                        audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
+                    best = decision.Chosen;
+                    for (var i = 0; i < group.Length; i++)
+                    {
+                        settled[group[i].Window.Handle] = best.Rects[i];
+                        settledRanks[group[best.Order[i]].Window.Handle] = group[i].Window.ZOrder;
+                        if (best.Rects[i] != group[i].Window.VisualRect) moves.Add(new(group[i].Window, best.Rects[i]));
+                    }
+                    if (!best.Order.SequenceEqual(order)) layers.Add(new(best.Order.Select(i => group[i].Window).ToArray()));
+                    traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), best.Kind, stackSignal, audits.ToArray(),
+                        new(task, viewingModel,
+                            ["hypothesis-weights-not-calibrated-probabilities", "content-prior-not-semantic-recognition", "stable-is-not-satisfaction",
+                             .. shadowAxes.Select(axis => $"shadow-placement:{axis.Axis}:{axis.Change}")], demands), axes?.Export(), decision.Portfolio));
                 }
-                if (!best.Order.SequenceEqual(order)) layers.Add(new(best.Order.Select(i => group[i].Window).ToArray()));
-                traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), best.Kind, stackSignal, audits.ToArray(),
-                    new(task, viewingModel,
-                        ["hypothesis-weights-not-calibrated-probabilities", "content-prior-not-semantic-recognition", "stable-is-not-satisfaction",
-                         .. shadowAxes.Select(axis => $"shadow-placement:{axis.Axis}:{axis.Change}")], demands), axes?.Export(), decision.Portfolio));
 
                 void AddGroupLayouts(List<Candidate> output, RectI[] seed)
                 {
@@ -611,7 +688,7 @@ internal static partial class IntentLayoutPlanner
                 }
             }
         }
-        return new(moves, layers, traces);
+        return new(moves, layers, traces) { PreservesManualEdit = revealing };
     }
 
     // A manual command can arrive after the utility window has held focus for a while.
@@ -705,7 +782,6 @@ internal static partial class IntentLayoutPlanner
         return true;
     }
 
-    private static string CandidateKey(Candidate c) => string.Join(";", c.Rects) + ":" + string.Join(",", c.Order);
 
     private static IEnumerable<VisibleWindow[]> Groups(VisibleWindow[] windows, TaskLayoutContext context)
     {

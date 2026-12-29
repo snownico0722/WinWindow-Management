@@ -30,6 +30,19 @@ internal static class AttentionWorkspaceChecks
         check(Perceived(context, document.VisualRect) == 0 && Perceived(afterRelease, wider) < Perceived(context, wider) &&
             Perceived(fresh, wider) < Perceived(context, wider) && Perceived(movingPeer, wider) == Perceived(context, wider) &&
             Perceived(repeated, wider) > Perceived(context, wider), "same 30px correction costs less at release or first placement and more after a prior submit");
+        // 只比较恢复成本，去掉换行等额外价格。松手期间即时打扰可以较低，但改宽仍须可纠正。
+        var isolated = new WindowMotionObjective(1, 0, 0, 1, null, null);
+        var moved = document.VisualRect with { X = document.VisualRect.X + 45 };
+        var combined = moved with { Width = wider.Width };
+        double CombinedCost(double timing)
+        {
+            var motion = isolated with { Timing = timing };
+            return motion.Cost(document.VisualRect, combined) - motion.Cost(document.VisualRect, moved);
+        }
+        check(CombinedCost(1) > 0 && Math.Abs(CombinedCost(.30) - CombinedCost(1)) < 1e-9 &&
+            CombinedCost(1) < isolated.Cost(document.VisualRect, combined with { Height = combined.Height + 45 }) -
+                isolated.Cost(document.VisualRect, moved),
+            "discounting the ongoing move keeps an independent cost for restoring each resized axis");
         var firstCost = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(0, 0, 1));
         var tinyChange = firstCost with { Goal = default, Interruption = .03 };
         check(tinyChange.Total < firstCost.Total && new SceneWeights(Interruption: 6).Apply(tinyChange).Total > firstCost.Total &&

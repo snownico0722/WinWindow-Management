@@ -76,6 +76,9 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
         SystemEvents.UserPreferenceChanged += OnPreferencesChanged;
     }
 
+    // 只读的现成快照可在后台预热纯算法，不额外枚举桌面，也不把推算结果当成用户请求。
+    internal IReadOnlyList<WindowSnapshot> CapturedDesktop => _lastCapturedSnapshot;
+
     internal bool SetMode(AutomaticLayoutMode mode, bool arrangeNow = false)
     {
         _timer.Stop(); _timer.Interval = TimeSpan.FromMilliseconds(WorkspacePollMilliseconds);
@@ -119,11 +122,12 @@ internal sealed class WorkspaceAutoTidyMonitor : IDisposable
         ObservedDesktop = [];
         _scheduler.GestureStarted(handle);
     }
-    internal void GestureCompleted(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> releasedDesktop, double? captureMs = null)
+    internal void GestureCompleted(ManualWindowGesture gesture, IReadOnlyList<WindowSnapshot> releasedDesktop,
+        RecordedReleaseTiming timing)
     {
         if (_disposed || !AutomaticLayoutPolicy.UsesFullPlanner(Mode)) return;
-        _scheduler.GestureCompleted(gesture, Environment.TickCount64);
-        if (_scheduler.PendingRelease != null) ObserveAndDispatch(releasedDesktop, captureMs);
+        _scheduler.GestureCompleted(gesture, Environment.TickCount64, timing);
+        if (_scheduler.PendingRelease != null) ObserveAndDispatch(releasedDesktop, timing.CaptureMs);
         else
         {
             if (WatchingWorkspace)

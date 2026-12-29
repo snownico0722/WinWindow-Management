@@ -24,9 +24,18 @@ internal static class OcclusionMetrics
         MouseHabitProfile? mouse = null, PointI? pointer = null)
     {
         if (rect.IsEmpty) return new(0, 0, 0, 0, cellWeights is { Length: 16 } ? 0 : null);
-        var blockers = occluders.Where(r => !rect.Intersect(r).IsEmpty).OrderBy(r => r.Left).ToArray();
-        if (blockers.Length == 0) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null,
+        // 双窗时常见零个或一个遮挡。只枚举一次，出现第二个遮挡才按原来的稳定顺序排序。
+        RectI first = default;
+        List<RectI>? multiple = null;
+        foreach (var r in occluders)
+        {
+            if (rect.Intersect(r).IsEmpty) continue;
+            if (first.IsEmpty) first = r;
+            else (multiple ??= [first]).Add(r);
+        }
+        if (first.IsEmpty) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null,
             mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, [rect], mouse, pointer));
+        RectI[] blockers = multiple == null ? [first] : multiple.OrderBy(r => r.Left).ToArray();
         var pieces = VisiblePieces(rect, blockers);
         var insetX = (int)Math.Round(rect.Width * HorizontalInsetFraction);
         var insetY = (int)Math.Round(rect.Height * 0.08);

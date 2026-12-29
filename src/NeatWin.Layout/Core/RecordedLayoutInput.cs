@@ -102,7 +102,13 @@ public sealed record LayoutStageTiming(double? SnapshotMs, double? EvidenceMs, d
     double? BaselineMs, double? SnapshotObservationMs, long? ScheduleWaitMs)
 {
     public RecordedGesturePreview? Preview { get; init; }
+    public RecordedReleaseTiming? Release { get; init; }
+    public RecordedEvidenceTiming? EvidenceParts { get; init; }
 }
+// WinEvent 自带时间使用系统步进时钟，其余区间用 Stopwatch。松手采集可能与最终快照相同，不可累加。
+public sealed record RecordedReleaseTiming(long? EventToCallbackMs, double? CallbackToMessageMs,
+    double MessageToCaptureMs, double CaptureMs, double AfterCaptureMs, long? QueuedToDispatchMs = null);
+public sealed record RecordedEvidenceTiming(double WorkspaceMs, double IdentityMs, double PreferencesMs, double ContextMs);
 public sealed record RecordedGesturePreview(string Outcome, double? QueueMs = null, double? ComputeMs = null,
     bool Reused = false, int Replaced = 0);
 public sealed record RecordedWindowExecution(int Id, string? Geometry, string? Layer, int? Win32Error = null,

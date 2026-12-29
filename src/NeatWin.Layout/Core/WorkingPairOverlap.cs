@@ -154,7 +154,9 @@ internal static partial class IntentLayoutPlanner
         if (preference.Overlap is not double desired || !preference.HasPlacementTarget && !crowded) return cost;
         // 与观察端使用同一横向重叠定义；完整包住窄窗也有可测深度。标题入口和实际遮挡仍由原几何验证。
         double overlap = a.VerticalOverlapRatio(b) >= .5 ? a.HorizontalOverlapRatio(b) : 0;
-        cost += 5 * Math.Abs(overlap - desired);
+        // 默认深度只表示拥挤时能容忍多少重叠。已经让开的内容不应为了凑到默认值重新盖住。
+        // 只有明确的配对或个人摆放证据，才把更浅的重叠也计为偏差。
+        cost += 5 * (preference.HasPlacementTarget ? Math.Abs(overlap - desired) : Math.Max(0, overlap - desired));
         return cost;
     }
 }

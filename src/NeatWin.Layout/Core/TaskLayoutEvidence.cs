@@ -20,6 +20,7 @@ public sealed record TaskCostBreakdown(double InformationLoss, double Switching,
     public int AffectedWindows { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public double AdditionalDisruption { get; init; }
+    internal const double ExtraWindowCost = .035;
     public double Total => InformationLoss + Switching + Continuity + Reflow + PeripheralLoss +
         Alignment + Uncertainty + Feedback + PersonalPlacement + PairPlacement + Goal.DemandCost + Interruption + HorizontalSpace +
         AdditionalDisruption;

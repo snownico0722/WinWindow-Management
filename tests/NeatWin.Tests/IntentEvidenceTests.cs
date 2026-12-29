@@ -106,6 +106,41 @@ public sealed class IntentEvidenceTests
         });
     }
     [Fact]
+    public void InMemoryLearningIsAvailableBeforeExportAndCannotReappearAfterClear()
+    {
+        WithStore((store, path) =>
+        {
+            store.BeginSession();
+            store.Append(Observation);
+            Assert.Single(store.ForLayout(enabled: true).Samples);
+            Assert.Empty(store.ForLayout(enabled: false).Samples);
+            Assert.True(store.Placement.Writes!.Flush());
+            Assert.Single(new IntentReferenceStore(path).Read().Samples);
+            store.Clear();
+            Assert.Empty(store.ForLayout(enabled: true).Samples);
+            Assert.Empty(new IntentReferenceStore(path).Read().Samples);
+        });
+    }
+
+    [Fact]
+    public void UnreadableReferenceIsNeitherCachedAsEmptyNorReplaced()
+    {
+        WithStore((store, path) =>
+        {
+            Directory.CreateDirectory(path);
+            var file = Path.Combine(path, "intent-reference.json");
+            File.WriteAllText(file, "{ partial");
+            store.BeginSession();
+            Assert.Empty(store.ForLayout(enabled: true).Samples);
+            store.LearnGeometry(Observation);
+            Assert.True(store.Placement.Writes!.Flush());
+            Assert.Equal("{ partial", File.ReadAllText(file));
+            File.WriteAllText(file, JsonSerializer.Serialize(ManySamples(8)));
+            Assert.NotEmpty(store.ForLayout(enabled: true).Samples);
+        });
+    }
+
+    [Fact]
     public void CorruptAndOversizeProfileFallBackWithoutCrashing()
     {
         WithStore((store, path) =>

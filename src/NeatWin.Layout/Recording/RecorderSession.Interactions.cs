@@ -238,27 +238,68 @@ internal sealed partial class RecorderSession
         else _droppedInteractions++;
     }
 
-    private void FlushPointerStrokes()
+    // 记录有顺序，不能像几何预览那样只留最后一个。一个后台写入者只持有冻结的上一批，
+    // 当前批次仍在原来的容量上限内接收输入。失败时从未完成的那项重试，不重复已成功的前缀。
+    private readonly Queue<Action> _inputWrites = new();
+    private Task? _inputWriter;
+
+    private void WriteInputs()
     {
-        if (_pointerBatch.Count == 0) return;
-        try
+        while (_inputWrites.TryPeek(out var write))
         {
-            _store.AppendPointerStrokes(_session, _pointerBatch, _droppedPointerStrokes);
-            _pointerBatch.Clear();
-            _droppedPointerStrokes = 0;
+            write();
+            _inputWrites.Dequeue();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _error = ex.Message; }
     }
 
-    private void FlushInteractions()
+    private void FinishInputWrites()
     {
-        _lastInteractionFlush = Environment.TickCount64;
-        if (_interactionBatch.Count == 0) return;
-        try
+        if (_inputWriter == null) return;
+        try { _inputWriter.GetAwaiter().GetResult(); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _inputWriter = null; }
+    }
+
+    private void FlushInputs(bool wait)
+    {
+        // 只有明确的暂停、导出、退出才等待。常规时钟不和磁盘争用消息线程。
+        if (!wait && _inputWriter is { IsCompleted: false }) return;
+        FinishInputWrites();
+        if (_inputWrites.Count > 0)
         {
-            _store.AppendInteractions(_session, _interactionBatch, _droppedInteractions);
-            _interactionBatch.Clear(); _droppedInteractions = 0;
+            if (!wait) { _inputWriter = Task.Run(WriteInputs); return; }
+            try { WriteInputs(); }
+            catch (Exception ex) { _error = ex.Message; return; }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _error = ex.Message; }
+        if (wait || _interactionBatch.Count >= 128 || Environment.TickCount64 - _lastInteractionFlush >= 1000)
+        {
+            _lastInteractionFlush = Environment.TickCount64;
+            if (_interactionBatch.Count > 0)
+            {
+                var interactions = _interactionBatch.ToList();
+                int dropped = _droppedInteractions;
+                _inputWrites.Enqueue(() => _store.AppendInteractions(_session, interactions, dropped));
+                _interactionBatch.Clear();
+                _droppedInteractions = 0;
+            }
+            if (_pointerBatch.Count > 0)
+            {
+                var strokes = _pointerBatch.ToList();
+                int dropped = _droppedPointerStrokes;
+                _inputWrites.Enqueue(() => _store.AppendPointerStrokes(_session, strokes, dropped));
+                _pointerBatch.Clear();
+                _droppedPointerStrokes = 0;
+            }
+        }
+        if (_gestureEvents.Count > 0)
+        {
+            var gestures = new GestureBatch(1, _session, DateTimeOffset.UtcNow, _gestureEvents.ToArray(), _droppedGestureEvents);
+            _inputWrites.Enqueue(() => _store.AppendGestures(gestures));
+            _gestureEvents.Clear();
+            _droppedGestureEvents = 0;
+        }
+        if (_inputWrites.Count == 0) return;
+        _inputWriter = Task.Run(WriteInputs);
+        if (wait) FinishInputWrites();
     }
 }

@@ -154,6 +154,33 @@ class RecordingAnalysisTests(unittest.TestCase):
         self.assertEqual(report["Archives"][0]["LayoutCoverageManifest"]["Diagnostics"]["QueueDropped"], 1)
 
 
+    def test_release_latency_distinguishes_event_delivery_and_queue_wait(self):
+        event = {"Session": "s", "LayoutId": "g", "Attempt": 1, "Tick": 420, "Stage": "queued", "Detail": {"Started": 100}}
+        plan = {"Session": "s", "LayoutId": "g", "Attempt": 1, "RequestId": "a", "Version": 18,
+                "Trigger": "automatic-gesture", "Targets": [], "Outcome": "kept-original", "Timing": {"SolveMs": .5}}
+        current = {**plan, "RequestId": "b", "LayoutId": "h",
+                   "Timing": {"Release": {"EventToCallbackMs": 80, "CallbackToMessageMs": None, "QueuedToDispatchMs": 0},
+                              "EvidenceParts": {"PreferencesMs": .125}, "SolveMs": 1.5}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "recording.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("layout-lifecycle.jsonl", "\n".join(map(json.dumps, [
+                    event, {**event, "Stage": "dispatch", "Tick": 436}, {**event, "Attempt": 2, "Tick": 740}])))
+                archive.writestr("plans-1.jsonl", "\n".join(map(json.dumps, [
+                    plan, plan, current, {**plan, "RequestId": "c", "Trigger": "automatic-opening",
+                                          "LayoutId": "k", "OpeningToFirstGeometrySubmitMs": 70}])))
+            coverage = analysis.analyze([path])["Sessions"]["s"]["LayoutCoverage"]
+        waits = coverage["TimingByTriggerMs"]["automatic-gesture"]
+        self.assertEqual(waits["Release.EventToQueueMs"]["Max"], 320)
+        self.assertEqual(waits["Release.QueuedToDispatchMs"]["Count"], 2)
+        self.assertEqual(waits["Release.QueuedToDispatchMs"]["Max"], 16)
+        self.assertEqual(waits["Release.EventToCallbackMs"]["Count"], 1)
+        self.assertNotIn("Release.CallbackToMessageMs", waits)
+        self.assertEqual(waits["EvidenceParts.PreferencesMs"]["P99"], .125)
+        self.assertEqual(waits["SolveMs"]["Count"], 2)
+        self.assertNotIn("OpeningToFirstGeometrySubmitMs", waits)
+        self.assertEqual(coverage["TimingMs"]["OpeningToFirstGeometrySubmitMs"]["Max"], 70)
+
     def test_semantic_objectives_keep_group_order_and_unknown_legacy_fields(self):
         recording = analysis.Recording()
         evidence = {"Relations": [{"First": 0, "Second": 1, "Purpose": "read-together"}],

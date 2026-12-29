@@ -2,6 +2,214 @@ namespace NeatWin.Core;
 
 internal static partial class IntentLayoutPlanner
 {
+    // 屏内微调按物理像素计，不给窗口提前预留边距。
+    private const int MinEdgeInset = 5, MaxEdgeInset = 10;
+
+    // 已经落在屏内微调范围时，不能为了消除同量级的遮挡再把它推回屏边。
+    internal static bool AtInset(RectI a, RectI b, RectI area)
+    {
+        if (b.Left < a.Left) (a, b) = (b, a);
+        int overlap = a.Right - b.Left;
+        static bool Near(int gap, int overlap) => gap is >= MinEdgeInset and <= MaxEdgeInset &&
+            gap - overlap is >= 0 and < MinEdgeInset;
+        return overlap is > 0 and <= MaxEdgeInset && a.Intersect(area) == a && b.Intersect(area) == b &&
+            (Near(a.Left - area.Left, overlap) || Near(area.Right - b.Right, overlap));
+    }
+
+    // 两栏互相压住时，比较原尺寸横移和把后窗单侧深遮挡分给两侧。
+    // 只让当前两窗参与。仍由规划器统一检查回拖、受保护区域、手势权限和实际收益。
+    private sealed record LateralRelief(Candidate Move, int Stationary, double Gain, bool Readable, int BalancedPeer, Candidate? InsetOf = null);
+
+    private static LateralRelief[] FindLateralReliefs(VisibleWindow[] group, RectI[] original, RectI area,
+        TaskLayoutContext context, TaskEvidence[] relations, AttentionTarget[]? goals,
+        WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order, bool revealOnly)
+    {
+        if (goals == null || !context.PairPlanningEnabled || context.GeometryOnlyWindow != 0 ||
+            context.Focus is not { Main: not 0 } focus || focus.Evidence == "handoff" ||
+            focus.NavigationAncestors is { Length: > 0 } || focus.Navigation is { Length: > 0 } ||
+            context.Decision.Occasion == LayoutOccasion.Departure) return [];
+        int main = Array.FindIndex(group, v => v.Window.Handle == focus.Main);
+        if (main < 0 || context.HoldsWorkAreaFrame(group[main].Window)) return [];
+        int peer = -1;
+        foreach (var relation in relations)
+        {
+            int i = relation.First == main ? relation.Second : relation.Second == main ? relation.First : -1;
+            if (i < 0 || relation.Purpose == "alternate") continue;
+            var other = group[i].Window;
+            if (focus.Companion != 0 && focus.Companion != other.Handle) continue;
+            // 缺少输入时，明确整理允许从已露出的工作面寻找唯一搭档，普通切换仍需共同使用证据。
+            bool working = relation.Purpose is "read-together" or "keep-in-view" || context.HasSharedView(other.Handle);
+            if (!working && !(context.ExplicitArrange && group[i].VisibleRatio >= .35)) continue;
+            if (!OverlappingColumns(group[main].Window, other)) continue;
+            if (peer >= 0) return []; // 有多个可能的对侧工作窗，交给完整求解。
+            peer = i;
+        }
+        if (peer < 0) return [];
+        int left = original[main].Left < original[peer].Left ? main : peer;
+        int right = left == main ? peer : main;
+        if (PairPreferenceFor(group[left].Window.Handle, group[right].Window.Handle, context) is
+            { HasPlacementTarget: true } or { Order: 1 }) return [];
+        var a = original[left];
+        var b = original[right];
+        int overlap = a.Right - b.Left;
+        // 位置和宽度偏好由各自的代价项比较。未满足的内容需求仍要比较分宽，
+        // 不让一条位置偏好排除整组平移，继而只剩下重排两扇窗的方案。
+        bool compareSizes = context.ReleaseIntent is { EditedWidth: true } or { EditedHeight: true };
+        foreach (int i in new[] { left, right })
+        {
+            var w = group[i].Window;
+            var r = original[i];
+            var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
+            if (r.Top < area.Top || r.Bottom > area.Bottom || hint?.InitialTextPlacement == true) return [];
+            if (r.Width < .72 * goals[i].Width || r.Height < .72 * goals[i].Height ||
+                hint?.UsefulWidthDip > 0 && r.Width < goals[i].Width ||
+                hint?.UsefulHeightDip > 0 && r.Height < goals[i].Height ||
+                goals[i].LearnedWidth && r.Width != goals[i].WidthFor(r.Width, area.Width) ||
+                goals[i].LearnedHeight && r.Height != goals[i].HeightFor(r.Height, area.Height))
+                compareSizes = true;
+        }
+        if (!compareSizes && AtInset(a, b, area)) return [];
+        var neighbors = group.Where((_, i) => i != main && i != peer).ToArray();
+        var others = neighbors.Select(v => v.Window).Concat(obstacles).ToArray();
+        // 外侧已有另一块工作面时，最多让到它的边界。给另一侧分配剩余位移。
+        int Room(int i, bool moveLeft, int beyond = 0)
+        {
+            var w = group[i].Window;
+            if (!goals[i].Movable || w.Handle == context.GestureAnchor || context.RecentGesture?.WindowHandle == w.Handle)
+                return 0;
+            var r = original[i];
+            int room = (moveLeft ? r.Left - area.Left : area.Right - r.Right) + beyond;
+            foreach (var other in others)
+            {
+                var box = other.VisualRect;
+                if (box.Bottom <= r.Top || box.Top >= r.Bottom || other.IsLocalTo(w)) continue;
+                if (other.ZOrder > w.ZOrder && !context.HasRecentInput(other.Handle) &&
+                    !context.HasSharedView(other.Handle) &&
+                    !neighbors.Any(v => v.Window.Handle == other.Handle && v.VisibleRatio >= .35)) continue;
+                if (moveLeft && box.Left < r.Left) room = Math.Min(room, r.Left - box.Right);
+                if (!moveLeft && box.Right > r.Right) room = Math.Min(room, box.Left - r.Right);
+            }
+            return Math.Max(0, room);
+        }
+        int roomLeft = Room(left, true);
+        int roomRight = Room(right, false);
+        // 在同一套介入代价下比较单窗与两窗。另一侧仅剩极窄空隙时，多挪一扇并不划算。
+        // 同样能完全让开时先保住前台。单边足够就不拆成两次干预。
+        var choices = new List<LateralRelief>(4);
+        bool rearLeft = peer == left;
+        int leftOnly = Math.Min(overlap, roomLeft);
+        int rightOnly = Math.Min(overlap, roomRight);
+        if (peer == left) Offer(leftOnly, 0);
+        Offer(0, rightOnly);
+        if (peer == right) Offer(leftOnly, 0);
+        if (leftOnly > 0 && rightOnly > 0 && Math.Max(leftOnly, rightOnly) < overlap)
+        {
+            int recover = Math.Min(overlap, leftOnly + rightOnly);
+            int leftShift = peer == left ? leftOnly : recover - rightOnly;
+            Offer(leftShift, recover - leftShift);
+        }
+        // 剩余遮挡深时，后窗再向外挪一段，比较把损失分摊到两侧的效果。
+        // 先扣掉已经出屏的部分。只让后窗向外越界，刚松手的窗口仍由原有权限保护。
+        var rear = group[peer].Window;
+        int outer = rearLeft ? area.Left - a.Left : b.Right - area.Right;
+        if (!revealOnly && roomLeft + roomRight < overlap && rear.ZOrder > group[main].Window.ZOrder &&
+            !rear.IsForeground && !context.HoldsTextView(rear) && original[main].Intersect(area) == original[main] &&
+            !WindowStateRules.FillsSide(rear.VisualRect, area))
+        {
+            var budget = BleedBudget(rear, context, balance: true);
+            int room = Room(peer, rearLeft, rearLeft ? budget.Left : budget.Right);
+            // 另一边有可用空间时，按两扇同轮平移后的剩余压力计算。否则先花掉
+            // 后窗外缘，下一轮又能挪前窗，反复纠正。前台是否值得动仍由单窗方案竞争。
+            int frontShift = rearLeft ? roomRight : roomLeft;
+            // 另一侧只剩出血量级的空间时，不为这几像素牵动前台。
+            if (frontShift <= MaxEdgeInset) frontShift = 0;
+            int shift = Math.Min(room, (overlap - frontShift - outer) / 2);
+            if (shift > 0 && outer + shift > 0)
+                Offer(rearLeft ? shift : frontShift, rearLeft ? frontShift : shift, balance: true);
+        }
+        return choices.ToArray();
+
+        void Offer(int leftShift, int rightShift, bool balance = false, Candidate? insetOf = null)
+        {
+            if (leftShift + rightShift == 0) return;
+            var frames = (RectI[])original.Clone();
+            frames[left] = a with { X = a.X - leftShift };
+            frames[right] = b with { X = b.X + rightShift };
+
+            // 用相同的内容框和第三窗遮挡并集模拟两种前后台。普通平移不允许牺牲任一方。
+            // 只有背景窗可以用切回后的边缘损失换取当前正文收益，且必须胜过只挪到屏边。
+            double gain = 0, balanceGain = 0;
+            bool readable = !compareSizes;
+            foreach (int i in new[] { main, peer })
+            {
+                int j = i == main ? peer : main;
+                var w = group[i].Window;
+                var content = objectives[i].Content;
+                var cells = content == null ? context.InteractionCells?.GetValueOrDefault(w.Handle) : null;
+                foreach (bool behind in new[] { false, true })
+                {
+                    int rank = behind ? Math.Max(w.ZOrder, group[j].Window.ZOrder) :
+                        Math.Min(w.ZOrder, group[j].Window.ZOrder);
+                    var covers = others.Where(o => o.ZOrder < rank && !o.IsLocalTo(w)).Select(o => o.VisualRect).ToArray();
+                    OcclusionMetrics.Exposure View(RectI frame, RectI partner) =>
+                        ScreenExposure(content?.Content(frame) ?? frame, behind ? covers.Append(partner) : covers, area, w.Dpi, cells);
+                    var before = View(original[i], original[j]);
+                    var after = View(frames[i], frames[j]);
+                    double pixels = after.Visible - before.Visible;
+                    double useful = after.WeightedVisible - before.WeightedVisible;
+                    if (!balance || i != peer)
+                    {
+                        if (pixels < 0 || useful < 0) return;
+                        gain += pixels;
+                    }
+                    else
+                    {
+                        // 要能直接抓回窗口。已知正文或交互热区优先于通用的中心假设。
+                        var access = ScreenExposure(frames[i], behind ? covers.Append(frames[j]) : covers, area, w.Dpi);
+                        if (!AttentionLayout.UsableOuterEdge(frames[i], area, access, w.Dpi)) return;
+                        int edge = rearLeft ? Math.Max(original[i].Left, area.Left) :
+                            Math.Min(original[i].Right, area.Right) - original[i].Width;
+                        var inside = View(original[i] with { X = edge }, frames[j]);
+                        if (behind && (useful <= 0 || after.WeightedVisible <= inside.WeightedVisible)) return;
+                        // 屏内这一段与普通平移同价，仅对继续向外的部分核算正文增减。
+                        gain += inside.Visible - before.Visible;
+                        balanceGain += after.WeightedVisible - inside.WeightedVisible;
+                    }
+                    // 无论还剩多少重叠，都可以参与比较。可读性不足时继续求解改宽等方案。
+                    if (after.UsefulWidth < .72 * goals[i].Width ||
+                        after.UsefulHeight(frames[i]) < .72 * goals[i].Height) readable = false;
+                }
+            }
+            // 仅给另一扇窗腾地不足以牺牲这扇窗。当前多看见的内容还应抵过切回时仍在屏外的部分。
+            if (balance && balanceGain <= 0) return;
+            gain += balanceGain;
+            if (gain <= 0) return;
+            string source = balance ? "lateral-balance" : insetOf != null ? "lateral-inset" : "lateral-relief";
+            var move = new Candidate(source, frames, order);
+            choices.Add(new(move, leftShift == 0 ? left : rightShift == 0 ? right : -1,
+                gain, readable, balance ? peer : -1, insetOf));
+
+            // 出血是在屏内少走几像素。只给一扇本来就要横移、几乎贴边且两窗宽度能放下的窗
+            // 试一个相邻落点。空间紧张时不预扣宽度，不另挪同伴，不动用户的原位。
+            if (insetOf != null || balance || !readable || a.Width + b.Width > area.Width ||
+                leftShift + rightShift != overlap || leftShift != 0 && rightShift != 0) return;
+            int moving = leftShift > 0 ? left : right;
+            int distance = moving == left ? frames[left].Left - area.Left : area.Right - frames[right].Right;
+            if (distance is < 0 or >= MinEdgeInset || WindowStateRules.FillsSide(frames[moving], area)) return;
+            int inset = Math.Clamp((int)Math.Round(MinEdgeInset * group[moving].Window.Dpi / 96d),
+                MinEdgeInset, MaxEdgeInset);
+            // 高 DPI 的首选值若会损失过多有效宽度，再比较最小的物理像素调整。
+            // 两者都只和原移动方案比，任何一个胜出后不再作第二次微调。
+            TryInset(inset);
+            if (inset > MinEdgeInset) TryInset(MinEdgeInset);
+            void TryInset(int pixels)
+            {
+                int shorter = overlap - (pixels - distance);
+                if (shorter > 0) Offer(moving == left ? shorter : 0, moving == right ? shorter : 0, insetOf: move);
+            }
+        }
+    }
+
     private static void AddClippedEdgeRepairs(List<Candidate> candidates, VisibleWindow[] windows, RectI[] original,
         RectI area, TaskLayoutContext context, AttentionTarget[]? goals, int[] order)
     {

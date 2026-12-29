@@ -36,13 +36,44 @@ internal static class GestureIntentChecks
             }
             foreach (var strength in new[] { SmartTidyStrength.Balanced, SmartTidyStrength.Assertive })
             {
-                var frames = Solve(pair, LayoutRoute.Smart, strength);
+                // 落点相同，横向移开时不可重新挤回；从同侧上下移动时仍应比较可信的尺寸。
+                var reveal = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(strength), null, desk, pair);
+                check(reveal.PreservesManualEdit && reveal.Moves.Count == 0 && reveal.Layers.Count == 0 &&
+                    !pair.Decision.CanReclaim(reveal),
+                    $"{strength} learned size cannot recapture space the user just revealed at x={x}");
+                var independent = pair with { RecentGesture = gesture with { StartRect = gesture.EndRect with { Y = 35 } } };
+                var frames = Solve(independent, LayoutRoute.Smart, strength);
                 check(frames[0] is { Width: 1100, Height: 800 } && frames[1] is { Width: 1000, Height: 700 } &&
                     frames[0].Intersect(frames[1]).Area > 0 && frames.All(r => r.Intersect(area) == r),
                     $"{strength} release at x={x} restores both learned work surfaces, retaining usable overlap");
-                var single = Solve(pair with { LocalPlacementWindow = 1 }, LayoutRoute.Smart, strength);
+                var single = Solve(independent with { LocalPlacementWindow = 1 }, LayoutRoute.Smart, strength);
                 check(single[0].Width > 800 && single[1] == desk[1].VisualRect,
                     $"{strength} single-window geometry constraint uses the same demand without moving its peer");
+            }
+            // 同一扇窗从系统或用户的落点被再次抓起。即使拖过原位置，也不能再用旧尺寸接管。
+            foreach (bool system in new[] { false, true })
+            {
+                var historyBefore = new ForegroundHistory();
+                var origin = desk[0] with { VisualRect = gesture.StartRect with { X = 612 } };
+                var atStart = desk[0] with { VisualRect = gesture.StartRect };
+                if (system)
+                    historyBefore.Submitted(new([new(origin, atStart.VisualRect)], [], []), [origin, desk[1]], 1_000);
+                else
+                    historyBefore.Placed(atStart, gesture with { StartRect = origin.VisualRect, EndRect = atStart.VisualRect },
+                        1_000, [atStart, desk[1]]);
+                historyBefore.Placed(desk[0], gesture, 2_900, desk);
+                historyBefore.Resolve(desk, 2_915, out var atRelease);
+                var live = pair with { Attention = new Dictionary<nint, LayoutAttention>
+                    { [1] = pair.Attention![1] with { LastEdit = atRelease[1].LastEdit }, [2] = pair.Attention[2] } };
+                var captured = RecordedLayoutInput.Capture(LayoutRoute.Smart, new(), null, desk, visible, live);
+                var restored = System.Text.Json.JsonSerializer.Deserialize<RecordedLayoutInput>(
+                    System.Text.Json.JsonSerializer.Serialize(captured))!;
+                var held = LayoutDispatch.Create(restored.Route, restored.Visible(), restored.Options, null, restored.Desktop, restored.Context);
+                check(held.Moves.Count == 0 && held.Layers.Count == 0 && held.PreservesManualEdit &&
+                    atRelease[1].RecentReturn == null && atRelease[1].LastEdit?.Regrabbed == true,
+                    $"a re-grab outranks strong size history without inventing a reversal (system={system}, x={x})");
+                historyBefore.Resolve([desk[0] with { ProcessId = 101 }, desk[1]], 2_950, out var replaced);
+                check(replaced.GetValueOrDefault(1)?.LastEdit == null, "a reused handle cannot inherit a manual adjustment");
             }
             var saved = RecordedTaskSignals.From(pair, new Dictionary<nint, int> { [1] = 1, [2] = 2 });
             var replay = saved.ApplyToReplay(new(UseWorkingPairs: true, PairHints: pair.PairHints));
@@ -86,7 +117,13 @@ internal static class GestureIntentChecks
             {
                 var habits = SizeHistory(mainSize, peerSize);
                 var bound = PlacementPreferences.Bind(entries, pair.Focus!, habits, [], now);
-                var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, pair with { Placement = bound });
+                var learned = pair with { Placement = bound };
+                var fromSide = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, learned);
+                bool cleared = !task.RecentGesture!.StartRect.Intersect(desktop[1].VisualRect).IsEmpty;
+                check(cleared ? fromSide.PreservesManualEdit && fromSide.Moves.Count == 0 : !fromSide.PreservesManualEdit,
+                    $"release scope follows exposed area, independent of the preferred sizes and gap {gap}");
+                var free = learned with { RecentGesture = task.RecentGesture with { StartRect = desktop[0].VisualRect with { Y = 30 } } };
+                var plan = LayoutDispatch.Create(LayoutRoute.Smart, visible, new(), null, desktop, free);
                 var frames = TaskLayoutSession.Project(desktop, plan);
                 var mainFrame = frames[0].VisualRect;
                 var peerFrame = frames[1].VisualRect;

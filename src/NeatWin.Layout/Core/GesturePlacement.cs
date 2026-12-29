@@ -1,8 +1,56 @@
 namespace NeatWin.Core;
 
+internal enum ReleaseScope { Assist, Resize, Continuing, Reveal }
+
 // 松手确定本次操作的工作位置和用户刚修改的轴。每个候选仍按实际内容、切回入口和打断成本计价。
 internal sealed record GesturePlacement(RectI Release, bool EditedWidth, bool EditedHeight, bool CanTranslate)
 {
+    internal static bool FollowsPeerEdit(TaskLayoutContext context, nint peer)
+    {
+        if (!context.AllowGestureAssist || context.ExplicitArrange || context.RecentGesture is not { } gesture ||
+            context.GestureAnchor != gesture.WindowHandle || gesture.WindowHandle == peer ||
+            context.Attention?.GetValueOrDefault(peer)?.LastEdit is not { } edit) return false;
+        // 两个时间都相对于同一份快照。减去采集开销和本次拖动时长，得到前一次松手到本次起手的间隔。
+        long elapsed = context.Attention.GetValueOrDefault(gesture.WindowHandle)?.LastEdit?.AgeMs ?? 0;
+        long gap = edit.AgeMs - elapsed - gesture.DurationMilliseconds;
+        return gap is >= 0 and <= TaskLayoutSession.GestureLifetimeMilliseconds;
+    }
+
+    // 只有本次真实松手可以改变辅助范围。开窗、切换、显式整理即使带着旧手势也不受限制。
+    internal static ReleaseScope Scope(TaskLayoutContext context, IReadOnlyList<WindowSnapshot> desktop)
+    {
+        if (!context.AllowGestureAssist || context.ExplicitArrange || context.GestureAnchor == 0 ||
+            context.RecentGesture is not { } g || context.GestureAnchor != g.WindowHandle ||
+            desktop.FirstOrDefault(w => w.Handle == g.WindowHandle) is not { IsForeground: true } main ||
+            g.ProcessId != 0 && main.ProcessId != g.ProcessId || main.VisualRect != g.EndRect ||
+            main.WorkArea != g.WorkArea || g.StartRect.IsEmpty || g.EndRect.IsEmpty) return ReleaseScope.Assist;
+
+        var here = context.Attention?.GetValueOrDefault(main.Handle);
+        if (here?.LastEdit?.Regrabbed == true || here?.RecentReturn?.MatchesRelease(g) == true)
+            return ReleaseScope.Continuing;
+        // 真实共享中缝已在派发时单独处理。单独拉边是一次完成的编辑，不能顺手再动旁边的窗口。
+        if (g.Kind != ManualGestureKind.Move) return ReleaseScope.Resize;
+
+        if (context.Focus is not { } focus || main.Handle != focus.Main || focus.Companion == 0 ||
+            desktop.FirstOrDefault(w => w.Handle == focus.Companion) is not { } peer ||
+            peer.WorkArea != g.WorkArea || peer.MonitorHandle != main.MonitorHandle) return ReleaseScope.Assist;
+        // 一扇刚摆好就抓另一扇。按起手而非松手认定连续性，不因第二次慢慢拖而失效。
+        if (FollowsPeerEdit(context, peer.Handle)) return ReleaseScope.Continuing;
+
+        // 把主窗从搭档身上挪开，本身就是本次的空间选择。即使历史尺寸置信度很高，
+        // 也只能在允许的动作中比价，不能把已经让开的内容再挤回去。
+        var surface = peer.VisualRect.Intersect(g.WorkArea);
+        return g.StartRect.Intersect(surface).Area > g.EndRect.Intersect(surface).Area
+            ? ReleaseScope.Reveal : ReleaseScope.Assist;
+    }
+
+    private static PlacementPreference? Preference(TaskLayoutContext context, nint handle, nint peer) =>
+        context.Placement?.FirstOrDefault(p => p.Window == handle && (p.Partner == 0 || p.Partner == peer));
+
+    private static bool HasSizeEvidence(PlacementPreference? preference, TaskWindowHint? hints) =>
+        preference is { PreferWidth: true, WidthConfidence: >= .4 } or { Height: > 0, HeightConfidence: >= .4 } ||
+        hints?.UsefulWidthDip > 0 || hints?.UsefulHeightDip > 0;
+
     internal static TaskLayoutContext Resolve(TaskLayoutContext context, IReadOnlyList<VisibleWindow> visible)
     {
         if (!context.AllowGestureAssist || context.ExplicitArrange)
@@ -30,9 +78,8 @@ internal sealed record GesturePlacement(RectI Release, bool EditedWidth, bool Ed
 
         var focus = context.Focus;
         var peer = focus?.Main == window.Handle ? focus.Companion : 0;
-        var preference = context.Placement?.FirstOrDefault(p => p.Window == window.Handle && (p.Partner == 0 || p.Partner == peer));
-        bool sizeEvidence = preference is { PreferWidth: true, WidthConfidence: >= .4 } or { Height: > 0, HeightConfidence: >= .4 } ||
-            hints?.UsefulWidthDip > 0 || hints?.UsefulHeightDip > 0;
+        var preference = Preference(context, window.Handle, peer);
+        bool sizeEvidence = HasSizeEvidence(preference, hints);
         bool alternate = focus?.Evidence is "handoff" or "navigation-return" || focus?.Navigation is { Length: > 0 } ||
             context.PairHints?.Any(p => p.Relation == TaskRelation.Alternating &&
                 (p.First == window.Handle && p.Second == peer || p.Second == window.Handle && p.First == peer)) == true ||

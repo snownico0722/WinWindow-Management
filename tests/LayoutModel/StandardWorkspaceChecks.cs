@@ -22,6 +22,10 @@ internal static class StandardWorkspaceChecks
         var ctx = new TaskLayoutContext(RecentGesture: gesture, GestureAnchor: 1, Focus: new(1, 0, 0),
             UseWorkingPairs: true, Attention: new Dictionary<nint, LayoutAttention> { [1] = new(1, 1, .95, 0, true) });
 
+        var original = desktop.ToArray();
+        LayoutDispatch.Warmup([], options);
+        LayoutDispatch.Warmup(desktop, options);
+        check(desktop.SequenceEqual(original), "warming the solver leaves the captured desktop intact");
         var scope = VisibilityAnalyzer.SelectStandardWorkspace(visible);
         check(scope.Select(v => v.Window.Handle).SequenceEqual(new nint[] { 1, 2 }),
             "standard can arrange the focused window and a substantial neighbor, with the buried and sliver windows excluded");
@@ -31,17 +35,32 @@ internal static class StandardWorkspaceChecks
             standard.Moves.All(m => m.Window.Handle is 1 or 2),
             "all automatic modes preserve an independently resized edge next to an unrelated neighbor");
 
-        var scheduler = new AutomaticLayoutScheduler();
+        var stages = new List<LayoutScheduleEvent>();
+        var scheduler = new AutomaticLayoutScheduler { RecordSchedule = stages.Add };
         scheduler.Reset(AutomaticLayoutMode.Standard, [focus with { VisualRect = start }, neighbor], 0);
         scheduler.GestureStarted(focus.Handle);
-        scheduler.GestureCompleted(gesture, 1000);
-        check(scheduler.Observe(desktop, 1000, busy: true) is null &&
-            scheduler.Observe(desktop, 1020, busy: false)?.Trigger == LayoutTrigger.AfterGesture &&
+        var delivery = new RecordedReleaseTiming(176, 2, 1, 3, 4);
+        scheduler.GestureCompleted(gesture, 1000, delivery);
+        var blocked = scheduler.Observe(desktop, 1000, busy: true);
+        var dispatched = scheduler.Observe(desktop, 1020, busy: false);
+        check(stages.Single(x => x.Stage == "queued").ReleaseTiming == delivery &&
+            dispatched?.Schedule?.ReleaseTiming == (delivery with { QueuedToDispatchMs = 20 }),
+            "delivery and capture are kept separate from waiting for pointer release");
+        check(blocked is null && dispatched?.Trigger == LayoutTrigger.AfterGesture &&
             scheduler.Observe([focus with { IsForeground = false }, neighbor with { IsForeground = true }], 2500, busy: false) is null &&
             scheduler.Observe(desktop, 3000, busy: false, newTaskOpeningReady: true)?.Trigger == LayoutTrigger.NewTaskOpening &&
             AutomaticLayoutPolicy.Read(5, false) == AutomaticLayoutMode.Standard,
             "standard waits for release, handles confirmed openings, and leaves ordinary focus changes to full");
 
+        var isolated = new LayoutDecision(LayoutOccasion.Release, focus.Handle);
+        var limited = isolated.Constrain(new([new(focus, start), new(neighbor, start)], [new([focus, neighbor])], []));
+        check(limited.Moves.Count == 1 && limited.Moves[0].Window.Handle == focus.Handle &&
+            limited.Layers.Count == 0 && !isolated.CanReclaim(limited),
+            "a single-window request cannot acquire another move, layer change or dismissal during refinement");
+        scheduler.GestureStarted(focus.Handle);
+        scheduler.GestureCompleted(gesture, 3100);
+        check(scheduler.Observe(desktop, 3100, false) is { Trigger: LayoutTrigger.AfterGesture, Schedule.ReleaseTiming: null },
+            "a new gesture never inherits delivery timing from the previous request");
         var overlapScene = new[] { Window(1, new(0, 140, 1780, 1120)), Window(2, new(770, 0, 1680, 1120)) };
         var overlapScope = analyzer.SelectForManualArrange(overlapScene, false);
         var overlapContext = new TaskLayoutContext(Focus: new(1, 2, 3, "handoff"), ExplicitArrange: true, UseWorkingPairs: true,

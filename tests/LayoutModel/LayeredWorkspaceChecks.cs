@@ -54,6 +54,7 @@ internal static class LayeredWorkspaceChecks
         CheckReturnAfterResize(check);
         CheckBackgroundBrowser(check);
         CheckHorizontalReading(check);
+        CheckLateralRelief(check);
 
         var fullBenefit = new TaskCostBreakdown(0, 0, 0, 0, 0, 0, 0, 0, Goal: new(.1, .2, .3), Interruption: .8);
         var simpler = fullBenefit with { Interruption = .1 };
@@ -74,6 +75,247 @@ internal static class LayeredWorkspaceChecks
         check(Math.Abs(surface.ExposureLoss(background, seen) - surface.ExposureLoss(shrunk, exposed)) < 1e-8 &&
             surface.FrameLoss(background) < surface.FrameLoss(shrunk),
             "equal visible pixels receive equal exposure credit while the wider return frame retains separate value");
+        check(surface.ExposureLoss(screen, IntentLayoutPlanner.ScreenExposure(screen, [], screen, 96)) ==
+            surface.ExposureLoss(background, IntentLayoutPlanner.ScreenExposure(background, [], screen, 96)),
+            "spare pixels beyond a satisfied working area do not reward expansion");
+    }
+
+    private static void CheckLateralRelief(Action<bool, string> check)
+    {
+        var area = new RectI(0, 0, 1920, 1040);
+        WindowSnapshot W(int id, RectI rect, bool front = false, bool resize = true) =>
+            new(id, rect, rect, area, 1, default, resize, front, true, front ? 0 : id, 96, (uint)id);
+        TaskLayoutContext Task(int front = 1, bool manual = false) =>
+            new(UseWorkingPairs: true, Focus: new(front, 3 - front, 3), ExplicitArrange: manual,
+                Attention: new Dictionary<nint, LayoutAttention>
+                { [front] = new(1, .9, .8, 0, true), [3 - front] = new(.9, .8, .8, .85, false) })
+            {
+                IsWorkspaceObservation = !manual, AllowGestureAssist = false, Diagnostics = new(true),
+                WorkspaceCause = WorkspaceChangeCause.Focus | WorkspaceChangeCause.Order
+            };
+        IntentLayoutPlan Plan(WindowSnapshot[] windows, TaskLayoutContext ctx) =>
+            LayoutDispatch.Create(ctx.ExplicitArrange ? LayoutRoute.ManualAlgorithm : LayoutRoute.Smart,
+                new VisibilityAnalyzer().SelectForManualArrange(windows, true), new(), null, windows, ctx);
+        static WindowSnapshot[] Switch(WindowSnapshot[] desktop) => [desktop[1] with { ZOrder = 0, IsForeground = true },
+            desktop[0] with { ZOrder = 1, IsForeground = false }];
+        foreach (bool mirror in new[] { false, true })
+        foreach (bool manual in new[] { false, true })
+        foreach (int front in new[] { 1, 2 })
+        {
+            RectI Flip(RectI r) => mirror ? r with { X = area.Right - r.Right } : r;
+            var viewer = W(1, Flip(new(105, 70, 1010, 900)), front == 1, resize: false);
+            var work = W(2, Flip(new(965, 40, 1100, 955)), front == 2);
+            WindowSnapshot[] desktop = front == 1 ? [viewer, work] : [work, viewer];
+            var result = Plan(desktop, Task(front, manual));
+            var next = TaskLayoutSession.Project(desktop, result);
+            var label = $"front={front}, mirror={mirror}, manual={manual}";
+            check(result.Moves is [{ Window.Handle: 1 } move] && result.Layers.Count == 0 &&
+                move.TargetVisualRect == Flip(new(0, 70, 1010, 900)),
+                $"partial translation uses the free side without pulling the clipped neighbor inward ({label})");
+            long Exposed(WindowSnapshot[] pair) => pair[1].VisualRect.Intersect(area).Area -
+                pair[1].VisualRect.Intersect(area).Intersect(pair[0].VisualRect).Area;
+            check(Exposed(next) - Exposed(desktop) == 105 * 900 &&
+                Exposed(Switch(next)) - Exposed(Switch(desktop)) == 105 * 900 &&
+                Plan(Switch(next), Task(3 - front)).Moves.Count == 0 &&
+                Plan(next, Task(front, manual)).Moves.Count == 0,
+                $"both focus orders gain real pixels and returning does not move the pair again ({label})");
+        }
+
+        var workRight = W(2, new(960, 50, 960, 920), true);
+        var side = W(1, new(165, 80, 925, 860));
+        WindowSnapshot[] overlap = [workRight, side];
+        var active = Task(2);
+        var separating = active with { GestureAnchor = 2, AllowGestureAssist = true, IsWorkspaceObservation = false,
+            RecentGesture = new(2, workRight.VisualRect with { X = 620 }, workRight.VisualRect, area,
+                ManualGestureKind.Move, [], 360, 50) { ProcessId = 2 } };
+        var helped = Plan(overlap, separating);
+        check(helped.PreservesManualEdit && helped.Moves is [{ Window.Handle: 1 } only] && helped.Layers.Count == 0 &&
+            only.TargetVisualRect == side.VisualRect with { X = workRight.VisualRect.Left - side.VisualRect.Width },
+            "an isolated drag exposing a companion can still use its spare outer space without resizing");
+        var activeEdit = new ForegroundHistory();
+        var peerResize = new ManualWindowGesture(1, side.VisualRect with { Width = 1180 }, side.VisualRect, area,
+            ManualGestureKind.Resize, [], 280, 0);
+        activeEdit.Placed(side with { IsForeground = true }, peerResize, 2_000);
+        activeEdit.Resolve(overlap, 9_500, out var edited);
+        var continuing = separating with { RecentGesture = separating.RecentGesture! with { DurationMilliseconds = 6_000 },
+            Attention = new Dictionary<nint, LayoutAttention>
+            { [1] = active.Attention![1] with { LastEdit = edited[1].LastEdit }, [2] = active.Attention[2] } };
+        var kept = Plan(overlap, continuing);
+        var replay = RecordedTaskSignals.From(continuing, new Dictionary<nint, int> { [1] = 1, [2] = 2 }).ApplyToReplay(new(UseWorkingPairs: true));
+        check(kept.Moves.Count == 0 && kept.Layers.Count == 0 && kept.PreservesManualEdit &&
+            Plan(overlap, replay).Moves.Count == 0 && replay.RecentGesture?.DurationMilliseconds == 6_000,
+            "a slow drag that began right after editing its companion protects both, also in replay");
+        check(Plan(overlap, continuing with { RecentGesture = separating.RecentGesture }).Moves.Count == 1 &&
+            Plan(overlap, continuing with { ExplicitArrange = true }).Moves.Count == 1,
+            "a later independent drag or an explicit request can use the same free space");
+        var thirdEdit = continuing with { Focus = new(2, 3, 3) };
+        check(GesturePlacement.FollowsPeerEdit(thirdEdit, 1) && !GesturePlacement.FollowsPeerEdit(thirdEdit, 3) &&
+            !GesturePlacement.FollowsPeerEdit(thirdEdit with { AllowGestureAssist = false }, 1) &&
+            !GesturePlacement.FollowsPeerEdit(thirdEdit with { ExplicitArrange = true }, 1),
+            "changing the current partner preserves only the hand-set window for this release");
+        var weak = active with { Attention = new Dictionary<nint, LayoutAttention>
+            { [2] = new(1, 1, .8, 0, true), [1] = new(.7, .35, 0, .1, false) } };
+        var quiet = Plan(overlap, weak);
+        var session = new TaskLayoutSession();
+        check(quiet.Moves.Count == 0 && session.Requested(overlap, quiet, DateTimeOffset.UnixEpoch, context: weak),
+            "a switch without shared use does not authorize moving a neighbor");
+        session.Verify(overlap);
+        var stronger = session.PreserveVerifiedTask(overlap, active);
+        var fixedPlan = Plan(overlap, stronger);
+        check(session.PreserveVerifiedTask(overlap, weak).VerifiedTaskRepeat && !stronger.VerifiedTaskRepeat &&
+            fixedPlan.Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "stronger joint use reopens a verified keep and only the covered width is recovered");
+        session.Requested(overlap, fixedPlan, DateTimeOffset.UnixEpoch, context: stronger);
+        var verified = TaskLayoutSession.Project(overlap, fixedPlan);
+        session.Verify(verified);
+        check(session.PreserveVerifiedTask(Switch(verified), Task()).VerifiedTaskRepeat,
+            "a verified translation survives focus reversal");
+        var passive = weak with { Focus = new(2, 0, 0), WindowHints = [new(1, PassiveVisual: true, MediaCompanion: true)] };
+        check(Plan(overlap, passive).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "a visible passive companion needs no typing and no minimum overlap");
+        var fragment = W(3, new(115, 100, 960, 810));
+        var direct = Task(2, true) with { Focus = new(2, 0, 0), Attention = new Dictionary<nint, LayoutAttention>() };
+        check(Plan([.. overlap, fragment], direct).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 35 }],
+            "an idle sliver without a usable entry does not prevent explicit clearance");
+        bool Relieved(IntentLayoutPlan p) => p.Groups.Any(g => g.Selected == "lateral-relief");
+        check(!Relieved(Plan([.. overlap, fragment], direct with { WindowHints = [new(3, PassiveVisual: true)] })) &&
+            !Relieved(Plan([.. overlap, fragment], direct with { WindowHints =
+                [new(3, ProtectedRegions: [new(0, 0, .04, 1)])] })),
+            "an actively viewed third surface or its protected strip cannot be spent on a pair");
+        var third = W(3, new(0, 100, 85, 815));
+        var limited = Plan([.. overlap, third], active with { WindowHints = [new(3, PassiveVisual: true)] });
+        check(limited.Moves is [{ Window.Handle: 1, TargetVisualRect: var target }] &&
+            target == side.VisualRect with { X = third.VisualRect.Right },
+            "an outer reference limits the shift to the available part of the margin");
+        check(!Relieved(Plan(overlap, active with { PairHints = [new(1, 2, TaskRelation.Alternating)] })) &&
+            !Relieved(Plan(overlap, active with { Focus = new(2, 1, 1, "handoff") })) &&
+            Plan(overlap, active with { LocalPlacementWindow = 2 }).Moves.All(m => m.Window.Handle == 2) &&
+            Plan(overlap, active with { GestureAnchor = 1 }).Moves.All(m => m.Window.Handle != 1),
+            "alternation, navigation, local authority and a manual anchor keep their meaning");
+
+        WindowSnapshot[] shared = [W(1, new(76, 75, 1000, 880), true), W(2, new(866, 75, 980, 880))];
+        var both = TaskLayoutSession.Project(shared, Plan(shared, Task()));
+        check(both[0].VisualRect == shared[0].VisualRect with { X = 0 } &&
+            both[1].VisualRect == shared[1].VisualRect with { X = 940 },
+            "when neither margin is sufficient, combine both without reflow or vertical movement");
+        WindowSnapshot[] sliver = [W(2, new(950, 60, 966, 930), true), W(1, new(120, 80, 990, 860))];
+        check(Plan(sliver, Task(2)).Moves is [{ Window.Handle: 1, TargetVisualRect.X: 0 }],
+            "recover the large empty strip without nudging the foreground for four extra pixels");
+        WindowSnapshot[] centered = [W(1, new(150, 70, 810, 900), true), W(2, new(960, 70, 810, 900))];
+        check(Plan(centered, Task()).Moves.Count == 0 && Plan(centered, Task(manual: true)).Moves.Count == 0 &&
+            Plan(centered, Task(manual: true) with { WindowHints = [new(1, UsefulWidthDip: 1030)] })
+                .Moves.Any(m => m.Window.Handle == 1 && m.TargetVisualRect.Width > 810),
+            "empty margins confer no growth reward but measured width can still expand a working column");
+        WindowSnapshot[] quietColumns = [W(1, new(150, 70, 810, 740), true), W(2, new(960, 70, 810, 740))];
+        check(Plan(quietColumns, Task() with { Focus = new(1, 0, 0), Attention = new Dictionary<nint, LayoutAttention>
+            { [1] = new(1, 1, 1, 0, true) } }).Moves.Count == 0,
+            "a lower screen area fraction does not justify expanding into the unclicked column");
+
+        // 已经用尽外侧空位时，后窗可用屏外边缘换回正文。随宽度、DPI 和方向变化，
+        // 检查实际可见内容、标题入口和重复整理，不绑定特定窗口身份或目标像素。
+        foreach (var (width, dpi) in new[] { (1600, 96u), (2240, 120u), (2880, 144u) })
+        foreach (double fraction in new[] { .59, .615, .66 })
+        foreach (bool mirror in new[] { false, true })
+        {
+            var work = new RectI(-width, 31, width, width * 9 / 16 - (int)dpi / 2);
+            int span = (int)Math.Round(fraction * width);
+            WindowSnapshot Column(int id, bool right)
+            {
+                var frame = new RectI(right != mirror ? work.Right - span : work.Left,
+                    work.Top + 15, span, work.Height - 55);
+                return W(id, frame, front: right, resize: false) with { WorkArea = work, Dpi = dpi };
+            }
+            WindowSnapshot[] pair = [Column(2, true), Column(1, false)];
+            var ctx = Task(2) with { Displays = [new(1, work, work)] };
+            var plan = Plan(pair, ctx);
+            var next = TaskLayoutSession.Project(pair, plan);
+            var before = IntentLayoutPlanner.ScreenExposure(pair[1].VisualRect, [pair[0].VisualRect], work, dpi);
+            var r = next[1].VisualRect;
+            var after = IntentLayoutPlanner.ScreenExposure(r, [next[0].VisualRect], work, dpi);
+            string label = $"width={width}, share={fraction}, mirror={mirror}";
+            check(plan.Moves is [{ Window.Handle: 1 }] && plan.Layers.Count == 0 &&
+                r == pair[1].VisualRect with { X = r.X } && r.Width - r.Intersect(work).Width > 48 * dpi / 96 &&
+                after.Visible >= before.Visible && after.CenterVisible > before.CenterVisible && after.AccessWidth >= dpi,
+                $"distributing deep overlap improves the visible center while retaining a draggable title ({label})");
+            check(Plan(next, ctx).Moves.Count == 0 && Plan(Switch(next), ctx with
+                { Focus = Task().Focus, Attention = Task().Attention }).Moves.Count == 0,
+                $"a usable outer edge survives re-arrangement and switching back ({label})");
+        }
+
+        TaskLayoutContext display = Task(2) with { Displays = [new(1, area, area)] };
+        WindowSnapshot[] pressure = [W(2, new(752, 60, 1168, 910), true), W(1, new(0, 60, 1168, 910))];
+        bool KeepsInside(TaskLayoutContext ctx) => Plan(pressure, ctx).Moves.All(m =>
+            m.TargetVisualRect.Intersect(area) == m.TargetVisualRect);
+        check(KeepsInside(Task(2)) && KeepsInside(display with { Profile = new(AllowPeripheralBleed: false) }) &&
+            KeepsInside(display with { Profile = new(MaximumBleedDip: 0) }) &&
+            KeepsInside(display with { Displays = [new(1, area, area with { X = -40, Width = area.Width + 40 })] }),
+            "an unknown display, disabled overflow or a taskbar on the outer edge does not permit clipping");
+        check(KeepsInside(display with { WindowHints = [new(1, ProtectPeriphery: true)] }) &&
+            KeepsInside(display with { WindowHints = [new(1, ProtectedRegions: [new(0, 0, .12, 1)])] }) &&
+            KeepsInside(display with { Profile = new(ProtectWindowEdges: true) }),
+            "application edges, protected content and personal edge protection outrank a geometric center prior");
+        var hot = new double[16];
+        hot[0] = 1;
+        check(KeepsInside(display with { InteractionCells = new Dictionary<nint, double[]> { [1] = hot } }),
+            "observed activity on the outer edge defeats the default center hypothesis");
+        WindowSnapshot[] shallow = [W(2, new(855, 52, 1065, 920), true), W(1, new(0, 52, 1065, 920))];
+        check(Plan(shallow, display).Moves.Count == 0,
+            "a small center gain that cannot repay the loss after switching does not justify going off screen");
+        var applied = Plan(pressure, display);
+        var beforeReturn = pressure[1].VisualRect;
+        var submitted = applied.Moves.Single().TargetVisualRect;
+        var correction = PlacementCorrection.Observe(submitted, beforeReturn, beforeReturn, submitted, 96);
+        var attention = display.Attention!.ToDictionary();
+        attention[1] = attention[1] with { RecentReturn = correction };
+        check(correction?.X != null && Plan(pressure, display with { Attention = attention }).Moves.Count == 0,
+            "one direct manual return rejects the outward push without an undo shortcut");
+        // 矮窗也能正常使用。另一侧还有可用空间时，一次算清两侧，不允许下一帧再挪或强制回屏。
+        foreach (int margin in new[] { 0, 6, 88 })
+        {
+            WindowSnapshot[] compact = [W(2, new(748 - margin, 59, 1172, 838), true),
+                W(1, new(0, 296, 1172, 610))];
+            var move = Plan(compact, display);
+            var placed = TaskLayoutSession.Project(compact, move);
+            var focusBack = display with { Focus = Task().Focus, Attention = Task().Attention };
+            int expectedRight = margin <= 10 ? compact[0].VisualRect.Right : area.Right;
+            check(placed[1].VisualRect.Left < 0 && placed[0].VisualRect.Right == expectedRight &&
+                placed[1].VisualRect.Height == compact[1].VisualRect.Height &&
+                Plan(placed, display).Moves.Count == 0 && Plan(Switch(placed), focusBack).Moves.Count == 0,
+                $"a short reference uses available width in one pass and stays reachable (margin={margin})");
+        }
+        var sideFill = W(1, new(0, 0, area.Width / 2, area.Height));
+        check(Plan([pressure[0], sideFill], display).Moves.All(m => m.TargetVisualRect.Left >= area.Left),
+            "a full-height side placement is not deliberately pushed off screen");
+
+        foreach (bool positionOnly in new[] { false, true })
+        {
+            WindowSnapshot[] deep = [W(2, new(800, 50, 1120, 910), true), W(1, new(180, 80, 1110, 890))];
+            var prior = new PlacementPreference(1, 0, .46, .58, 0, -1, .55,
+                PreferWidth: !positionOnly, PreferCenter: positionOnly);
+            var plan = Plan(deep, active with { Placement = [prior] });
+            var next = TaskLayoutSession.Project(deep, plan);
+            check(plan.Moves is [{ Window.Handle: 1 }] && next[1].VisualRect == deep[1].VisualRect with { X = 0 } &&
+                next[0].VisualRect.HorizontalOverlapRatio(next[1].VisualRect) > OcclusionMetrics.HorizontalInsetFraction,
+                $"a partial gain can keep both widths under a single-axis prior (position={positionOnly})");
+        }
+
+        foreach (bool mirror in new[] { false, true })
+        foreach (uint dpi in new[] { 96u, 144u })
+        {
+            RectI Flip(RectI r) => mirror ? r with { X = area.Right - r.Right } : r;
+            WindowSnapshot[] near = [W(2, Flip(new(934, 50, 939, 920)), true) with { Dpi = dpi },
+                W(1, Flip(new(150, 70, 930, 895))) with { Dpi = dpi }];
+            var ctx = Task(2, true) with { Displays = [new(1, area, area)] };
+            var plan = Plan(near, ctx);
+            var next = TaskLayoutSession.Project(near, plan);
+            var edge = Flip(next[1].VisualRect);
+            check(plan.Moves is [{ Window.Handle: 1 }] && edge.X is >= 5 and <= 10 &&
+                edge == Flip(near[1].VisualRect) with { X = edge.X } && Plan(next, ctx).Moves.Count == 0,
+                $"a near-edge landing can stop a few physical pixels inside in one move ({dpi}, mirror={mirror})");
+        }
+        var rest = W(1, new(0, 50, 842, 890));
+        check(Plan([workRight, rest], display).Moves.Count == 0,
+            "a stationary window on the edge is never moved just to make an inset");
     }
 
     private static void CheckHorizontalReading(Action<bool, string> check)
@@ -130,10 +372,28 @@ internal static class LayeredWorkspaceChecks
             var release = new ManualWindowGesture(1, Window(1, new(0, 72, 700, 840)).VisualRect, resized[0].VisualRect,
                 area, ManualGestureKind.Resize, [], 280, 80) { ProcessId = 1 };
             var released = Plan(resized, context with { GestureAnchor = 1, RecentGesture = release, IsWorkspaceObservation = false });
-            check(released.Groups.Any(g => g.Portfolio?.Ballots.Any(b => b.Feasible &&
-                    b.Sources.Contains("horizontal-reading-pair-fixed-peer")) == true) &&
-                TaskLayoutSession.Project(resized, released)[0].VisualRect.Width == release.EndRect.Width,
-                $"a width edited at release can stay fixed while the peer takes the available space (mirrored={mirror})");
+            // 拉边前两窗已深叠，不能把普通的尺寸编辑当成分栏中缝。旧版只保护了主窗宽度。
+            check(released.Moves.Count == 0 && released.Layers.Count == 0 && released.PreservesManualEdit,
+                $"resizing without a shared divider preserves both working frames (mirrored={mirror})");
+            var fixedMain = resized[0] with { IsResizable = false };
+            var requested = Plan([fixedMain, resized[1]], context with { ExplicitArrange = true });
+            check(requested.Moves is [{ Window.Handle: 2 } moved] && requested.Layers.Count == 0 &&
+                Coverage(fixedMain.VisualRect, moved.TargetVisualRect) > Coverage(fixedMain.VisualRect, resized[1].VisualRect),
+                $"explicit arrangement can still expose more of the peer beside a fixed window (mirrored={mirror})");
+            var noRoom = Window(2, new(500, 80, area.Width - 500, 855));
+            var shared = Plan([fixedMain, noRoom], context with { ExplicitArrange = true });
+            check(shared.Groups.Any(g => g.Portfolio?.Ballots.Any(b => b.Feasible &&
+                    b.Sources.Contains("horizontal-reading-pair-fixed-peer")) == true),
+                $"a requested width projection can keep one width fixed when no outer space remains (mirrored={mirror})");
+
+            // 兼容没有连续编辑凭据的快照。旧的位置和叠放偏好本身不能授权将两扇窗改宽。
+            var outward = new ManualWindowGesture(1, Window(1, new(330, 80, 1200, 890)).VisualRect,
+                Window(1, new(-70, 80, 1200, 890)).VisualRect, area, ManualGestureKind.Move, [], 410, 0);
+            var separate = context with { IsWorkspaceObservation = false, GestureAnchor = 1, RecentGesture = outward,
+                Placement = [new(1, 2, mirror ? .58 : .42, .5, 0, -1, .95, InnerOverlap: .45, PreferWidth: false)] };
+            var keptApart = Plan([Window(1, new(-70, 80, 1200, 890)), Window(2, new(810, 40, 1110, 960))], separate);
+            check(keptApart.PreservesManualEdit && keptApart.Moves.Count == 0 && keptApart.Layers.Count == 0,
+                $"a move that exposes the peer cannot be paid back through an old overlap target (mirrored={mirror})");
 
             WindowSnapshot[] fixedWidth = [Window(1, new(0, 50, 1290, 940), false), Window(2, new(470, 80, 1260, 890), false)];
             var fixedPlan = Plan(fixedWidth, context);
