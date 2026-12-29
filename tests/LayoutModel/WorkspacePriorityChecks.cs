@@ -28,6 +28,17 @@ internal static class WorkspacePriorityChecks
         var shortList = AttentionLayout.Targets(group.Where(v => v.Window.Handle != 3).ToArray(), context, SmartTidyStrength.Balanced)!;
         check(targets[2].OutsideTask && !targets[4].OutsideTask && targets[1].Width == shortList[1].Width,
             "a brief fifth input does not shrink the established readers or displace passive monitoring");
+        var three = group.Take(3).ToArray();
+        var switchContext = context with { Focus = new(1,2,4,"recent-switch-pair"), WorkspaceCause = WorkspaceChangeCause.Focus };
+        AttentionTarget[] goals = [new(AttentionRole.Main, 500, 600, 100, true, true),
+            new(AttentionRole.Reference, 500, 600, 100, true, true), new(AttentionRole.Reference, 500, 600, 100, true, true)];
+        var coverage = IntentLayoutPlanner.SwitchCoverage(three, goals, area, [], switchContext)!;
+        RectI[] spaced = [new(0,20,550,720),new(570,20,550,720),new(1150,20,550,720)];
+        var crowded = spaced.ToArray();
+        crowded[1] = crowded[1] with { X = 200 };
+        check(coverage(new("clear",spaced,[0,1,2])) == 0x77 && coverage(new("crowded",crowded,[0,1,2])) != 0x77 &&
+            IntentLayoutPlanner.SwitchCoverage(three,goals,area,[], switchContext with { DisableContinuation = true }) == null,
+            "multi-window tie comparison checks continuous reading before and after the learned switch");
         var memory = new ReturnMemory();
         var rear = Window(9, new(260,160,1200,700));
         var click = new PointI(640,172);

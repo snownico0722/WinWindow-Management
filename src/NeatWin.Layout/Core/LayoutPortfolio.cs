@@ -96,7 +96,7 @@ internal static partial class IntentLayoutPlanner
         internal (Candidate Chosen, SolverPortfolio Portfolio) Finish(Candidate best, double bestRank, string context,
             double maxSpread, SolverRating[]? ratings, DateTimeOffset now, IntentAlternative[]? hypotheses,
             PairContinuation? continuation = null, double continuationBudget = 0,
-            IReadOnlyList<LayoutCandidateTrace>? audits = null)
+            IReadOnlyList<LayoutCandidateTrace>? audits = null, Func<Candidate, int>? switchCoverage = null)
         {
             int original = _ids[best], selected = original;
             var reps = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -156,6 +156,29 @@ internal static partial class IntentLayoutPlanner
                             .ThenBy(p => _entries[p.Id].Rank)
                             .Select(p => p.Id).DefaultIfEmpty(immediate).First();
                     future = new(continuation.Main, continuation.Peer, immediate, selected, continuationBudget, reachable);
+                }
+            }
+
+            // 三至四窗只比较现有解。当前和下次切回都不能丢失任何一块已可读内容，且不多动一扇窗。
+            if (continuation == null && switchCoverage != null && _entries[selected].Eligible)
+            {
+                var leader = _entries[selected].Candidate;
+                var keep = _entries[0].Candidate;
+                var finalists = _entries.Select((e, id) => (e, id)).Where(p =>
+                    p.e.Eligible && p.e.Rank <= bestRank + continuationBudget &&
+                    p.e.Candidate.Order.AsSpan().SequenceEqual(keep.Order) &&
+                    !p.e.Candidate.Rects.Where((r,i) => leader.Rects[i] == keep.Rects[i] && r != keep.Rects[i]).Any())
+                    .Take(33).ToArray();
+                continuationCandidates = finalists.Length;
+                continuationStatus = finalists.Length > 32 ? "multi-budget-exceeded" : "multi-leader-ineligible";
+                if (finalists.Length <= 32 && finalists.Any(p => p.id == selected))
+                {
+                    continuationStatus = "multi-switch";
+                    int current = switchCoverage(leader);
+                    selected = finalists.Select(p => (p.id, p.e.Rank, Mask: switchCoverage(p.e.Candidate)))
+                        .Where(p => p.Mask != current && (p.Mask & current) == current)
+                        .OrderByDescending(p => System.Numerics.BitOperations.PopCount((uint)p.Mask))
+                        .ThenBy(p => p.Rank).Select(p => p.id).DefaultIfEmpty(selected).First();
                 }
             }
 

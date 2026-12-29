@@ -56,7 +56,8 @@ internal static partial class IntentLayoutPlanner
                 (taskContext.StandardWorkspace || v.Window.Handle == focus.Main || v.Window.Handle == focus.Companion || focus.IsNavigationAncestor(v.Window.Handle) ||
                  v.VisibleRatio > 0 && (taskContext.HasRecentInput(v.Window.Handle) ||
                     taskContext.BehaviorHints?.GetValueOrDefault(v.Window.Handle)?.SharedUse >= .5 ||
-                    WorkingSurfaceObjective.IsGlanceSurface(v.Window.Handle, taskContext) ||
+                    WorkingSurfaceObjective.IsGlanceSurface(v.Window.Handle, taskContext) &&
+                        taskContext.Attention.GetValueOrDefault(v.Window.Handle)?.Weight >= ForegroundHistory.WorkingAttention ||
                     taskContext.Scene?.PrefersGlance(v.Window.Handle, taskContext) == true))).ToArray();
             taskContext = taskContext with { Focus = focus };
             if (WorkspacePriority.Select(taskWindows, taskContext) is { } priority)
@@ -665,7 +666,8 @@ internal static partial class IntentLayoutPlanner
                     var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
                         groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
                         continuation, continuationBudget: .25 * tieBudget,
-                        audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
+                        audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null,
+                        switchCoverage: SwitchCoverage(group, goals, area, obstacles, groupContext));
                     decision.Portfolio = decision.Portfolio with
                     {
                         Applied = weights,

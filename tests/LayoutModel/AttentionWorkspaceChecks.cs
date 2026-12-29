@@ -465,6 +465,7 @@ internal static class AttentionWorkspaceChecks
         var first = new LayoutRunObservation(LayoutRunObservation.CurrentVersion, "keep", "a", "automatic-workspace",
             frame, [], [], [new([1, 2], "keep", 0, [])], null, "kept-original", [],
             Signals: new(1, 2, 4, "recent-switch-pair", [], [], Attention: new(), WorkspaceCause: "Focus"));
+        ReplayEvidenceChecks(check, first);
         var path = Path.Combine(Path.GetTempPath(), $"keep-{Guid.NewGuid():N}.zip");
         try
         {
@@ -507,6 +508,51 @@ internal static class AttentionWorkspaceChecks
                 "the same keep command cannot overwrite even one pixel of measured change during or after verification");
         }
         finally { File.Delete(path); }
+    }
+
+    private static void ReplayEvidenceChecks(Action<bool, string> check, LayoutRunObservation source)
+    {
+        // 原生句柄不等于会话编号。故意倒置采集数组和回放桌面的次序。
+        var desktop = source.Before.Windows.Reverse().Select(w => new WindowSnapshot(700 + w.Id, w.Rect, w.Rect,
+            w.WorkArea, 1, default, true, w.Foreground, true, w.ZOrder)).ToArray();
+        var context = new TaskLayoutContext(Focus: new(701, 702, 4))
+        {
+            BehaviorHints = new Dictionary<nint, WindowBehaviorHint> { [702] = new(0, .8, .7) },
+            ReturnAnchors = new Dictionary<nint, ReturnAnchor> { [701] = new(desktop[1].VisualRect, null, 0) },
+        };
+        var input = RecordedLayoutInput.Capture(LayoutRoute.Smart, new(), null, desktop, [], context)
+            with { WindowIds = [2, 1] };
+        string path = Path.Combine(Path.GetTempPath(), $"evidence-{Guid.NewGuid():N}.zip");
+        string rules = Path.ChangeExtension(path, ".json");
+        try
+        {
+            File.WriteAllText(rules, JsonSerializer.Serialize(CompiledLayoutRules.Default));
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(zip.CreateEntry("plans-evidence.jsonl").Open()))
+            {
+                writer.WriteLine(JsonSerializer.Serialize(source with { Session = "mapped", Input = input }));
+                writer.WriteLine(JsonSerializer.Serialize(source with { Session = "legacy" }));
+                writer.WriteLine(JsonSerializer.Serialize(source with { Session = "ambiguous",
+                    Input = input with { WindowIds = [1, 1] } }));
+            }
+            foreach (bool rollout in new[] { false, true })
+            {
+                using var output = new StringWriter();
+                string[] args = rollout ? ["--session-rollout", path, rules] : [path, rules];
+                check(LayoutReplayEngine.RunCli(args, output) == 0, "replay with replacement rules runs");
+                var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(line => line.StartsWith('{')).Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                    .Where(row => row.TryGetProperty("RequestId", out _)).ToArray();
+                check(rows.Length == (rollout ? 3 : 6) && rows.All(row =>
+                    row.GetProperty("Session").GetString() == "mapped"
+                        ? row.GetProperty("BehaviorHintIds").Deserialize<int[]>() is [2] &&
+                            row.GetProperty("ReturnAnchorIds").Deserialize<int[]>() is [1]
+                        : row.GetProperty("BehaviorHintIds").ValueKind == JsonValueKind.Null &&
+                            row.GetProperty("ReturnAnchorIds").ValueKind == JsonValueKind.Null),
+                    "rule replacement maps behavior and return evidence by instance, skipping absent or ambiguous identities");
+            }
+        }
+        finally { File.Delete(path); File.Delete(rules); }
     }
 
     private static void VerifiedTaskChecks(Action<bool, string> check)
