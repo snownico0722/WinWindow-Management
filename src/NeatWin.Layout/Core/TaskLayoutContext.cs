@@ -199,9 +199,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal bool IsAutomaticLayout => !ExplicitArrange && (IsWorkspaceObservation || GestureAnchor != 0);
     internal bool IsAutomaticBackground(WindowSnapshot window) => IsAutomaticLayout && !window.IsForeground && window.Handle != GestureAnchor;
 
-    // 个人设置和应用识别只提供限制。是否值得利用该边，仍由共同任务的几何和内容决定。
+    // 实时决策看内容和边缘条件。旧录制没有 AdaptiveEdges，复算时保留当年的全局限制。
     internal bool AllowsOuterEdge(WindowSnapshot window) =>
-        Preferences is { AllowPeripheralBleed: true, MaximumBleedDip: > 0, ProtectWindowEdges: false } &&
+        (Preferences.AdaptiveEdges || Preferences is { AllowPeripheralBleed: true, MaximumBleedDip: > 0, ProtectWindowEdges: false }) &&
         WindowHints?.Any(h => h.Handle == window.Handle && h.ProtectPeriphery) != true;
 
     internal bool HoldsWorkAreaFrame(WindowSnapshot window) => IsAutomaticLayout &&

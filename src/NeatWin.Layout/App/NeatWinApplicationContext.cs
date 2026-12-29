@@ -61,6 +61,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
     // 旧 human-factors.json 只留给旧版本。实时布局不再从隐藏开关恢复出屏上限或观看距离。
     private static readonly TaskLayoutProfile LayoutDefaults = new(AdaptiveEdges: true);
     private readonly ReturnMemory _returnMemory = new();
+    private readonly CompanionReturn _companionReturn = new();
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
     private readonly TaskSurfaces _surfaces;
@@ -126,6 +127,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             sample => _journal.Note("timing-sample", detail: sample, tick: sample.Ended));
         _workspaceMonitor.DesktopSwitched += ClearPointerApproach;
         _workspaceMonitor.DesktopSwitched += _returnMemory.Clear;
+        _workspaceMonitor.DesktopSwitched += _companionReturn.Clear;
         _workspaceMonitor.ReadMousePhase = (tick, desk) =>
             ReadMouseMotion(tick, desk)?.Evaluate(_pointerApproach.Profile);
         _workspaceMonitor.ForegroundObserved += (handle, tick) => _journal.ObserveFollowup("focus", handle, tick: tick);
@@ -235,7 +237,13 @@ internal sealed class NeatWinApplicationContext : IDisposable
                     _taskSession.Gesture(gesture, DateTimeOffset.UtcNow);
                     _focus.Placed(moved, gesture, Environment.TickCount64, releasedDesktop);
                     if (_referenceStore.Enabled && gesture.StartRect != gesture.EndRect && moved.VisualRect == gesture.EndRect)
-                        _returnMemory.Place(moved, _recorder.Identity.Id(moved), gesture.ReleasedTick);
+                    {
+                        long release = gesture.ReleasedTick ?? Environment.TickCount64;
+                        int instance = _recorder.Identity.Id(moved);
+                        _returnMemory.Place(moved, instance, release);
+                        if (_behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode))
+                            _companionReturn.Manual(moved, instance, gesture.StartRect, releasedDesktop, release);
+                    }
                     if (_referenceStore.Enabled)
                     {
                         // 手势比已在后台计算的历史规则更新。旧批次不能覆盖已经发生的纠正。
@@ -336,7 +344,11 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
     internal RecorderStatus Recorder => _recorder.Status;
     internal BehaviorSettings Behavior => _behaviorMonitor.Status;
-    internal void SetBehaviorLearning(bool enabled) => _behaviorMonitor.SetLearning(enabled);
+    internal void SetBehaviorLearning(bool enabled)
+    {
+        _behaviorMonitor.SetLearning(enabled);
+        if (!enabled) _companionReturn.Clear();
+    }
     internal void SetAutoEnableBehavior(bool enabled) => _behaviorMonitor.SetAutoEnableNewRules(enabled);
     internal void SetBehaviorEnabled(string id, bool enabled) => _behaviorMonitor.SetEnabled(id, enabled);
     internal void ImportBehaviorRules(string path) => _behaviorMonitor.ImportRules(path);
@@ -375,6 +387,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _recorder.SessionLearning.Reset();
             if (value.UseReference) _recorder.SessionLearning.Load(_referenceStore.ReadFit());
             _returnMemory.Clear();
+            _companionReturn.Clear();
             _useTimingPersonalization = value.UseReference;
             if (value.UseReference && AutomaticLayoutPolicy.UsesFullPlanner(value.Mode))
                 _ = _referenceStore.Placement.Warmup();
@@ -403,6 +416,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             throw;
         }
         _behaviorMonitor.ResetIdleHistory();
+        _companionReturn.Clear();
         _automaticMode = value.Mode;
         _recorder.SetLiveSensing(_automaticMode);
     }
@@ -444,6 +458,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _savedTimingRevision = _workspaceMonitor.Timing.Revision;
         ClearPlacementShadow();
         _behaviorMonitor.ClearLearning();
+        _companionReturn.Clear();
         _returnMemory.Clear();
         _taskSession.Invalidate();
     }
@@ -912,6 +927,16 @@ internal sealed class NeatWinApplicationContext : IDisposable
             // 搭档解析和手势权限留给统一派发层。实时执行和回放都从同一份未放宽权限的输入开始。
             taskContext = taskContext with { Placement = placements };
             taskContext = _taskSession.PreserveVerifiedTask(snapshot, taskContext);
+            if (useReference && _behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode) &&
+                taskContext.Decision.Occasion == LayoutOccasion.Departure && front != null && focus.Main == front.Handle &&
+                _companionReturn.Depart(front, _recorder.Identity.Id(front), snapshot, capturedAt) is { } home &&
+                taskContext.ReturnAnchors?.GetValueOrDefault(front.Handle) is { } anchor && anchor.Placed == front.VisualRect &&
+                !taskContext.HoldsTextView(front))
+            {
+                var anchors = new Dictionary<nint, ReturnAnchor>(taskContext.ReturnAnchors!) { [front.Handle] = anchor with { Restore = home } };
+                taskContext = taskContext with { ReturnAnchors = anchors, LocalPlacementWindow = front.Handle,
+                    VerifiedRepeat = false, VerifiedTaskRepeat = false };
+            }
             // Save the learned inputs separately so an offline rule edit can replace an old slot.
             if (useReference)
                 taskContext = taskContext with { SolverRatings = _referenceStore.Placement.Ratings(), ShadowTime = focusObservedAt };

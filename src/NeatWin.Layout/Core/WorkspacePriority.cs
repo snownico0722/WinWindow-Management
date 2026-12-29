@@ -25,7 +25,7 @@ internal static class WorkspacePriority
     }
 }
 
-internal sealed record ReturnAnchor(RectI? Placed, PointI? Click, int Hits);
+internal sealed record ReturnAnchor(RectI? Placed, PointI? Click, int Hits, RectI? Restore = null);
 
 // 只认真实手摆和从后台点回。自动落位不改写记忆，避免每轮小移累积成一次换边。
 internal sealed class ReturnMemory

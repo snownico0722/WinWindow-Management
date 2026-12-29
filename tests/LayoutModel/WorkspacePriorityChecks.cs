@@ -39,6 +39,21 @@ internal static class WorkspacePriorityChecks
         check(coverage(new("clear",spaced,[0,1,2])) == 0x77 && coverage(new("crowded",crowded,[0,1,2])) != 0x77 &&
             IntentLayoutPlanner.SwitchCoverage(three,goals,area,[], switchContext with { DisableContinuation = true }) == null,
             "multi-window tie comparison checks continuous reading before and after the learned switch");
+        var habit = new CompanionReturn();
+        var home = Window(1, new(460, 60, 1020, 850));
+        var adjusted = Window(1, new(80, 60, 1020, 850));
+        var peer = Window(2, new(1100, 60, 810, 850)) with { ProcessId = 77 };
+        for (int i = 0; i < 3; i++)
+        {
+            int tick = i * 20_000;
+            habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], tick);
+            var restore = habit.Depart(adjusted, 10, [adjusted], tick + 6000);
+            check(i == 2 ? restore == home.VisualRect : restore == null,
+                $"companion departure needs two earlier inverse manual sequences, round {i}");
+            habit.Manual(home, 10, adjusted.VisualRect, [home], tick + 8000);
+        }
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted, peer], 80_000);
+        check(habit.Depart(adjusted, 11, [adjusted], 85_000) == null, "new instances never inherit a manual restoration");
         var memory = new ReturnMemory();
         var rear = Window(9, new(260,160,1200,700));
         var click = new PointI(640,172);

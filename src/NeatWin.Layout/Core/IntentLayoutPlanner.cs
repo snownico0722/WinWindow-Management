@@ -269,10 +269,15 @@ internal static partial class IntentLayoutPlanner
                     if (estimates.TryGetValue(c, out var known)) return known;
                     return estimates[c] = Breakdown(c);
                 }
+                var recovery = group is [var sole] && localPlacement == 0 && groupContext.Decision.Occasion == LayoutOccasion.Departure &&
+                    !groupContext.HoldsTextView(sole.Window) && groupContext.ReturnAnchors?.GetValueOrDefault(sole.Window.Handle)
+                        is { Placed: { } source, Restore: { } home } && source == original[0] ? home : (RectI?)null;
                 TaskCostBreakdown Breakdown(Candidate c, double? referenceCost = null)
                 {
                     if (estimates != null && estimates.TryGetValue(c, out var known)) return known;
                     var cost = StandardCost(c);
+                    if (recovery != null && c.Rects[0] != recovery)
+                        cost = cost with { PersonalPlacement = cost.PersonalPlacement + .35 };
                     if (sites.Length != 0)
                         cost = cost with { Continuity = cost.Continuity + ReturnAccess.Loss(sites, group, c.Rects, c.Order) };
                     // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
@@ -297,7 +302,7 @@ internal static partial class IntentLayoutPlanner
                 // 给另一扇窗让位时，仅允许已经核过两种层序、原尺寸、无新增出屏的平移。
                 // 只有摆开的那对窗口有这个权限。不能借此挪动第三扇或重新分配两窗宽度。
                 if (revealing) settledReason = "manual-reveal";
-                if (reliefs.Length == 0 && settledReason is { } reason)
+                if (recovery == null && reliefs.Length == 0 && settledReason is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
                     traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), "keep", stackSignal,
@@ -324,6 +329,13 @@ internal static partial class IntentLayoutPlanner
                 HeldLayoutAxes? hold = null;
                 var bestBreakdown = baselineBreakdown;
                 TaskCostBreakdown? beforeSimplifying = null;
+                if (recovery is { } targetFrame)
+                {
+                    Evaluate(new("companion-return", [targetFrame], order), 0);
+                    portfolio.CompletionStop = "companion-return";
+                    FinishGroup();
+                    continue;
+                }
                 // 原尺寸让位若已通过统一保护和介入门槛，就不用为这次小调整再生成分栏、缩放与换层方案。
                 // 让位被拦下或收益不足时，原本就可读的桌面继续保留。不要因尝试小幅平移而触发全组重排。
                 if (reliefs.Length > 0)

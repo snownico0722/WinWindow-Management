@@ -87,6 +87,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private bool Supported(Entry e) => !e.Rule.IsLocal ||
         e.Key != null && _discovery.History.GetValueOrDefault(e.Key)?.Supports(e.Rule.Action) == true;
 
+    internal bool Learning => _configuration.Learn;
     internal BehaviorSettings Status => new(_configuration.Learn, _entries
         .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule), !Supported(e))).ToArray(), _configuration.AutoEnableNewRules);
 
