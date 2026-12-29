@@ -272,4 +272,5 @@
   <data name="ApplicationPathUnavailable" xml:space="preserve"><value>找不到保存的程序文件。</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows 资源管理器暂时不可用，无法启动程序。</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>此窗口未能收起为图标。</value></data>
+  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>交接证据不足，暂不执行。</value></data>
 </root>

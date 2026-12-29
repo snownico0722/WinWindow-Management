@@ -1,0 +1,44 @@
+using NeatWin.Core;
+
+internal static class WorkspacePriorityChecks
+{
+    internal static void Run(Action<bool,string> check)
+    {
+        var area = new RectI(0,0,1920,1080);
+        var frame = new RectI(20,80,1000,800);
+        var corner = new RectI(520,80,500,440);
+        var a = OcclusionMetrics.Measure(frame, [corner], 96);
+        var b = OcclusionMetrics.Measure(frame, [corner with { Height = 441 }], 96);
+        check(!a.Fits(frame, 720, 576) && a.Fits(frame, 500, 800) &&
+            a.ReadableFraction(frame, 1000, 800) == b.ReadableFraction(frame, 1000, 800),
+            "a one-pixel change in an L-shaped mask cannot create or remove a full reading block");
+        HorizontalSlot[] slots = [new(20, 710, 500, true, 1), new(630, 600, 600, false, 1), new(1290, 540, 450, true, 1)];
+        check(OrderedWindowChain.FitBetweenAnchors(0, 1920, slots, 10) && slots[0].PreferredWidth == 620 &&
+            slots[2].PreferredWidth == 540 && OrderedWindowChain.Place(0,1920,slots,10) is [0,630,1290],
+            "a fixed middle frame isolates shortages even when total width fits");
+        WindowSnapshot Window(int id, RectI r) => new(id, r, r, area, 1, default, true, id == 1, true, id, 96, 3);
+        VisibleWindow Visible(WindowSnapshot w) => new(w, w.VisualRect.Area, w.VisualRect.Area, 1);
+        var group = Enumerable.Range(1,5).Select(i => Visible(Window(i, frame with { X = i * 100 }))).ToArray();
+        var evidence = group.ToDictionary(v => v.Window.Handle, v => new LayoutAttention(1, .75, 1, .7, v.Window.IsForeground));
+        evidence[3] = new(1,0,1,0,false);
+        evidence[5] = new(1,0,0,0,false);
+        var context = new TaskLayoutContext(Attention:evidence, Focus:new(1,2,4),
+            WindowHints:[new(5, PassiveVisual:true)]) { IsWorkspaceObservation = true };
+        var targets = AttentionLayout.Targets(group, context, SmartTidyStrength.Balanced)!;
+        var shortList = AttentionLayout.Targets(group.Where(v => v.Window.Handle != 3).ToArray(), context, SmartTidyStrength.Balanced)!;
+        check(targets[2].OutsideTask && !targets[4].OutsideTask && targets[1].Width == shortList[1].Width,
+            "a brief fifth input does not shrink the established readers or displace passive monitoring");
+        var memory = new ReturnMemory();
+        var rear = Window(9, new(260,160,1200,700));
+        var click = new PointI(640,172);
+        memory.Click(rear, 10, click, 100);
+        VisibleWindow[] covers = [Visible(Window(1, new(0,0,564,660))), Visible(Window(2, new(708,0,1100,660)))];
+        var anchors = memory.Bind([rear], _ => 10, 120);
+        var sites = ReturnAccess.Compile(covers, [rear], context with { ReturnAnchors = anchors });
+        var boxes = covers.Select(v => v.Window.VisualRect).ToArray();
+        var other = boxes.Select(r => r with { X = r.X + 152 }).ToArray();
+        check(sites.Length == 1 && ReturnAccess.Loss(sites, covers, boxes, [0,1]) == 0 &&
+            ReturnAccess.Loss(sites, covers, other, [0,1]) > .5 &&
+            memory.Bind([rear], _ => 11, 130) == null, "same exposure at a different site loses the old click; replacement instances forget it");
+    }
+}

@@ -59,7 +59,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private (long Tick, MouseMotionFeatures Features)? _settledMotion;
     private bool _useTimingPersonalization;
     // 旧 human-factors.json 只留给旧版本。实时布局不再从隐藏开关恢复出屏上限或观看距离。
-    private static readonly TaskLayoutProfile LayoutDefaults = new();
+    private static readonly TaskLayoutProfile LayoutDefaults = new(AdaptiveEdges: true);
+    private readonly ReturnMemory _returnMemory = new();
     private AutomaticLayoutMode _automaticMode;
     private readonly WorkspaceAutoTidyMonitor _workspaceMonitor;
     private readonly TaskSurfaces _surfaces;
@@ -124,6 +125,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             () => _tidyRunning || _autoTidyManager.IsGestureInProgress, _focus, _surfaces, _recorder.WorkspaceChanged, () => _useTimingPersonalization, _journal.Schedule,
             sample => _journal.Note("timing-sample", detail: sample, tick: sample.Ended));
         _workspaceMonitor.DesktopSwitched += ClearPointerApproach;
+        _workspaceMonitor.DesktopSwitched += _returnMemory.Clear;
         _workspaceMonitor.ReadMousePhase = (tick, desk) =>
             ReadMouseMotion(tick, desk)?.Evaluate(_pointerApproach.Profile);
         _workspaceMonitor.ForegroundObserved += (handle, tick) => _journal.ObserveFollowup("focus", handle, tick: tick);
@@ -164,6 +166,9 @@ internal sealed class NeatWinApplicationContext : IDisposable
         };
         _autoTidyManager.PointerPressed += (window, pid, point, tick) =>
         {
+            if (_referenceStore.Enabled && _pointerDesktop.Tick is long sample && tick - sample is >= 0 and <= 300 &&
+                PointerAim.Hit(_pointerDesktop.Desktop, point) is { } target && target.Handle == window && target.ProcessId == pid)
+                _returnMemory.Click(target, _recorder.Identity.Id(target), point, tick);
             var aim = _pointerApproach.BeforePress(tick, out var issued);
             _recorder.RecordPointerPrediction(aim, window, pid, point, tick, issued,
                 _mouseStroke, _pointerDesktop.Desktop, _pointerDesktop.Tick, _mouseOrigin,
@@ -229,6 +234,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 {
                     _taskSession.Gesture(gesture, DateTimeOffset.UtcNow);
                     _focus.Placed(moved, gesture, Environment.TickCount64, releasedDesktop);
+                    if (_referenceStore.Enabled && gesture.StartRect != gesture.EndRect && moved.VisualRect == gesture.EndRect)
+                        _returnMemory.Place(moved, _recorder.Identity.Id(moved), gesture.ReleasedTick);
                     if (_referenceStore.Enabled)
                     {
                         // 手势比已在后台计算的历史规则更新。旧批次不能覆盖已经发生的纠正。
@@ -366,6 +373,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             if (!value.UseReference) SaveWorkspaceTiming();
             _referenceStore.SetEnabled(value.UseReference);
             _recorder.SessionLearning.Reset();
+            _returnMemory.Clear();
             _useTimingPersonalization = value.UseReference;
             if (value.UseReference && AutomaticLayoutPolicy.UsesFullPlanner(value.Mode))
                 _ = _referenceStore.Placement.Warmup();
@@ -435,6 +443,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _savedTimingRevision = _workspaceMonitor.Timing.Revision;
         ClearPlacementShadow();
         _behaviorMonitor.ClearLearning();
+        _returnMemory.Clear();
         _taskSession.Invalidate();
     }
     private void ClearPlacementShadow()
@@ -866,6 +875,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             {
                 PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
                 Focus = focus,
+                BehaviorHints = _behaviorMonitor.LayoutHints(snapshot),
+                ReturnAnchors = useReference ? _returnMemory.Bind(snapshot, w => _recorder.Identity.Id(w), capturedAt) : null,
                 HandoffScorePeer = focus.Main == observedFocus.Main ? handoffScorePeer : 0,
                 AllowGestureAssist = trigger == "automatic-gesture",
                 IsWorkspaceObservation = workspaceObservation,

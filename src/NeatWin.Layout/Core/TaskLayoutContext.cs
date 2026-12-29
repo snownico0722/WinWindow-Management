@@ -4,7 +4,7 @@ namespace NeatWin.Core;
 public sealed record TaskLayoutProfile(bool AllowUsefulResize = true, bool AllowPeripheralBleed = true,
     double MaximumBleedDip = 24, double JointVisibilityWeight = 1,
     double SpatialContinuityWeight = 1, double ComfortableWidthDip = 1120,
-    double ComfortableHeightDip = 800, bool ProtectWindowEdges = false)
+    double ComfortableHeightDip = 800, bool ProtectWindowEdges = false, bool AdaptiveEdges = false)
 {
     // 同一轮评分会反复查询该不可变配置。只为需要修正的外部输入构造副本。
     public TaskLayoutProfile Normalize() =>
@@ -133,6 +133,10 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
+    internal IReadOnlyDictionary<nint, WindowBehaviorHint>? BehaviorHints { get; init; }
+    internal IReadOnlyDictionary<nint, ReturnAnchor>? ReturnAnchors { get; init; }
+    // 在自动分组前冻结。候选和遮挡旁观者不得重新分走阅读预算。
+    internal HashSet<nint>? PriorityMembers { get; init; }
     internal nint HandoffScorePeer { get; init; }
 
     // 早期诊断把弱线索存进了搭档字段。重放时恢复为评分输入，避免它参与工作集和硬约束。

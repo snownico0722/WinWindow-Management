@@ -55,7 +55,16 @@ internal static partial class IntentLayoutPlanner
             var taskWindows = visible.Where(v => v.Window.MonitorHandle == monitor && !v.Window.VisualRect.IsEmpty && !v.Window.WorkArea.IsEmpty &&
                 (taskContext.StandardWorkspace || v.Window.Handle == focus.Main || v.Window.Handle == focus.Companion || focus.IsNavigationAncestor(v.Window.Handle) ||
                  v.VisibleRatio > 0 && (taskContext.HasRecentInput(v.Window.Handle) ||
+                    taskContext.BehaviorHints?.GetValueOrDefault(v.Window.Handle)?.SharedUse >= .5 ||
+                    WorkingSurfaceObjective.IsGlanceSurface(v.Window.Handle, taskContext) ||
                     taskContext.Scene?.PrefersGlance(v.Window.Handle, taskContext) == true))).ToArray();
+            taskContext = taskContext with { Focus = focus };
+            if (WorkspacePriority.Select(taskWindows, taskContext) is { } priority)
+            {
+                taskContext = taskContext with { PriorityMembers = priority };
+                taskWindows = taskWindows.Where(v => priority.Contains(v.Window.Handle) ||
+                    focus.IsNavigationAncestor(v.Window.Handle)).ToArray();
+            }
             // Only invite bystanders that physically cover a working surface (or its needed
             // expansion). Other background windows stay in the occlusion model as obstacles.
             var targets = AttentionLayout.Targets(taskWindows, taskContext with { Focus = focus }, options.SmartStrength)!;
@@ -131,10 +140,11 @@ internal static partial class IntentLayoutPlanner
                     (!w.IsTopmost || w.VisualRect.Intersect(area).Area >= area.Area * .15)).ToArray();
                 var sizeFloors = group.Select(v => groupContext.MinimumLayoutSize(v.Window, options)).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
+                var sites = ReturnAccess.Compile(group, obstacles, groupContext);
                 bool hasReleasedPair = !revealing ||
                     handles.Contains(taskContext.GestureAnchor) && handles.Contains(taskContext.Focus!.Companion);
                 var reliefs = hasReleasedPair
-                    ? FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order, revealing)
+                    ? FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order, revealing, sites)
                     : [];
                 LateralRelief? ReliefFor(Candidate c)
                 {
@@ -262,6 +272,8 @@ internal static partial class IntentLayoutPlanner
                 {
                     if (estimates != null && estimates.TryGetValue(c, out var known)) return known;
                     var cost = StandardCost(c);
+                    if (sites.Length != 0)
+                        cost = cost with { Continuity = cost.Continuity + ReturnAccess.Loss(sites, group, c.Rects, c.Order) };
                     // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
                     // WorkingSurfaceObjective 每恢复一份可见比例的边际价值约为 2。
                     if (ReliefFor(c) is { } relief)

@@ -22,7 +22,7 @@ internal static partial class IntentLayoutPlanner
 
     private static LateralRelief[] FindLateralReliefs(VisibleWindow[] group, RectI[] original, RectI area,
         TaskLayoutContext context, TaskEvidence[] relations, AttentionTarget[]? goals,
-        WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order, bool revealOnly)
+        WindowLayoutObjective[] objectives, WindowSnapshot[] obstacles, int[] order, bool revealOnly, ReturnAccess[] sites)
     {
         if (goals == null || !context.PairPlanningEnabled || context.GeometryOnlyWindow != 0 ||
             context.Focus is not { Main: not 0 } focus || focus.Evidence == "handoff" ||
@@ -108,6 +108,31 @@ internal static partial class IntentLayoutPlanner
             int leftShift = peer == left ? leftOnly : recover - rightOnly;
             Offer(leftShift, recover - leftShift);
         }
+        // 不只比较起点和尽头。外侧刚好不再遮住历史入口、内侧刚好满足已知内容宽度时，
+        // 多走一步的收益会改变。只试这几个几何边界，沿用两种层序和全部保护检查。
+        void Boundary(int i, int distance, int maximum)
+        {
+            if (distance <= 0 || distance >= maximum) return;
+            Offer(i == left ? distance : 0, i == right ? distance : 0);
+        }
+        foreach (var site in sites)
+        {
+            if (site.Site.IsEmpty) continue;
+            if (site.Site.Bottom > a.Top && site.Site.Top < a.Bottom)
+                Boundary(left, a.Left - site.Site.Right, leftOnly);
+            if (site.Site.Bottom > b.Top && site.Site.Top < b.Bottom)
+                Boundary(right, site.Site.Left - b.Right, rightOnly);
+        }
+        foreach (int i in new[] { left, right })
+        {
+            var w = group[i].Window;
+            if (!goals[i].LearnedWidth && !(context.WindowHints?.Any(h => h.Handle == w.Handle && h.UsefulWidthDip > 0) == true))
+                continue;
+            int uncovered = original[i].Width - overlap;
+            int missing = goals[i].Width - uncovered;
+            Boundary(left, missing, leftOnly);
+            Boundary(right, missing, rightOnly);
+        }
         // 剩余遮挡深时，后窗再向外挪一段，比较把损失分摊到两侧的效果。
         // 先扣掉已经出屏的部分。只让后窗向外越界，刚松手的窗口仍由原有权限保护。
         var rear = group[peer].Window;
@@ -176,8 +201,8 @@ internal static partial class IntentLayoutPlanner
                         balanceGain += after.WeightedVisible - inside.WeightedVisible;
                     }
                     // 无论还剩多少重叠，都可以参与比较。可读性不足时继续求解改宽等方案。
-                    if (after.UsefulWidth < .72 * goals[i].Width ||
-                        after.UsefulHeight(frames[i]) < .72 * goals[i].Height) readable = false;
+                    if (!after.Fits(content?.Content(frames[i]) ?? frames[i], .72 * goals[i].Width, .72 * goals[i].Height))
+                        readable = false;
                 }
             }
             // 仅给另一扇窗腾地不足以牺牲这扇窗。当前多看见的内容还应抵过切回时仍在屏外的部分。

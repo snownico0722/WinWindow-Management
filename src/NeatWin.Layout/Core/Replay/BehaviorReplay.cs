@@ -30,7 +30,8 @@ internal static class BehaviorReplay
         foreach (var segment in frames.GroupBy(f => (f.Session, f.Segment)))
         {
             var ordered = segment.OrderBy(f => f.Tick).ToArray();
-            var predictions = Predict(ordered, rules.Rules!);
+            var discovery = new WindowBehaviorDiscovery();
+            var predictions = Predict(ordered, rules.Rules!, discovery);
             var events = ordered.SelectMany(frame => frame.Events.Select(e => (frame.Tick, Item: e))).ToArray();
             var results = predictions.Select(p =>
             {
@@ -38,9 +39,10 @@ internal static class BehaviorReplay
                 var match = followUp.FirstOrDefault(m => m.Item.WindowId == p.Window &&
                     m.Item.Cause == "observed" && DismissalMatches(p.Action, m.Item.Event));
                 var outcome = match.Item is not null
-                    ? followUp.Any(m => m.Tick > match.Tick && m.Tick - match.Tick <= 10_000 &&
+                    ? events.Any(m => m.Tick > match.Tick && m.Tick - match.Tick <= 10_000 &&
                         m.Item.Event == "appeared" && m.Item.App.Equals(p.App, StringComparison.OrdinalIgnoreCase))
-                        ? "returned-soon" : "observed-matching-dismissal"
+                        ? "returned-soon" : ordered[^1].Tick - match.Tick < 10_000
+                            ? "follow-up-unknown" : "observed-matching-dismissal"
                     : followUp.Any(m => m.Item.WindowId == p.Window && (m.Item.Event is "hidden" or "unavailable" ||
                         m.Item.Cause == "winwindow" && DismissalMatches(p.Action, m.Item.Event))) || ordered[^1].Tick - p.Tick < 30_000
                         ? "follow-up-unknown" : "no-matching-dismissal";
@@ -51,11 +53,20 @@ internal static class BehaviorReplay
                 segment.Key.Session, segment.Key.Segment, Frames = ordered.Length,
                 Counts = results.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count()),
                 Proposals = results,
+                // 显式候选的预测与自然行为的分母分别报告，后者不从回放中提议的动作学习。
+                Evidence = discovery.History.Select(pair => new
+                {
+                    Pattern = pair.Key, Opportunities = pair.Value.Recent.Length, pair.Value.Unknown,
+                    Minimized = pair.Value.Recent.Count(c => c == 'm'), Closed = pair.Value.Recent.Count(c => c == 'c'),
+                    Returned = pair.Value.Recent.Count(c => c is 'r' or 's'), Kept = pair.Value.Recent.Count(c => c == 'k'),
+                    Suggestion = pair.Value.Hint()
+                }),
             }));
         }
     }
 
-    internal static List<Prediction> Predict(WindowBehaviorFrame[] frames, WindowBehaviorRule[] rules)
+    internal static List<Prediction> Predict(WindowBehaviorFrame[] frames, WindowBehaviorRule[] rules,
+        WindowBehaviorDiscovery? discovery = null)
     {
         var current = new Dictionary<int, BehaviorWindow>();
         var predictions = new List<Prediction>();
@@ -64,6 +75,13 @@ internal static class BehaviorReplay
         HashSet<int>? preserved = null;
         foreach (var frame in frames)
         {
+            // 超过正常心跳长度的缺口不拼接交接样本，也不能补造执行机会。
+            if (frame.Tick - previous > 6500)
+            {
+                discovery?.Reset();
+                foreach (var (_, sequence) in sequences) sequence.Reset();
+                previous = frame.Tick;
+            }
             // The recorder writes only deltas and a heartbeat. Replay stable state between them.
             for (long tick = previous + 550; tick < frame.Tick && tick - previous <= 5_500; tick += 550)
                 Observe(tick, frame.Time.UtcTicks - (frame.Tick - tick) * TimeSpan.TicksPerMillisecond, []);
@@ -73,14 +91,14 @@ internal static class BehaviorReplay
                 switch (item.Event)
                 {
                     case "appeared":
-                        current[item.WindowId] = new(item.WindowId, item.App, item.ProcessStartedUtc, false);
+                        current[item.WindowId] = new(item.WindowId, item.App, item.ProcessStartedUtc, false, item.Class, item.Independent);
                         break;
                     case "foreground":
                     case "focus-cleared":
                         foreach (var w in current.Values.Where(w => w.Foreground).ToArray())
                             current[w.Id] = w with { Foreground = false };
                         if (item.Event == "foreground")
-                            current[item.WindowId] = new(item.WindowId, item.App, item.ProcessStartedUtc, true);
+                            current[item.WindowId] = new(item.WindowId, item.App, item.ProcessStartedUtc, true, item.Class, item.Independent);
                         break;
                     case "closed":
                     case "hidden":
@@ -93,21 +111,25 @@ internal static class BehaviorReplay
                 }
             }
             preserved = frame.NavigationSources?.ToHashSet();
-            Observe(frame.Tick, frame.Time.UtcTicks, departures);
+            Observe(frame.Tick, frame.Time.UtcTicks, departures,
+                frame.Events.Where(e => e.Cause == "winwindow").Select(e => e.WindowId).ToHashSet());
             previous = frame.Tick;
         }
         return predictions;
 
-        void Observe(long tick, long utc, Dictionary<int, BehaviorDeparture> departures)
+        void Observe(long tick, long utc, Dictionary<int, BehaviorDeparture> departures, HashSet<int>? automatic = null)
         {
             var windows = current.Values.ToArray();
+            discovery?.Observe(tick, utc, windows, departures, automatic ?? []);
             var alreadyProposed = new HashSet<int>();
             foreach (var (rule, sequence) in sequences)
             {
                 var update = sequence.Observe(tick, utc, windows, departures,
                     new(DelayMilliseconds: rule.InitialDelay), learn: false, canAct: true, preservedSources: preserved);
-                if (update.Dismiss is int id && alreadyProposed.Add(id) && current.TryGetValue(id, out var source))
+                if (update.Dismiss is not int id) continue;
+                if (alreadyProposed.Add(id) && current.TryGetValue(id, out var source))
                     predictions.Add(new(rule.Id, id, source.App, rule.Action, tick));
+                else sequence.SubmissionFailed(id);
             }
         }
     }

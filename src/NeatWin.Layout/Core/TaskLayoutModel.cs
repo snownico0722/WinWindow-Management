@@ -160,11 +160,11 @@ internal static partial class IntentLayoutPlanner
             return (0, 0);
         var display = context.Displays?.FirstOrDefault(d => d.Monitor == window.MonitorHandle && d.WorkArea == window.WorkArea);
         if (display is null) return (0, 0);
-        // 旧 Bleed 配置限制普通候选的小幅外伸。只有经两种层序验证的后台平移可按
+        // 旧回放保留原上限。实时普通提案只试窗宽的一小部分，经两种层序验证的后台平移可按
         // 实际工作宽度另算出屏空间。两种路径都不越过任务栏、相邻显示区域或受保护的边。
         var amount = balance
             ? Math.Max(0, window.VisualRect.Width - AttentionLayout.RequiredDragWidth(window.Dpi))
-            : (int)Math.Round(Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
+            : (int)Math.Round(profile.AdaptiveEdges ? window.VisualRect.Width * .035 : Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
         var left = display.WorkArea.Left == display.Bounds.Left ? amount : 0;
         var right = display.WorkArea.Right == display.Bounds.Right ? amount : 0;
         foreach (var other in context.Displays!.Where(d => d.Monitor != display.Monitor))
@@ -421,7 +421,7 @@ internal static partial class IntentLayoutPlanner
                 {
                     needWidth = target.WidthFor(b.Width, area.Width);
                     needHeight = target.HeightFor(b.Height, area.Height);
-                    double readable = Math.Min(exposedWidth / needWidth, exposedHeight / needHeight);
+                    double readable = exposure.ReadableFraction(b, needWidth, needHeight);
                     bool main = target.Role == AttentionRole.Main;
                     // A task can alternate with its source and still need a full view of the active content.
                     if (main) mainDeficit += Missing(readable / .72);

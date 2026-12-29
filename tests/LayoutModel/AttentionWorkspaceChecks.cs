@@ -156,9 +156,9 @@ internal static class AttentionWorkspaceChecks
         WindowSnapshot? Reclaim(WindowSnapshot[] scene, long tick) =>
             tracker.Choose(scene, new([], [], []), context, SmartTidyStrength.Balanced, tick, w => (int)w.Handle, history);
         check(Reclaim(layered, 1000) == null && Reclaim(layered, 301000) == null &&
-            Reclaim(layered, 961000)?.Handle == strip.Handle &&
+            Reclaim(layered, 961000) == null &&
             Reclaim([.. layered.Take(3), strip with { VisualRect = hidden.VisualRect }], 962000) == null,
-            "a long-idle rear strip can clear visible desktop space while a fully buried window stays put");
+            "idle duration and a narrow exposed edge alone cannot authorize minimization");
 
         var uneven = new[] { Window(1, 20, 80, 1400, 800), Window(2, 1040, 80, 420, 800) };
         var shared = TaskLayoutSession.Project(uneven, Balanced(uneven, comparisonContext));

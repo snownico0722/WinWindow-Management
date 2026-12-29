@@ -272,4 +272,5 @@ Click to expand · Drag to move</value></data>
   <data name="ApplicationPathUnavailable" xml:space="preserve"><value>The saved application file could not be found.</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows Explorer is unavailable. The application could not be launched.</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>This window could not be collapsed to an icon.</value></data>
+  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>Paused until more consistent handoffs are observed.</value></data>
 </root>

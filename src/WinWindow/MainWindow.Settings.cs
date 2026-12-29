@@ -176,7 +176,7 @@ public partial class MainWindow
     private async void ResetLayout_Click(object sender, RoutedEventArgs e)
     {
         if (_layoutPreferences is not { } v) return;
-        var defaults = v with { Options = new(), Behavior = new(), Task = new(new TaskLayoutProfile()) };
+        var defaults = v with { Options = new(), Behavior = new() };
         await SaveLayoutPreferencesAsync(defaults);
         if (_layoutPreferences is { } current) DisplayPreferences(current);
     }
@@ -225,6 +225,7 @@ public partial class MainWindow
             var fitText = new TextBlock
             {
                 Text = item.Fit.Suppressed ? UiText.Get("BehaviorPausedAfterReopen")
+                    : item.NeedsEvidence ? UiText.Get("BehaviorNeedsEvidence")
                     : item.Fit.Observations > 0 ? UiText.Format("BehaviorFit", item.Fit.Observations, seconds)
                     : UiText.Format("BehaviorWait", seconds),
                 TextWrapping = TextWrapping.Wrap,

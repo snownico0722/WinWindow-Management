@@ -14,6 +14,28 @@ internal static class OcclusionMetrics
     internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth, double? EmpiricalVisible = null,
         (double Exposure, double? Reach)? MouseLanding = null)
     {
+        // 一块可见矩形可直接按宽高判定。只有碎片会把不同位置的宽和高拼成一个虚假的阅读区。
+        internal RectI[]? SplitBy { get; init; }
+        internal bool Fits(RectI frame, double width, double height) =>
+            SplitBy == null ? UsefulWidth >= width && UsefulHeight(frame) >= height :
+            IntentLayoutPlanner.HasClearRectangle(frame, SplitBy, (int)Math.Ceiling(width), (int)Math.Ceiling(height));
+
+        internal double ReadableFraction(RectI frame, double width, double height)
+        {
+            double fraction = Math.Min(UsefulWidth / width, UsefulHeight(frame) / height);
+            if (SplitBy == null) return fraction;
+            // 只在分裂的视野上验证，二分到阅读比例的 1/128。整块正文能放下时直接结束。
+            if (Fits(frame, width, height)) return 1;
+            double lo = 0, hi = 1;
+            for (int i = 0; i < 7; i++)
+            {
+                double mid = (lo + hi) / 2;
+                if (Fits(frame, width * mid, height * mid)) lo = mid;
+                else hi = mid;
+            }
+            return lo;
+        }
+
         internal double WeightedVisible => EmpiricalVisible ?? (.65 * CenterVisible + .35 * Visible);
 
         internal double UsefulHeight(RectI frame) =>
@@ -75,7 +97,8 @@ internal static class OcclusionMetrics
         int useful = ClearWidth(rect, blockers, UsefulHeightFraction);
         return new(visibleArea / (double)rect.Area,
             center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical,
-            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer));
+            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer))
+            { SplitBy = pieces.Count > 1 ? blockers : null };
     }
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。

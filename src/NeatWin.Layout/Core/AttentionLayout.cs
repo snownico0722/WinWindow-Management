@@ -3,7 +3,7 @@ namespace NeatWin.Core;
 internal enum AttentionRole { Main, Reference, Return, Waiting, Background }
 
 internal sealed record AttentionTarget(AttentionRole Role, int Width, int Height, int AccessWidth, bool Movable, bool Resizable, bool LearnedHeight = false, bool LearnedWidth = false, int FrameWidth = 0, double? RestingCenter = null, double PlacementStability = 0, int MinimumFrameWidth = 0, bool DefaultCenter = false,
-    PlacementBands? Bands = null)
+    PlacementBands? Bands = null, bool OutsideTask = false)
 {
     internal int WidthFor(int candidate, int extent) => LearnedWidth && FrameWidth == 0 && Bands?.Width is { } band
         ? band.SizeTarget(candidate, extent, Width) : Width;
@@ -81,6 +81,7 @@ internal static class AttentionLayout
         var profile = context.Preferences;
         double comfort = ComfortFactor(strength);
         double transition = TransientInteractionStability(group, context, focus);
+        var priority = context.PriorityMembers ?? WorkspacePriority.Select(group, context);
         var targets = group.Select(v =>
         {
             var w = v.Window;
@@ -90,12 +91,15 @@ internal static class AttentionLayout
                 // 同侧接力时，上一步需要一个可点回的入口；只有确认并看，才给它分配持续阅读预算。
                 w.Handle == focus.Companion ? (focus.Evidence == "handoff" || context.Scene?.Lane?.Source == w.Handle
                     ? AttentionRole.Return : AttentionRole.Reference) :
-                waiting ? AttentionRole.Waiting : context.HasRecentInput(w.Handle) ? AttentionRole.Reference : AttentionRole.Background;
+                waiting ? AttentionRole.Waiting : context.HasRecentInput(w.Handle) ||
+                    context.BehaviorHints?.GetValueOrDefault(w.Handle)?.SharedUse >= .5 ? AttentionRole.Reference : AttentionRole.Background;
             if (role == AttentionRole.Reference && context.PairHints?.Any(h => h.Relation == TaskRelation.Alternating &&
                 (h.First == w.Handle && h.Second == focus.Main || h.Second == w.Handle && h.First == focus.Main)) == true)
                 role = AttentionRole.Return;
             if (role == AttentionRole.Reference && context.Scene?.PrefersGlance(w.Handle, context) == true)
                 role = AttentionRole.Background;
+            bool outside = priority != null && !priority.Contains(w.Handle) && role != AttentionRole.Main;
+            if (outside && role != AttentionRole.Waiting) role = AttentionRole.Background;
             var hint = context.WindowHints?.FirstOrDefault(h => h.Handle == w.Handle);
             double floating = Math.Max(Floating(hint), role == AttentionRole.Main ? transition : 0);
             bool release = context.AllowGestureAssist && context.GestureAnchor == w.Handle && context.ReleaseIntent != null;
@@ -135,7 +139,7 @@ internal static class AttentionLayout
                 accessWidth, movable, resize, content && learnedHeight,
                 content && preference is { PreferWidth: true, Width: > 0 and <= 1 } && hint?.UsefulWidthDip is not (> 0 and <= 4000),
                 RestingCenter: preference is { PreferCenter: true } ? w.WorkArea.Left + preference.Center * w.WorkArea.Width : null,
-                PlacementStability: floating, Bands: preference?.Bands);
+                PlacementStability: floating, Bands: preference?.Bands, OutsideTask: outside);
         }).ToArray();
         // A temporary overlay can leave its source partly visible on purpose. Preserve the
         // source's actual reading surface, with a minimum useful portion even when buried.
@@ -280,7 +284,7 @@ internal static class AttentionLayout
                 if ((!targets[main].LearnedWidth || targets[main].Width == frame.Width) &&
                     frame.Intersect(area) == frame && frame.Intersect(peer).Area >= Math.Min(frame.Area, peer.Area) * .50 &&
                     seen.CenterVisible >= .90 && seen.AccessWidth >= targets[main].AccessWidth &&
-                    seen.UsefulWidth >= targets[main].Width * .80 && seen.UsefulHeight(frame) >= targets[main].Height * .80)
+                    seen.Fits(frame, targets[main].Width * .80, targets[main].Height * .80))
                     return context.Scene?.WorkingSide != 0 ? "existing-occupied-side-stack" : "inherited-side-stack";
             }
         }
@@ -311,7 +315,7 @@ internal static class AttentionLayout
         {
             int active = Array.FindIndex(group, v => v.Window.Handle == focus.Main && v.Window.IsForeground);
             if (active >= 0 && exposed[active].CenterVisible >= .94 && exposed[active].AccessWidth >= targets[active].AccessWidth &&
-                exposed[active].UsefulWidth >= targets[active].Width * .80 && exposed[active].UsefulHeight(group[active].Window.VisualRect) >= targets[active].Height * .80 &&
+                exposed[active].Fits(group[active].Window.VisualRect, targets[active].Width * .80, targets[active].Height * .80) &&
                 group.All(v => area.Intersect(v.Window.VisualRect) == v.Window.VisualRect) &&
                 IsCentralStack(group[0].Window.VisualRect, group[1].Window.VisualRect, area))
                 return "existing-central-stack";
@@ -325,8 +329,7 @@ internal static class AttentionLayout
             var target = targets[i];
             if (target.Role is not (AttentionRole.Main or AttentionRole.Reference) ||
                 frame.Intersect(area) != frame || seen.Visible < .90 || seen.CenterVisible < .94 ||
-                seen.AccessWidth < target.AccessWidth || seen.UsefulWidth < target.Width * .84 ||
-                seen.UsefulHeight(frame) < target.Height * .84 ||
+                seen.AccessWidth < target.AccessWidth || !seen.Fits(frame, target.Width * .84, target.Height * .84) ||
                 target.MinimumFrameWidth > frame.Width ||
                 context.Placement?.Any(p => p.Window == window.Handle && p.Confidence >= .40) == true) return null;
             occupied += seen.Visible * frame.Area;
@@ -418,17 +421,16 @@ internal static class AttentionLayout
             var inside = rect.Intersect(area);
             return inside.Height == rect.Height && inside.Width >= (1 - OcclusionMetrics.HorizontalInsetFraction) * rect.Width &&
                 seen.CenterVisible >= .90 && seen.AccessWidth >= 140 * scale &&
-                rect.Width >= .84 * width && seen.UsefulWidth >= .84 * Math.Min(width, rect.Width) &&
-                seen.UsefulHeight(rect) >= .80 * height &&
+                rect.Width >= .84 * width && seen.Fits(rect, .84 * Math.Min(width, rect.Width), .80 * height) &&
                 rect.Width >= floor.Width && rect.Height >= floor.Height;
         }
     }
 
     internal static bool CanStackReferences(AttentionTarget[] targets, TaskLayoutContext context,
         SmartTidyStrength strength, int height, int gap) =>
-        targets.Length == 3 && strength != SmartTidyStrength.Gentle && context.GestureAnchor == 0 &&
+        targets.Count(t => t.Role is AttentionRole.Main or AttentionRole.Reference) == 3 && strength != SmartTidyStrength.Gentle && context.GestureAnchor == 0 &&
         targets.Count(t => t.Role == AttentionRole.Reference) == 2 &&
-        targets.All(t => t.Movable && t.PlacementStability < .5) &&
+        targets.Where(t => t.Role is AttentionRole.Main or AttentionRole.Reference).All(t => t.Movable && t.PlacementStability < .5) &&
         targets.Where(t => t.Role == AttentionRole.Reference).Sum(t => t.Resizable ? t.Height * .70 : t.Height) + gap <= height;
 
     // Weighted water filling: first reserve legible content for each reading surface, then
@@ -643,7 +645,7 @@ internal static partial class IntentLayoutPlanner
         }
         if (AttentionLayout.CanStackReferences(targets, context, strength, area.Height, gap))
         {
-            var peers = order.Where(i => i != main).OrderBy(i => CenterY(original[i])).ToArray();
+            var peers = order.Where(i => targets[i].Role == AttentionRole.Reference).OrderBy(i => CenterY(original[i])).ToArray();
             int top = peers[0], bottom = peers[1];
             int space = area.Height - gap;
             int topHeight = !targets[top].Resizable ? original[top].Height :

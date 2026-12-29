@@ -10,6 +10,8 @@ if (args.Length > 0)
 }
 
 var area = new RectI(0, 0, 1920, 1040);
+WorkspacePriorityChecks.Run(Check);
+BehaviorUpgradeChecks.Run(Check);
 LayeredWorkspaceChecks.Run(Check);
 CoupledDividerChecks.Run(Check);
 ScopedGeometryChecks.Run(Check);

@@ -9,6 +9,50 @@ internal static class OrderedWindowChain
         internal double Mean => Sum / Weight;
     }
 
+    // 固定窗两侧的余量不能互借。分段压缩后再做位置投影，避免挤窄另一侧或误判无解。
+    internal static bool FitBetweenAnchors(int start, int end, HorizontalSlot[] slots, int gap)
+    {
+        int first = 0;
+        for (int stop = 0; stop <= slots.Length; stop++)
+        {
+            if (stop < slots.Length && slots[stop].Movable) continue;
+            int bound = stop == slots.Length ? end : slots[stop].X - gap;
+            int budget = bound - start - gap * Math.Max(0, stop - first - 1);
+            if (bound < start) return false;
+            var segment = slots[first..stop];
+            if (segment.Sum(s => s.MinimumWidth) > budget) return false;
+            if (segment.Sum(s => s.PreferredWidth) > budget)
+            {
+                double lo = 0, hi = segment.Max(s => (s.PreferredWidth - s.MinimumWidth) * s.Resistance);
+                for (int pass = 0; pass < 40; pass++)
+                {
+                    double mid = (lo + hi) / 2;
+                    if (segment.Sum(s => Math.Max(s.MinimumWidth, s.PreferredWidth - mid / s.Resistance)) > budget)
+                        lo = mid;
+                    else hi = mid;
+                }
+                int left = budget;
+                for (int j = first; j < stop; j++)
+                {
+                    var slot = slots[j];
+                    int size = (int)Math.Floor(Math.Max(slot.MinimumWidth, slot.PreferredWidth - hi / slot.Resistance));
+                    slots[j] = slot with { PreferredWidth = size };
+                    left -= size;
+                }
+                for (int j = first; j < stop && left > 0; j++)
+                    if (slots[j].PreferredWidth < segment[j - first].PreferredWidth)
+                    {
+                        slots[j] = slots[j] with { PreferredWidth = slots[j].PreferredWidth + 1 };
+                        left--;
+                    }
+            }
+            if (stop < slots.Length)
+                start = slots[stop].X + slots[stop].PreferredWidth + gap;
+            first = stop + 1;
+        }
+        return true;
+    }
+
     internal static int[]? Place(int start, int end, HorizontalSlot[] slots, int gap)
     {
         if (slots.Length == 0 || gap < 0) return null;
@@ -63,7 +107,6 @@ internal static partial class IntentLayoutPlanner
             .OrderBy(i => CenterX(original[i])).ToArray();
         // 纵向有共同阅读区域才视作同一排；窗外的参与者在完整方案内继续当作原位障碍。
         if (members.Length < 3 || members.Min(i => original[i].Bottom) <= members.Max(i => original[i].Top)) return;
-        int budget = area.Width - gap * (members.Length-1);
         foreach (bool resizeMain in new[] { false, true })
         {
             var slots = members.Select(i =>
@@ -76,20 +119,7 @@ internal static partial class IntentLayoutPlanner
                 return new HorizontalSlot(original[i].X, wish, floor, goals[i].Movable,
                     (1 + objectives[i].Motion.Resistance * objectives[i].Motion.Timing) / width);
             }).ToArray();
-            if (slots.Sum(s => s.MinimumWidth) > budget) continue;
-            if (slots.Sum(s => s.PreferredWidth) > budget)
-            {
-                // 拥挤时按阻力共同承担宽度损失。向下取整留出的几个像素保持为空隙。
-                double lo = 0, hi = slots.Max(s => (s.PreferredWidth - s.MinimumWidth) * s.Resistance);
-                for (int pass = 0; pass < 40; pass++)
-                {
-                    double mid = (lo + hi) / 2;
-                    if (slots.Sum(s => Math.Max(s.MinimumWidth, s.PreferredWidth - mid / s.Resistance)) > budget) lo = mid;
-                    else hi = mid;
-                }
-                slots = slots.Select(s => s with { PreferredWidth = (int)Math.Floor(Math.Max(s.MinimumWidth,
-                    s.PreferredWidth - hi / s.Resistance)) }).ToArray();
-            }
+            if (!OrderedWindowChain.FitBetweenAnchors(area.Left, area.Right, slots, gap)) continue;
             var xs = OrderedWindowChain.Place(area.Left, area.Right, slots, gap);
             if (xs == null) continue;
             var frames = original.ToArray();
