@@ -782,7 +782,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             var plannerRules = _useImportedPlacement ? rules :
                 rules with { Pairs = [], RolePairs = [], AppSlots = [], Scenes = null, SurfaceRules = null, Mouse = null };
             if (useReference && workspaceObservation)
-                plannerRules = _recorder.SessionLearning.Apply(plannerRules);
+                plannerRules = _recorder.SessionLearning.ApplyPairs(plannerRules);
             _surfaceRuleSource = rules;
             _pointerApproach.Profile = _useImportedPlacement ? rules.Mouse : null;
             var activities = _recorder.LiveActivities(snapshot);
@@ -928,6 +928,12 @@ internal sealed class NeatWinApplicationContext : IDisposable
             // 搭档解析和手势权限留给统一派发层。实时执行和回放都从同一份未放宽权限的输入开始。
             taskContext = taskContext with { Placement = placements };
             taskContext = _taskSession.PreserveVerifiedTask(snapshot, taskContext);
+            if (useReference && workspaceObservation && taskContext.WorkspaceEvent != null)
+            {
+                var members = WorkspacePriority.Participants(visibleWorkingSet, taskContext);
+                taskContext = taskContext with { LearningMembers = members,
+                    Rules = _recorder.SessionLearning.ApplyScenes(plannerRules, members.Length) };
+            }
             if (useReference && _behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode) &&
                 taskContext.Decision.Occasion == LayoutOccasion.Departure && front != null && focus.Main == front.Handle &&
                 _companionReturn.Depart(front, _recorder.Identity.Id(front), snapshot, capturedAt) is { } home &&

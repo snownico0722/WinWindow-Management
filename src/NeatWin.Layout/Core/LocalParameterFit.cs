@@ -1,7 +1,7 @@
 namespace NeatWin.Core;
 
 // 每一位代表一组预设价格在同一轮现场是否更接近用户的手动落点。没有身份、坐标和应用名。
-internal sealed record FitSample(string Event, int Day, int Better, int Worse);
+internal sealed record FitSample(string Event, int Day, int Better, int Worse, int Size = 1);
 internal sealed record FitHistory(int Version, FitSample[] Samples);
 
 internal sealed class LocalParameterFit
@@ -14,34 +14,43 @@ internal sealed class LocalParameterFit
         new(Information: 1.15, Switching: 1.1), new(Switching: 1.2, Continuity: 1.1)
     ];
     private readonly List<FitSample> _samples = [];
-    internal FitHistory Snapshot() => new(1, _samples.ToArray());
+    internal FitHistory Snapshot() => new(2, _samples.ToArray());
     private static int Day(DateTimeOffset time) => (int)(time.ToUnixTimeSeconds() / 86400);
 
     internal void Load(FitHistory? history, DateTimeOffset now)
     {
         _samples.Clear();
-        if (history is not { Version: 1, Samples.Length: <= 32 }) return;
+        if (history is not { Version: 2, Samples.Length: <= 192 }) return;
         foreach (var s in history.Samples)
         {
             if (s is not { Event: "opening" or "ongoing" } || Day(now) - s.Day is < 0 or > 30 ||
-                s.Better < 0 || s.Worse < 0 || (s.Better & s.Worse) != 0 ||
+                s.Size is < 1 or > 3 || s.Better < 0 || s.Worse < 0 || (s.Better & s.Worse) != 0 ||
                 (s.Better | s.Worse) >= 1 << Profiles.Length || ((s.Better | s.Worse) & 1) != 0) continue;
-            _samples.Add(s);
+            Add(s);
         }
     }
 
-    // 只在发生可归因的手动纠正时重排，无需再求解。冻结候选、原层序、其他窗口及门槛以外的排序项。
-    internal bool Observe(string kind, DateTimeOffset now, PlannedGroup group, int main, RectI end)
+    private void Add(FitSample sample)
+    {
+        _samples.Add(sample);
+        if (_samples.Count(s => s.Event == sample.Event && s.Size == sample.Size) > 32)
+            _samples.RemoveAt(_samples.FindIndex(s => s.Event == sample.Event && s.Size == sample.Size));
+    }
+
+    // 只在手动纠正后重排既有可行解。联合分宽、横移让位保留整组选票，局外窗口不许跟着变。
+    internal bool Observe(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end)
     {
         if (group.Portfolio is not { SuppressFit: false, Ballots.Length: > 1 } p ||
-            p.Ballots[0].Components is not { } baseline || !group.Ids.Contains(main)) return false;
-        int index = Array.IndexOf(group.Ids, main);
+            p.Ballots[0].Components is not { } baseline || p.Selected < 0 || p.Selected >= p.Ballots.Length) return false;
+        int index = Array.IndexOf(group.Ids, edited);
+        int[] members = p.Participants ?? Enumerable.Range(0, group.Ids.Length).ToArray();
+        if (members.Length is < 1 or > 4 || members.Any(i => (uint)i >= group.Ids.Length) || !members.Contains(index)) return false;
         var active = p.Applied ?? Profiles[0];
         if (!Profiles.Contains(active)) return false;
         var keep = p.Ballots[0];
         var rows = p.Ballots.Where(b => b.Feasible && b.Components != null && b.Rank != null &&
             b.Order.AsSpan().SequenceEqual(keep.Order) && b.Frames.Length == group.Ids.Length &&
-            !b.Frames.Where((f, i) => i != index && f != keep.Frames[i]).Any()).Take(257).ToArray();
+            !b.Frames.Where((f, i) => !members.Contains(i) && f != keep.Frames[i]).Any()).Take(257).ToArray();
         if (rows.Length is < 2 or > 256 || !rows.Contains(p.Ballots[p.Selected])) return false;
 
         // 已有价格先还原到中性尺度。只允许替换在预设表中出现的项，绝不把上轮学习再乘一次。
@@ -50,7 +59,7 @@ internal sealed class LocalParameterFit
             c.Switching * (w.Switching / active.Switching - 1) +
             c.Continuity * (w.Continuity / active.Continuity - 1) +
             c.Reflow * (w.Reflow / active.Reflow - 1);
-        RectI Winner(SceneWeights w)
+        SolverBallot Winner(SceneWeights w)
         {
             double best = double.PositiveInfinity, original = Cost(baseline, w);
             var choice = keep;
@@ -63,35 +72,43 @@ internal sealed class LocalParameterFit
                 double rank = score + (b.Rank!.Value - c.Total);
                 if (rank < best) { best = rank; choice = b; }
             }
-            return SolverFeedbackSession.Box(p, choice, index);
+            return choice;
         }
         // 信誉、后继可达性或其他特例左右了真实选择时，不把它误归因给价格。
-        if (Winner(active) != SolverFeedbackSession.Box(p, p.Ballots[p.Selected], index)) return false;
+        var chosen = p.Ballots[p.Selected];
+        if (!Winner(active).Frames.SequenceEqual(chosen.Frames)) return false;
+        RectI Box(SceneWeights w) => SolverFeedbackSession.Box(p, Winner(w), index);
+        var start = SolverFeedbackSession.Box(p, chosen, index);
+        static bool Changed(int a, int b) => Math.Abs((long)a - b) > 3;
+        bool width = Changed(start.Width, end.Width), height = Changed(start.Height, end.Height);
+        bool x = !width && Changed(start.X, end.X), y = !height && Changed(start.Y, end.Y);
+        // 拉左边框连带改变 X 时，只有宽度是独立证据。没有碰过的窗和轴不表达同意或反对。
+        bool Matches(RectI a, RectI b) => !(x && Changed(a.X,b.X) || y && Changed(a.Y,b.Y) ||
+            width && Changed(a.Width,b.Width) || height && Changed(a.Height,b.Height));
         int better = 0, worse = 0;
-        var neutral = Winner(Profiles[0]);
+        var neutral = Box(Profiles[0]);
         for (int i = 1; i < Profiles.Length; i++)
         {
-            var alternative = Winner(Profiles[i]);
-            if (WindowStateRules.Near(alternative, neutral)) continue;
+            var alternative = Box(Profiles[i]);
+            if (Matches(alternative, neutral)) continue;
             // 只给明确选中一种可行结果的操作记票，避免像素距离把完全不同的手摆强行解释为偏好。
-            bool matches = WindowStateRules.Near(alternative, end), control = WindowStateRules.Near(neutral, end);
+            bool matches = Matches(alternative, end), control = Matches(neutral, end);
             if (matches && !control) better |= 1 << i;
             if (control && !matches) worse |= 1 << i;
         }
         if ((better | worse) == 0) return false;
         _samples.RemoveAll(s => Day(now) - s.Day is < 0 or > 30);
-        _samples.Add(new(kind, Day(now), better, worse));
-        if (_samples.Count > 32) _samples.RemoveAt(0);
+        Add(new(kind, Day(now), better, worse, Math.Min(3, members.Length)));
         return true;
     }
 
-    internal SceneWeights? Best(string kind)
+    internal SceneWeights? Best(string kind, int size = 1)
     {
         int leader = 0, margin = 0;
         for (int i = 1; i < Profiles.Length; i++)
         {
             int bit = 1 << i;
-            var recent = _samples.Where(s => s.Event == kind && ((s.Better | s.Worse) & bit) != 0).TakeLast(8).ToArray();
+            var recent = _samples.Where(s => s.Event == kind && s.Size == Math.Min(3, size) && ((s.Better | s.Worse) & bit) != 0).TakeLast(8).ToArray();
             if (recent.Length < 4 || (recent[^1].Worse & bit) != 0) continue;
             int wins = recent.Count(s => (s.Better & bit) != 0);
             if (wins < 4 || wins < .8 * recent.Length) continue;

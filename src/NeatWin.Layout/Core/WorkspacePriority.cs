@@ -2,6 +2,21 @@ namespace NeatWin.Core;
 
 internal static class WorkspacePriority
 {
+    // 应用画像和事后拟合共用这份事前名单。后台开着的窗口、临时避让的障碍都不增加协作人数。
+    internal static nint[] Participants(IReadOnlyList<VisibleWindow> visible, TaskLayoutContext ctx)
+    {
+        if (ctx.Focus is not { Main: not 0 } focus ||
+            visible.FirstOrDefault(v => v.Window.Handle == focus.Main) is not { } front) return [];
+        var active = visible.Where(v => v.Window.IsManageable && !v.Window.IsTopmost && v.Window.Owner == 0 &&
+            v.Window.MonitorHandle == front.Window.MonitorHandle && (v.Window.Handle == focus.Main ||
+            v.Window.Handle == focus.Companion || v.VisibleRatio > 0 && (ctx.HasRecentInput(v.Window.Handle) ||
+                ctx.BehaviorHints?.GetValueOrDefault(v.Window.Handle)?.SharedUse >= .5 ||
+                WorkingSurfaceObjective.IsGlanceSurface(v.Window.Handle, ctx) &&
+                ctx.Attention?.GetValueOrDefault(v.Window.Handle)?.Weight >= ForegroundHistory.WorkingAttention))).ToArray();
+        var priority = Select(active, ctx);
+        return active.Where(v => priority == null || priority.Contains(v.Window.Handle)).Select(v => v.Window.Handle).Take(4).ToArray();
+    }
+
     // 限定同时占用阅读空间的成员。保留驻留、共同使用及无输入监看证据；不按层序或打开时间截断。
     internal static HashSet<nint>? Select(VisibleWindow[] group, TaskLayoutContext context)
     {

@@ -15,6 +15,7 @@ public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverB
     public ContinuationDecision? Continuation { get; init; }
     public SolverSearchTrace? Search { get; init; }
     internal SceneWeights? Applied { get; init; }
+    internal int[]? Participants { get; init; }
     internal bool SuppressFit { get; init; }
 }
 public sealed record SolverSearchTrace(int Offers, int Unique, int Scored, int GenerationPasses,

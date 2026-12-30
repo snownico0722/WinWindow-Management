@@ -695,7 +695,8 @@ internal static partial class IntentLayoutPlanner
                     decision.Portfolio = decision.Portfolio with
                     {
                         Applied = weights,
-                        SuppressFit = scene?.Settings is { Id: not ("session-opening" or "session-ongoing") } || needsRescue,
+                        Participants = groupContext.LearningMembers?.Select(h => Array.FindIndex(group, v => v.Window.Handle == h)).ToArray(),
+                        SuppressFit = scene?.Settings is { SessionSize: 0 } || needsRescue,
                     };
                     best = decision.Chosen;
                     for (var i = 0; i < group.Length; i++)

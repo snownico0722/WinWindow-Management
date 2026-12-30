@@ -70,7 +70,8 @@ internal static class WorkspacePriorityChecks
         var result = IntentLayoutPlanner.CreateDetailedPlan([Visible(adjusted)], new(), null, [adjusted], restoreContext);
         check(result.Groups.Any(g => g.Candidates.Any(c => c.Kind == "companion-return" && c.Rejection == null)) &&
             result.Moves is [var moved] && moved.Window.Handle == 1 && moved.TargetVisualRect == home.VisualRect && result.Layers.Count == 0,
-            "the learned old frame competes with keep through the normal safety and scoring checks");
+            "expected an actual safe return, choices were " + string.Join(", ", result.Groups.SelectMany(g => g.Candidates)
+                .Select(c => $"{c.Kind} {c.Cost} {c.GainThreshold} {c.Rejection} {c.Breakdown}")));
         habit.Clear();
         var spare = Window(3, new(10,940,500,130));
         var unrelated = Window(4, new(550,940,500,130));

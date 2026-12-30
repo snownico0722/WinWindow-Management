@@ -38,7 +38,7 @@ public readonly record struct WindowMotionObjective(double Resistance, double Re
             (Math.Min(1, 12 * Math.Abs(target.Width - (double)frame.Width) / frame.Width) +
              Math.Min(1, 12 * Math.Abs(target.Height - (double)frame.Height) / frame.Height));
         static double Mid(RectI r) => r.X + .5 * r.Width;
-        bool returning = RestoredFrame is { } old && Math.Abs(Mid(target) - Mid(old)) < Math.Abs(Mid(frame) - Mid(old));
+        bool returning = RestoredFrame is { } old && (target == old || Math.Abs(Mid(target) - Mid(old)) < Math.Abs(Mid(frame) - Mid(old)));
         double timing = AssistedTarget == target ? .18 : returning ? .30 : Timing;
         return recovery + timing * (Resistance * change + .08 * RecentMove * Math.Min(1, 12 * change));
     }
@@ -232,7 +232,9 @@ internal static partial class IntentLayoutPlanner
         return new(attention + 12 * stability + 1.8 * repeat, reflowSensitivity, repeat,
             placing ? .30 : context.ExplicitArrange ? .45 : context.MouseDamping,
             context.AllowGestureAssist && context.GestureAnchor == w.Handle ? context.GestureTarget : null,
-            context.Scene?.Lane is { } lane && lane.Front.Handle == w.Handle ? lane.Restore : null)
+            context.Decision.Occasion == LayoutOccasion.Departure && context.GeometryOnlyWindow == w.Handle &&
+                context.ReturnAnchors?.GetValueOrDefault(w.Handle)?.Restore is { } home ? home :
+                context.Scene?.Lane is { } lane && lane.Front.Handle == w.Handle ? lane.Restore : null)
             { PriceLargeChanges = !initial && context.IsAutomaticLayout };
     }
 }
