@@ -12,13 +12,20 @@ internal sealed class CompanionReturn
     internal int Opportunities { get; private set; }
     internal int Confirmations { get; private set; }
     internal int Proposals { get; private set; }
+    internal int Applied { get; private set; }
+    internal void Verified(LayoutRunObservation run)
+    {
+        if (run.Outcome == "observed-match" && run.Targets is [var target] && run.Layers.Length == 0 &&
+            run.Groups.Any(g => g.Selected == "companion-return" && g.Ids.Contains(target.Id))) Applied++;
+    }
+
     internal int Ambiguous { get; private set; }
 
     internal void Clear()
     {
         _adjusted = _departed = null;
         _examples.Clear();
-        Opportunities = Confirmations = Proposals = Ambiguous = 0;
+        Opportunities = Confirmations = Proposals = Applied = Ambiguous = 0;
     }
 
     private static bool Neighbor(WindowSnapshot w, WindowSnapshot current) => w.Handle != current.Handle &&

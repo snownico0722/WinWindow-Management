@@ -26,7 +26,7 @@ public partial class MainWindow
         foreach (var item in Manager.Items) item.NotifyLanguage();
         if (_lastRecorderStatus is { } recorder) DisplayRecorder(recorder);
         if (_behaviorSettings is { } behavior) DisplayBehavior(behavior);
-        DisplaySuggestions(_suggestions);
+        DisplaySuggestions(_suggestions, _coverage);
         DismissStatus();
         RefreshView();
         _store.SaveSoon();
@@ -68,7 +68,7 @@ public partial class MainWindow
             DisplayPreferences(snapshot.Preferences);
             DisplayRecorder(snapshot.Recorder);
             DisplayBehavior(snapshot.Behavior);
-            DisplaySuggestions(snapshot.Suggestions);
+            DisplaySuggestions(snapshot.Suggestions, snapshot.Coverage);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
         finally
@@ -183,8 +183,10 @@ public partial class MainWindow
     }
 
     private LayoutScene[] _suggestions = [];
-    private void DisplaySuggestions(LayoutScene[] scenes)
+    private LearningCoverage? _coverage;
+    private void DisplaySuggestions(LayoutScene[] scenes, LearningCoverage? coverage)
     {
+        _coverage = coverage;
         _suggestions = scenes;
         string Summary(LayoutScene scene)
         {
@@ -199,7 +201,21 @@ public partial class MainWindow
                 { Reflow: > 1 } => "AdviceKeepSize",
                 _ => "AdviceResize",
             };
-            return UiText.Format(scene.WorkspaceEvent == "opening" ? "AdviceOpening" : "AdviceSwitch", UiText.Get(label));
+            var scope = scene.SessionSize switch { 2 => "AdvicePair", 3 => "AdviceGroup", _ => "AdviceSolo" };
+            return UiText.Get(scope) + " · " + UiText.Format(scene.WorkspaceEvent == "opening" ? "AdviceOpening" : "AdviceSwitch", UiText.Get(label));
+        }
+        LearningCounts.Visibility = Visibility.Collapsed;
+        if (coverage != null && ReferenceEnabled.IsChecked == true && (coverage.Requests > 0 || coverage.Gestures > 0))
+        {
+            var lines = new System.Collections.Generic.List<string>();
+            if (coverage.Requests > 0)
+                lines.Add(UiText.Format("FitCounts", coverage.Requests, coverage.Verified, coverage.Corrections, coverage.Votes));
+            if (coverage.Corrections > coverage.Votes)
+                lines.Add(UiText.Format("FitSkipped", coverage.Excluded, coverage.SameChoice, coverage.Unmatched));
+            if (coverage.Gestures > 0)
+                lines.Add(UiText.Format("ReturnCounts", coverage.Gestures, coverage.Ambiguous, coverage.Confirmations, coverage.Proposals, coverage.Applied));
+            LearningCounts.Text = string.Join(Environment.NewLine, lines);
+            LearningCounts.Visibility = Visibility.Visible;
         }
         LearnedChoices.Text = string.Join(Environment.NewLine, scenes.Select(Summary));
         LearnedChoices.Visibility = scenes.Length > 0 && ReferenceEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -272,7 +288,7 @@ public partial class MainWindow
             var snapshot = await EnsureLayout().ReadSettingsAsync();
             if (_quitting) return;
             DisplayBehavior(snapshot.Behavior);
-            DisplaySuggestions(snapshot.Suggestions);
+            DisplaySuggestions(snapshot.Suggestions, snapshot.Coverage);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
     }

@@ -347,6 +347,7 @@
             <CheckBox x:Name="ReferenceEnabled" Content="{DynamicResource Text.UseRecordedHabits}" Click="LayoutPreference_Click"/>
             <TextBlock Text="{DynamicResource Text.LocalPlacementHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
             <TextBlock x:Name="LearnedChoices" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <TextBlock x:Name="LearningCounts" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
             <CheckBox x:Name="ImportedPlacementEnabled" Content="{DynamicResource Text.UseImportedPlacement}" Click="LayoutPreference_Click"/>
             <TextBlock Text="{DynamicResource Text.ImportPlacementHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,10"/>
             <Button Content="{DynamicResource Text.ImportPlacementRules}" HorizontalAlignment="Left" Click="ImportPlacement_Click"/>

@@ -25,6 +25,8 @@ internal sealed class SessionLayoutLearning
     internal int VerifiedCount { get; private set; }
     internal int Corrections { get; private set; }
     internal int Comparable { get; private set; }
+    internal int SameChoice { get; private set; }
+    internal int Unmatched { get; private set; }
     internal int Accepted { get; private set; }
     private int _epoch;
     private LayoutScene[] _scenes = [];
@@ -33,7 +35,7 @@ internal sealed class SessionLayoutLearning
     internal void Reset()
     {
         _epoch++;
-        Opportunities = VerifiedCount = Corrections = Comparable = Accepted = 0;
+        Opportunities = VerifiedCount = Corrections = Comparable = SameChoice = Unmatched = Accepted = 0;
         Next(null);
         _votes.Clear();
         _fit.Load(null, default);
@@ -207,8 +209,11 @@ internal sealed class SessionLayoutLearning
             }
         }
 
-        Comparable++;
-        bool fitted = trial.FitGroup is { } fitGroup && _fit.Observe(trial.Event, settled.Time, fitGroup, trial.Main, edit.End);
+        var result = trial.FitGroup is { } fitGroup ? _fit.Compare(trial.Event, settled.Time, fitGroup, trial.Main, edit.End) : FitOutcome.Excluded;
+        if (result != FitOutcome.Excluded) Comparable++;
+        if (result == FitOutcome.SameChoice) SameChoice++;
+        if (result == FitOutcome.Unmatched) Unmatched++;
+        bool fitted = result == FitOutcome.Voted;
         if (fitted)
         {
             Accepted++;

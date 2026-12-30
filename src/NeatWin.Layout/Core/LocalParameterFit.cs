@@ -4,6 +4,8 @@ namespace NeatWin.Core;
 internal sealed record FitSample(string Event, int Day, int Better, int Worse, int Size = 1);
 internal sealed record FitHistory(int Version, FitSample[] Samples);
 
+internal enum FitOutcome { Excluded, SameChoice, Unmatched, Voted }
+
 internal sealed class LocalParameterFit
 {
     // 第 0 项固定为中性对照。顺序、语义或取值变化时一并升级存储版本。
@@ -38,20 +40,23 @@ internal sealed class LocalParameterFit
     }
 
     // 只在手动纠正后重排既有可行解。联合分宽、横移让位保留整组选票，局外窗口不许跟着变。
-    internal bool Observe(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end)
+    internal bool Observe(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end) =>
+        Compare(kind, now, group, edited, end) == FitOutcome.Voted;
+
+    internal FitOutcome Compare(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end)
     {
         if (group.Portfolio is not { SuppressFit: false, Ballots.Length: > 1 } p ||
-            p.Ballots[0].Components is not { } baseline || p.Selected < 0 || p.Selected >= p.Ballots.Length) return false;
+            p.Ballots[0].Components is not { } baseline || p.Selected < 0 || p.Selected >= p.Ballots.Length) return FitOutcome.Excluded;
         int index = Array.IndexOf(group.Ids, edited);
         int[] members = p.Participants ?? Enumerable.Range(0, group.Ids.Length).ToArray();
-        if (members.Length is < 1 or > 4 || members.Any(i => (uint)i >= group.Ids.Length) || !members.Contains(index)) return false;
+        if (members.Length is < 1 or > 4 || members.Any(i => (uint)i >= group.Ids.Length) || !members.Contains(index)) return FitOutcome.Excluded;
         var active = p.Applied ?? Profiles[0];
-        if (!Profiles.Contains(active)) return false;
+        if (!Profiles.Contains(active)) return FitOutcome.Excluded;
         var keep = p.Ballots[0];
         var rows = p.Ballots.Where(b => b.Feasible && b.Components != null && b.Rank != null &&
             b.Order.AsSpan().SequenceEqual(keep.Order) && b.Frames.Length == group.Ids.Length &&
             !b.Frames.Where((f, i) => !members.Contains(i) && f != keep.Frames[i]).Any()).Take(257).ToArray();
-        if (rows.Length is < 2 or > 256 || !rows.Contains(p.Ballots[p.Selected])) return false;
+        if (rows.Length is < 2 or > 256 || !rows.Contains(p.Ballots[p.Selected])) return FitOutcome.Excluded;
 
         // 已有价格先还原到中性尺度。只允许替换在预设表中出现的项，绝不把上轮学习再乘一次。
         double Cost(TaskCostBreakdown c, SceneWeights w) => c.Total +
@@ -76,7 +81,7 @@ internal sealed class LocalParameterFit
         }
         // 信誉、后继可达性或其他特例左右了真实选择时，不把它误归因给价格。
         var chosen = p.Ballots[p.Selected];
-        if (!Winner(active).Frames.SequenceEqual(chosen.Frames)) return false;
+        if (!Winner(active).Frames.SequenceEqual(chosen.Frames)) return FitOutcome.Excluded;
         RectI Box(SceneWeights w) => SolverFeedbackSession.Box(p, Winner(w), index);
         var start = SolverFeedbackSession.Box(p, chosen, index);
         static bool Changed(int a, int b) => Math.Abs((long)a - b) > 3;
@@ -86,20 +91,22 @@ internal sealed class LocalParameterFit
         bool Matches(RectI a, RectI b) => !(x && Changed(a.X,b.X) || y && Changed(a.Y,b.Y) ||
             width && Changed(a.Width,b.Width) || height && Changed(a.Height,b.Height));
         int better = 0, worse = 0;
+        bool different = false;
         var neutral = Box(Profiles[0]);
         for (int i = 1; i < Profiles.Length; i++)
         {
             var alternative = Box(Profiles[i]);
             if (Matches(alternative, neutral)) continue;
+            different = true;
             // 只给明确选中一种可行结果的操作记票，避免像素距离把完全不同的手摆强行解释为偏好。
             bool matches = Matches(alternative, end), control = Matches(neutral, end);
             if (matches && !control) better |= 1 << i;
             if (control && !matches) worse |= 1 << i;
         }
-        if ((better | worse) == 0) return false;
+        if ((better | worse) == 0) return different ? FitOutcome.Unmatched : FitOutcome.SameChoice;
         _samples.RemoveAll(s => Day(now) - s.Day is < 0 or > 30);
         Add(new(kind, Day(now), better, worse, Math.Min(3, members.Length)));
-        return true;
+        return FitOutcome.Voted;
     }
 
     internal SceneWeights? Best(string kind, int size = 1)

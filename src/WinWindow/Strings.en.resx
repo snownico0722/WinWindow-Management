@@ -272,6 +272,12 @@ Click to expand · Drag to move</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows Explorer is unavailable. The application could not be launched.</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>This window could not be collapsed to an icon.</value></data>
   <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>Paused until more consistent handoffs are observed.</value></data>
+  <data name="AdviceSolo" xml:space="preserve"><value>Solo</value></data>
+  <data name="AdvicePair" xml:space="preserve"><value>Pair</value></data>
+  <data name="AdviceGroup" xml:space="preserve"><value>3–4 windows</value></data>
+  <data name="FitCounts" xml:space="preserve"><value>This session · {0} openings and switches, {1} verified, {2} manual corrections, {3} votes.</value></data>
+  <data name="FitSkipped" xml:space="preserve"><value>No vote · {0} ineligible, {1} identical on edited axes, {2} matched neither result.</value></data>
+  <data name="ReturnCounts" xml:space="preserve"><value>Return · {0} gestures observed, {1} ambiguous, {2} manual returns, {3} proposed, {4} verified moves.</value></data>
   <data name="AdviceOpening" xml:space="preserve"><value>When a window opens, tend to {0}.</value></data>
   <data name="AdviceSwitch" xml:space="preserve"><value>When switching windows, tend to {0}.</value></data>
   <data name="AdviceLessOften" xml:space="preserve"><value>intervene less often</value></data>

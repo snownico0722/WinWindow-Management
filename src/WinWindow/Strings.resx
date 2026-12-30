@@ -272,6 +272,12 @@
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows 资源管理器暂时不可用，无法启动程序。</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>此窗口未能收起为图标。</value></data>
   <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>交接证据不足，暂不执行。</value></data>
+  <data name="AdviceSolo" xml:space="preserve"><value>单窗</value></data>
+  <data name="AdvicePair" xml:space="preserve"><value>双窗</value></data>
+  <data name="AdviceGroup" xml:space="preserve"><value>三至四窗</value></data>
+  <data name="FitCounts" xml:space="preserve"><value>本次学习 · 开窗和切换 {0} 次，通过核验 {1} 次，手动纠正 {2} 次，有效投票 {3} 次。</value></data>
+  <data name="FitSkipped" xml:space="preserve"><value>未计票 · 现场或候选不符合条件 {0} 次，调整的方向上结果相同 {1} 次，手摆与两种结果都不符 {2} 次。</value></data>
+  <data name="ReturnCounts" xml:space="preserve"><value>回摆 · 观察手摆 {0} 次，搭档不明确 {1} 次，手动复原 {2} 次，提出回摆 {3} 次，确认执行 {4} 次。</value></data>
   <data name="AdviceOpening" xml:space="preserve"><value>开窗时倾向于{0}。</value></data>
   <data name="AdviceSwitch" xml:space="preserve"><value>切窗时倾向于{0}。</value></data>
   <data name="AdviceLessOften" xml:space="preserve"><value>少介入</value></data>

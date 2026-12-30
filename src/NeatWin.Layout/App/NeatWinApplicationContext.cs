@@ -342,6 +342,16 @@ internal sealed class NeatWinApplicationContext : IDisposable
 
     internal LayoutPreferences Preferences => new(_automaticMode, _tidyOptions, _smartBehaviorOptions,
         _referenceStore.Enabled, _recorder.VisualSampling, _useImportedPlacement);
+    internal LearningCoverage Coverage
+    {
+        get
+        {
+            var fit = _recorder.SessionLearning;
+            return new(fit.Opportunities, fit.VerifiedCount, fit.Corrections, fit.Accepted,
+                fit.Corrections - fit.Comparable, fit.SameChoice, fit.Unmatched, _companionReturn.Opportunities,
+                _companionReturn.Ambiguous, _companionReturn.Confirmations, _companionReturn.Proposals, _companionReturn.Applied);
+        }
+    }
     internal LayoutScene[] Suggestions => _recorder.SessionLearning.Suggestions;
     internal RecorderStatus Recorder => _recorder.Status;
     internal BehaviorSettings Behavior => _behaviorMonitor.Status;
@@ -1176,7 +1186,11 @@ internal sealed class NeatWinApplicationContext : IDisposable
     private void OnLayoutVerified(LayoutRunObservation observation, IReadOnlyList<WindowSnapshot> snapshot)
     {
         if (observation.Trigger is not ("explicit" or "automatic-gesture" or "automatic-workspace" or "automatic-opening")) return;
-        if (_referenceStore.Enabled) _recorder.SessionLearning.Verified(observation);
+        if (_referenceStore.Enabled)
+        {
+            _recorder.SessionLearning.Verified(observation);
+            if (_behaviorMonitor.Learning) _companionReturn.Verified(observation);
+        }
         _taskSession.CompleteRequest(observation, observation.Outcome is "observed-match" or "kept-original"
             ? _surfaces.PrepareForLayout(snapshot) : []);
         if (observation.Actual is null || observation.Outcome == "intervened") return;
