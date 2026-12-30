@@ -110,6 +110,8 @@ internal static class SessionLearningChecks
         check(WorkspacePriority.Participants(onscreen,current).SequenceEqual(new nint[] {1,2}),
             "unrelated open windows do not turn a pair into a group");
         learning.Reset();
+        persisted.Load(recorded! with { Version = 1 }, at.AddDays(1));
+        check(persisted.Snapshot().Samples.Length == 0, "unscoped experimental votes are not guessed into a new scope");
         int serial = 0;
         void Adjust(RectI end, bool keep = false, string kind = "Switch", string? invalid = null, bool same = false, double? price = null)
         {

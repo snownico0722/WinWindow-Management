@@ -17,13 +17,13 @@ public sealed class StoreReadFailureTests : IDisposable
     public void ParameterHistorySurvivesRestartAndHonorsDisableAndClear()
     {
         var store = new IntentReferenceStore(_dir);
-        var entry = new FitSample("ongoing", 101, 2, 4);
-        store.SaveFit(new(1, [entry]));
+        var entry = new FitSample("ongoing", 101, 2, 4, Size: 2);
+        store.SaveFit(new(2, [entry]));
         var next = new IntentReferenceStore(_dir);
         Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
         next.SetEnabled(false);
         Assert.Null(next.ReadFit());
-        next.SaveFit(new(1, []));
+        next.SaveFit(new(2, []));
         next.SetEnabled(true);
         Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
         next.Clear();

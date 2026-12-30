@@ -112,6 +112,32 @@ internal static class WorkspacePriorityChecks
         check(habit.Depart(adjusted, 10, [adjusted], 7_206_000) == null, "old evidence decays before eviction");
         check(CompanionReturn.Safe(adjusted, usableEdge, [adjusted]) &&
             !CompanionReturn.Safe(adjusted, usableEdge with { X = -1190 }, [adjusted]), "only usable outer edges can be homes");
+        // 重建近期证据，刚确认执行就被手动撤回，后续同类操作必须重新积累。
+        habit.Clear();
+        for (int i = 0; i < 4; i++)
+        {
+            int tick = 20_000 * i;
+            habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], tick, _ => 20, TypeOf);
+            var restore = habit.Depart(adjusted, 10, [adjusted], tick+6000);
+            if (i < 2)
+                habit.Manual(home, 10, adjusted.VisualRect, [home], tick+7000, _ => 20, TypeOf);
+            else if (i == 2)
+            {
+                check(restore == home.VisualRect, "the third opportunity can return");
+                habit.Manual(adjusted, 10, home.VisualRect, [adjusted], tick+7500, _ => 20, TypeOf);
+            }
+            else check(restore == null, "immediately undoing an automatic return retires only the matching habit");
+        }
+        var edgeHome = adjusted.VisualRect with { X = -48 };
+        var edgeRequest = restoreContext with { Profile = new(AdaptiveEdges:true), Displays = [new(1,area,area)],
+            ReturnAnchors = new Dictionary<nint,ReturnAnchor> { [1] = new(adjusted.VisualRect,null,0,edgeHome) } };
+        var edgePlan = LayoutDispatch.Create(LayoutRoute.Smart,[Visible(adjusted)],new(),null,[adjusted],edgeRequest);
+        check(edgePlan.Groups.Any(g => g.Candidates.Any(c => c.Kind == "companion-return" && c.Rejection == null)) &&
+            edgePlan.Moves is [var edgeMove] && edgeMove.TargetVisualRect == edgeHome,
+            "known reachable outer-edge home can win without inventing a new frame");
+        var protectedEdge = edgeRequest with { WindowHints = [new(1,ProtectPeriphery:true)] };
+        check(LayoutDispatch.Create(LayoutRoute.Smart,[Visible(adjusted)],new(),null,[adjusted],protectedEdge).Moves.Count == 0,
+            "a protected edge is still respected when the old outer-edge home is known");
         var memory = new ReturnMemory();
         var rear = Window(9, new(260,160,1200,700));
         var click = new PointI(640,172);
