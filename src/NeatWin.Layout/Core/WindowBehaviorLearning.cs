@@ -108,7 +108,7 @@ internal sealed record BehaviorHistory(string Recent = "", int Unknown = 0)
     internal bool Supports(WindowBehaviorAction action)
     {
         char match = action == WindowBehaviorAction.Close ? 'c' : 'm';
-        int hits = Recent.Count(c => c == match);
+        int hits = Recent.AsSpan().Count(match);
         // 最近一次出现反向操作立即让步。关闭需要更一致的观察，且必须逐条授权。
         return hits >= 3 && Recent[^1] == match &&
             hits >= Recent.Length * (action == WindowBehaviorAction.Close ? .90 : .80);

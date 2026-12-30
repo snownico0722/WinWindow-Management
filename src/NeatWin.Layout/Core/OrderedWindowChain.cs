@@ -29,8 +29,10 @@ internal static class OrderedWindowChain
                 for (int pass = 0; pass < 40; pass++)
                 {
                     double mid = (lo + hi) / 2;
-                    if (segment.Sum(s => Math.Max(s.MinimumWidth, s.PreferredWidth - mid / s.Resistance)) > budget)
-                        lo = mid;
+                    double used = 0;
+                    foreach (var slot in segment)
+                        used += Math.Max(slot.MinimumWidth, slot.PreferredWidth - mid / slot.Resistance);
+                    if (used > budget) lo = mid;
                     else hi = mid;
                 }
                 int left = budget;
@@ -111,6 +113,9 @@ internal static partial class IntentLayoutPlanner
         if (members.Length < 3 || members.Min(i => original[i].Bottom) <= members.Max(i => original[i].Top)) return;
         foreach (bool resizeMain in new[] { false, true })
         {
+            // 主窗没有扩宽需求时，第二轮会生成完全相同的提案。
+            if (resizeMain && !members.Any(i => goals[i] is { Role: AttentionRole.Main, Resizable: true } &&
+                goals[i].Width > original[i].Width)) break;
             var slots = members.Select(i =>
             {
                 int width = original[i].Width;

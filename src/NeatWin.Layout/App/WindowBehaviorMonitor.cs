@@ -19,6 +19,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private sealed record Entry(WindowBehaviorRule Rule, WindowBehaviorSequence Sequence)
     {
         internal string? Key { get; } = WindowBehaviorDiscovery.PatternKey(Rule);
+        internal string FitKey { get; } = Rule.FitKey;
+        internal WindowBehaviorFit Initial { get; } = new(DelayMilliseconds: Rule.InitialDelay);
     }
 
     private readonly WindowManager _windows;
@@ -89,7 +91,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     internal bool Learning => _configuration.Learn;
     internal BehaviorSettings Status => new(_configuration.Learn, _entries
-        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule), !Supported(e),
+        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.FitKey), Fit(e.Rule), !Supported(e),
             e.Key == null ? null : _discovery.History.GetValueOrDefault(e.Key))).ToArray(), _configuration.AutoEnableNewRules);
 
     // 求解不等待下一次采样，也不额外查询进程或模拟前台事件。
@@ -155,7 +157,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         _store.ImportBehaviorRules(source);
         SyncRules();
         // Only a matching rule signature retains an existing opt-in.
-        var active = _entries.Where(e => IsEnabled(e.Rule)).Select(e => e.Rule.FitKey).ToArray();
+        var active = _entries.Where(e => IsEnabled(e.FitKey)).Select(e => e.FitKey).ToArray();
         Apply(_configuration with { Enabled = active });
     }
 
@@ -167,13 +169,13 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         _pendingAutoEnable.Clear();
         _profileDirty = false;
         SyncRules();
-        Apply(_configuration with { Enabled = _entries.Where(e => IsEnabled(e.Rule)).Select(e => e.Rule.FitKey).ToArray() });
+        Apply(_configuration with { Enabled = _entries.Where(e => IsEnabled(e.FitKey)).Select(e => e.FitKey).ToArray() });
         RecordingChanged();
     }
 
     internal void RefreshTimer()
     {
-        _timer.IsEnabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.Rule));
+        _timer.IsEnabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.FitKey));
         if (!_timer.IsEnabled) ResetObservation();
     }
 
@@ -196,7 +198,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     private void SyncRules()
     {
-        var entries = _entries.ToDictionary(e => e.Rule.FitKey);
+        var entries = _entries.ToDictionary(e => e.FitKey);
         _entries = (_store.ReadBehaviorRules().Rules ?? [])
             .Concat(_candidates.Values.Where(r => Fit(r).Visible))
             .Select(rule => new Entry(rule,
@@ -214,7 +216,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             var rule = sample.Rule;
             if (!_candidates.ContainsKey(rule.Id) && _candidates.Count >= 48)
             {
-                var discarded = _candidates.Values.FirstOrDefault(r => !Fit(r).Visible && !IsEnabled(r));
+                var discarded = _candidates.Values.FirstOrDefault(r => !Fit(r).Visible && !IsEnabled(r.FitKey));
                 if (discarded is null) continue;
                 _candidates.Remove(discarded.Id);
                 _fits.Remove(discarded.FitKey);
@@ -298,7 +300,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         return NativeMethods.ShowWindowAsync(hwnd, 4); // SW_SHOWNOACTIVATE
     }
 
-    private bool IsEnabled(WindowBehaviorRule rule) => _configuration.Enabled?.Contains(rule.FitKey) == true;
+    private bool IsEnabled(string key) => _configuration.Enabled?.Contains(key) == true;
 
     private WindowBehaviorFit Fit(WindowBehaviorRule rule) =>
         _fits.GetValueOrDefault(rule.FitKey) ?? new(DelayMilliseconds: rule.InitialDelay);
@@ -380,19 +382,22 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 Learn(_discovery.Observe(tick, now.UtcTicks, observations, departures, automaticDepartures));
             // 单条规则授权某种动作。只有完整模式授权这轮自动执行，观察和学习始终按自身开关运行。
             bool canAct = _automaticDismissalAllowed() && !_busy();
-            var navigation = trace != null || canAct && _entries.Any(e => IsEnabled(e.Rule))
+            var navigation = trace != null || canAct && _entries.Any(e => IsEnabled(e.FitKey))
                 ? _focus.NavigationFor(current.Values.Select(w => w.Window).ToArray(), tick) : null;
             HashSet<int> preserved = navigation == null ? [] : current.Values
                 .Where(w => navigation.ProtectsAction(w.Window.Handle, tick)).Select(w => w.Behavior.Id).ToHashSet();
+            // 每次采样只查一遍当前前台匹配的已授权导入规则，避免本机规则逐条重扫、重拼键名。
+            HashSet<string>? reserved = null;
+            if (foreground != null && _configuration.Enabled is { Length: > 0 })
+                foreach (var imported in _entries)
+                    if (!imported.Rule.IsLocal && IsEnabled(imported.FitKey) && imported.Rule.MatchesTarget(foreground.Behavior.App))
+                        (reserved ??= new(StringComparer.OrdinalIgnoreCase)).Add(imported.Rule.SourceApp);
             foreach (var entry in _entries)
             {
-                bool enabled = IsEnabled(entry.Rule);
+                bool enabled = IsEnabled(entry.FitKey);
                 if (!enabled && !_configuration.Learn) continue;
-                var previousFit = Fit(entry.Rule);
-                // 同一交接的最小化、关闭互相竞争。已授权的导入规则优先，本机规则不能抢先执行。
-                bool supported = !entry.Rule.IsLocal || Supported(entry) &&
-                    !_entries.Any(e => !e.Rule.IsLocal && IsEnabled(e.Rule) && e.Rule.MatchesSource(entry.Rule.SourceApp) &&
-                        foreground != null && e.Rule.MatchesTarget(foreground.Behavior.App));
+                var previousFit = _fits.GetValueOrDefault(entry.FitKey, entry.Initial);
+                bool supported = !entry.Rule.IsLocal || Supported(entry) && reserved?.Contains(entry.Rule.SourceApp) != true;
                 var update = entry.Sequence.Observe(tick, now.UtcTicks, observations, departures, previousFit,
                     _configuration.Learn, enabled && canAct && supported, automaticDepartures, preserved);
                 var decision = entry.Sequence.Decision;
@@ -406,7 +411,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 if (update.Fit is { } fit)
                 {
                     if (_configuration.Learn && update.Reopened != null) _discovery.Correct(entry.Rule);
-                    _fits[entry.Rule.FitKey] = fit;
+                    _fits[entry.FitKey] = fit;
                     _diagnostic?.Invoke("behavior-fit-updated", new { Rule = entry.Rule.Id, Before = previousFit, After = fit, update.Reopened });
                     _profileDirty = true;
                 }
