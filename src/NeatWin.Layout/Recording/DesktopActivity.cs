@@ -109,10 +109,10 @@ internal sealed class DesktopActivity(PlacementHistoryStore store)
 
     internal bool AwaitingOfficeSurface(nint handle) => _officeSurface.JustStarted(handle, Environment.TickCount64);
 
-    internal string? AppKey(WindowSnapshot w, bool create)
+    internal string? AppKey(WindowSnapshot w, bool create, bool sessionOnly = false)
     {
         var key = (w.ProcessId, w.Handle);
-        if (_keys.TryGetValue(key, out var found) && found != null) return found;
+        if (!sessionOnly && _keys.TryGetValue(key, out var found) && found != null) return found;
         try
         {
             using var process = Process.GetProcessById((int)w.ProcessId);
@@ -120,7 +120,9 @@ internal sealed class DesktopActivity(PlacementHistoryStore store)
             if (info.Path == null) return null;
             var name = new StringBuilder(256);
             if (NativeMethods.GetClassName(w.Handle, name, name.Capacity) == 0) return null;
-            var value = store.Key(ExecutableIdentity.CanonicalIdentity(info.Path, name.ToString()), create);
+            var identity = ExecutableIdentity.CanonicalIdentity(info.Path, name.ToString());
+            if (sessionOnly) return EphemeralKey(identity);
+            var value = store.Key(identity, create);
             if (value == null) return null;
             if (_keys.Count >= 512) _keys.Clear();
             return _keys[key] = value;

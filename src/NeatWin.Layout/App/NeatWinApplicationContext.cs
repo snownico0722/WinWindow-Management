@@ -242,7 +242,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                         int instance = _recorder.Identity.Id(moved);
                         _returnMemory.Place(moved, instance, release);
                         if (_behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode))
-                            _companionReturn.Manual(moved, instance, gesture.StartRect, releasedDesktop, release, _recorder.Identity.Id);
+                            _companionReturn.Manual(moved, instance, gesture.StartRect, releasedDesktop, release, _recorder.Identity.Id, _recorder.CompanionKey);
                     }
                     if (_referenceStore.Enabled)
                     {

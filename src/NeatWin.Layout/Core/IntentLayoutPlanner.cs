@@ -83,6 +83,16 @@ internal static partial class IntentLayoutPlanner
             visible = taskWindows.Concat(bystanders.Select(x => x.Item)).ToArray();
             taskContext = taskContext with { Focus = focus };
         }
+        // 回摆只有“原样保留”和“本轮原位”两个选项。其余窗口留在完整遮挡模型中，不能跟着重排。
+        RectI? recovery = null;
+        if (taskContext.Decision is { Occasion: LayoutOccasion.Departure, OnlyWindow: not 0 } returning &&
+            taskContext.ReturnAnchors?.GetValueOrDefault(returning.OnlyWindow) is { Placed: { } source, Restore: { } home })
+        {
+            visible = visible.Where(v => v.Window.Handle == returning.OnlyWindow).ToArray();
+            if (visible is not [var item] || item.Window.VisualRect != source || taskContext.Focus?.Main != returning.OnlyWindow ||
+                taskContext.HoldsTextView(item.Window) || !CompanionReturn.Safe(item.Window, home, desktop)) return new([], [], []);
+            recovery = home;
+        }
         var anchors = (taskContext.WindowHints ?? []).Where(h => h.Anchor).Select(h => h.Handle).ToHashSet();
         var moves = new List<TidyMove>();
         var layers = new List<WindowLayerOrder>();
@@ -269,15 +279,12 @@ internal static partial class IntentLayoutPlanner
                     if (estimates.TryGetValue(c, out var known)) return known;
                     return estimates[c] = Breakdown(c);
                 }
-                var recovery = group is [var sole] && localPlacement == 0 && groupContext.Decision.Occasion == LayoutOccasion.Departure &&
-                    !groupContext.HoldsTextView(sole.Window) && groupContext.ReturnAnchors?.GetValueOrDefault(sole.Window.Handle)
-                        is { Placed: { } source, Restore: { } home } && source == original[0] ? home : (RectI?)null;
                 TaskCostBreakdown Breakdown(Candidate c, double? referenceCost = null)
                 {
                     if (estimates != null && estimates.TryGetValue(c, out var known)) return known;
                     var cost = StandardCost(c);
                     if (recovery != null && c.Rects[0] != recovery)
-                        cost = cost with { PersonalPlacement = cost.PersonalPlacement + .35 };
+                        cost = cost with { PersonalPlacement = cost.PersonalPlacement + .7 };
                     if (sites.Length != 0)
                         cost = cost with { Continuity = cost.Continuity + ReturnAccess.Loss(sites, group, c.Rects, c.Order) };
                     // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
@@ -528,6 +535,7 @@ internal static partial class IntentLayoutPlanner
                     {
                         // 只让这次获准操作的窗口试用候选位置；按其他窗口保持原位与原层级的真实桌面重算收益。
                         var target = candidate.Rects[localPlacement];
+                        if (recovery.HasValue && target != recovery.Value) return;
                         var frames = (RectI[])original.Clone();
                         frames[localPlacement] = target;
                         candidate = candidate with { Rects = frames, Order = order };

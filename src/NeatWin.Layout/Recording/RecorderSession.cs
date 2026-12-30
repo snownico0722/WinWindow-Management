@@ -733,6 +733,7 @@ internal sealed partial class RecorderSession : IDisposable
 
     internal WindowUseRole SemanticRole(WindowSnapshot window, ForegroundReading reading) => _activity.SemanticRole(window, reading);
 
+    internal string? CompanionKey(WindowSnapshot window) => _activity.AppKey(window, false, sessionOnly: true);
     internal string? TryReadAppKey(WindowSnapshot window) => _activity.AppKey(window, false);
 
     internal PlacementUseObservation? ObservePlacementUse(IReadOnlyList<WindowSnapshot> windows, long tick, LayoutFocus? focus = null)

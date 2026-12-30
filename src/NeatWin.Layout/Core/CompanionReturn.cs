@@ -1,59 +1,128 @@
 namespace NeatWin.Core;
 
-// 同一实例给搭档让出空间，搭档离场后又亲手回到旧外框。只比较这两个端点，不推断离场原因。
+// 历史只说明这种搭配是否常回摆。执行坐标永远取自本轮、同一主窗实例的亲手让位。
 internal sealed class CompanionReturn
 {
-    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, int PeerInstance, RectI Home, long Start);
-    private Episode? _adjusted, _departed, _confirmed;
+    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, RectI Home,
+        string MainType, string PeerType, long Start);
+    private sealed record Example(Episode Move, long Confirmed);
+    private readonly List<Example> _examples = [];
+    private Episode? _adjusted, _departed;
     private long _departure;
-    private int _hits;
+    internal int Opportunities { get; private set; }
+    internal int Confirmations { get; private set; }
+    internal int Proposals { get; private set; }
+    internal int Ambiguous { get; private set; }
 
     internal void Clear()
     {
-        _adjusted = _departed = _confirmed = null;
-        _hits = 0;
+        _adjusted = _departed = null;
+        _examples.Clear();
+        Opportunities = Confirmations = Proposals = Ambiguous = 0;
     }
 
     private static bool Neighbor(WindowSnapshot w, WindowSnapshot current) => w.Handle != current.Handle &&
         w.IsManageable && w.MonitorHandle == current.MonitorHandle && w.Owner == 0 && !w.IsTopmost;
 
-    internal void Manual(WindowSnapshot w, int instance, RectI from, IReadOnlyList<WindowSnapshot> desktop, long tick,
-        Func<WindowSnapshot,int> identity)
+    // 检查露出的真实屏内面积。上层的其他窗口仍挡着的部分，不能当作给某一搭档的让位。
+    private static double Gain(WindowSnapshot w, RectI from, WindowSnapshot peer, IReadOnlyList<WindowSnapshot> desktop)
     {
-        if (!w.IsForeground || !w.IsManageable || w.IsTopmost || w.Owner != 0 || from == w.VisualRect) return;
-        var peers = desktop.Where(o => Neighbor(o,w)).Take(2).ToArray();
-        var previous = _departed;
-        _adjusted = _departed = null;
-        if (previous != null && previous.Instance == instance && peers.Length == 0 &&
-            tick - _departure is >= 0 and <= 30_000 && WindowStateRules.Matches(previous.Window, w, previous.Home) &&
-            WindowStateRules.Near(from, previous.Window.VisualRect))
-        {
-            _hits = Same(previous, tick) ? Math.Min(3, _hits + 1) : 1;
-            _confirmed = previous;
-            return;
-        }
-        if (previous != null && !(peers.Length == 1 && WindowStateRules.Near(previous.Home, from))) Clear();
-        // 混合任务、在屏外拿回的窗口、未给搭档腾出空间的调整均不给样本。
-        if (peers is not [var peer] || peer.ProcessId == 0 || w.ProcessId == 0 || peer.ProcessId == w.ProcessId ||
-            from.Intersect(w.WorkArea) != from || w.VisualRect.Intersect(w.WorkArea) != w.VisualRect ||
-            from.Intersect(peer.VisualRect).Area - w.VisualRect.Intersect(peer.VisualRect).Area < .08 * from.Area) return;
-        _adjusted = new(w, instance, peer, identity(peer), from, tick);
+        var rect = peer.VisualRect.Intersect(w.WorkArea);
+        if (rect.IsEmpty || peer.ZOrder <= w.ZOrder || rect.Intersect(from).Area <= rect.Intersect(w.VisualRect).Area) return 0;
+        var blockers = desktop.Where(o => o.Handle != w.Handle && o.ZOrder < peer.ZOrder && !o.IsLocalTo(peer))
+            .Select(o => o.VisualRect).ToArray();
+        double Visible(RectI cover) => OcclusionMetrics.Measure(rect, blockers.Append(cover), peer.Dpi).Visible;
+        return (Visible(w.VisualRect) - Visible(from)) * rect.Area;
     }
 
-    private bool Same(Episode e, long tick) => _confirmed is { } old && tick - old.Start is >= 0 and <= 600_000 &&
-        e.Instance == old.Instance && e.PeerInstance == old.PeerInstance && e.Peer.ProcessId == old.Peer.ProcessId && e.Peer.Handle == old.Peer.Handle &&
-        WindowStateRules.Matches(old.Window, e.Window, old.Window.VisualRect, 8) &&
-        WindowStateRules.Matches(old.Peer, e.Peer, old.Peer.VisualRect, 8) && WindowStateRules.Near(e.Home, old.Home, 8);
+    private static bool NearHome(RectI a, RectI b, uint dpi) =>
+        WindowStateRules.Near(a, b, Math.Max(8, (int)Math.Round(18 * dpi / 96d)));
+
+    internal void Manual(WindowSnapshot w, int instance, RectI from, IReadOnlyList<WindowSnapshot> desktop, long tick,
+        Func<WindowSnapshot,int> identity, Func<WindowSnapshot,string?>? type = null)
+    {
+        if (!w.IsForeground || !w.IsManageable || w.IsTopmost || w.Owner != 0 || from == w.VisualRect) return;
+        var previous = _departed;
+        _adjusted = _departed = null;
+        if (previous != null && previous.Instance == instance && tick - _departure is >= 0 and <= 30_000 &&
+            WindowStateRules.Matches(previous.Window, w, w.VisualRect) && !desktop.Any(o => o.Handle == previous.Peer.Handle))
+        {
+            if (NearHome(w.VisualRect, previous.Home, w.Dpi) && WindowStateRules.Near(from, previous.Window.VisualRect))
+            {
+                if (_examples.Count >= 32) _examples.RemoveAt(0);
+                _examples.Add(new(previous, tick));
+                Confirmations++;
+                return;
+            }
+            // 刚刚摆回后又被用户拉走，或用户另选落点，只撤下这类搭配的证据。
+            if (NearHome(from, previous.Home, w.Dpi) || WindowStateRules.Near(from, previous.Window.VisualRect))
+                _examples.RemoveAll(x => Similar(x.Move, previous));
+        }
+
+        var visible = from.Intersect(w.WorkArea);
+        if (visible.IsEmpty || w.VisualRect.Intersect(w.WorkArea).IsEmpty || w.ProcessId == 0) return;
+        Opportunities++;
+        // 只要求有一个主要受益者。小幅露出的无关后台窗不占名额，两个收益相近时放弃归因。
+        var ranked = desktop.Where(o => Neighbor(o,w)).Select(o => (Window: o, Gain: Gain(w,from,o,desktop)))
+            .Where(x => x.Gain > 0).OrderByDescending(x => x.Gain).Take(2).ToArray();
+        if (ranked.Length == 0 || ranked[0].Gain < .06 * visible.Area) return;
+        if (ranked.Length > 1 && ranked[1].Gain >= .6 * ranked[0].Gain) { Ambiguous++; return; }
+        var peer = ranked[0].Window;
+        if (peer.ProcessId == 0) return;
+        // 只有应用路径和窗口类都可核实时才跨实例复用，否则退回当前实例。
+        string Key(WindowSnapshot item, int id) => type?.Invoke(item) is { Length: > 0 } key ? key : $"instance-{id}";
+        string main = Key(w, instance), other = Key(peer, identity(peer));
+        if (main == other) return;
+        _adjusted = new(w, instance, peer, from, main, other, tick);
+    }
+
+    private static bool Similar(Episode a, Episode b)
+    {
+        if (a.MainType != b.MainType || a.PeerType != b.PeerType ||
+            a.Window.WorkArea != b.Window.WorkArea || a.Window.Dpi != b.Window.Dpi) return false;
+        // 比较让位方向和幅度，容许手摆误差与小范围漂移，避免把反方向或完全不同的用法合并。
+        var area = a.Window.WorkArea;
+        int dx = Math.Max(12, area.Width / 17), dy = Math.Max(12, area.Height / 17);
+        static bool Close(RectI x, RectI y, int h, int v) => Math.Abs(x.X - y.X) <= h && Math.Abs(x.Y - y.Y) <= v &&
+            Math.Abs(x.Width - y.Width) <= h && Math.Abs(x.Height - y.Height) <= v;
+        static RectI Change(Episode e) => new(e.Window.VisualRect.Left - e.Home.Left, e.Window.VisualRect.Top - e.Home.Top,
+            e.Window.VisualRect.Right - e.Home.Right, e.Window.VisualRect.Bottom - e.Home.Bottom);
+        return Close(Change(a), Change(b), dx, dy) && Close(a.Home, b.Home, 2*dx, 2*dy) &&
+            Close(a.Peer.VisualRect, b.Peer.VisualRect, 2*dx, 2*dy);
+    }
 
     internal RectI? Depart(WindowSnapshot front, int instance, IReadOnlyList<WindowSnapshot> desktop, long tick)
     {
         var e = _adjusted;
+        if (e == null) return null;
+        // 无关窗口先离开，不消费本轮。原搭档尚在（包括句柄复用）时绝不执行。
+        if (desktop.Any(o => o.Handle == e.Peer.Handle)) return null;
         _adjusted = null;
-        if (e == null || e.Instance != instance || !front.IsForeground ||
-            tick - e.Start is < 500 or > 180_000 || !WindowStateRules.Matches(e.Window, front, e.Window.VisualRect) ||
-            desktop.Any(o => o.Handle == e.Peer.Handle || Neighbor(o,front))) return null;
+        if (e.Instance != instance || !front.IsForeground || tick - e.Start is < 500 or > 600_000 ||
+            !WindowStateRules.Matches(e.Window, front, e.Window.VisualRect)) return null;
         _departed = e;
         _departure = tick;
-        return _hits >= 2 && Same(e, tick) ? e.Home : null;
+        // 会话内最近的两次一致恢复即可提出候选。一小时后旧样本权重减半。
+        _examples.RemoveAll(x => tick - x.Confirmed is < 0 or > 14_400_000);
+        double support = _examples.Where(x => Similar(x.Move,e)).Sum(x => Math.Pow(.5, (tick-x.Confirmed) / 3_600_000d));
+        if (support < 1.5 || !Safe(front, e.Home, desktop)) return null;
+        Proposals++;
+        return e.Home;
+    }
+
+    internal static bool Safe(WindowSnapshot front, RectI home, IReadOnlyList<WindowSnapshot> desktop)
+    {
+        if (!front.IsForeground || !front.IsManageable || front.Owner != 0 || front.IsTopmost || home.IsEmpty) return false;
+        var area = front.WorkArea;
+        if (home.Intersect(area) != home && !AttentionLayout.UsableOuterEdge(home, area,
+            IntentLayoutPlanner.ScreenExposure(home, [], area, front.Dpi), front.Dpi)) return false;
+        // 回摆不挪动旁人。已被原外框覆盖的部分可继续重叠，不能借旧习惯新盖住第三窗。
+        foreach (var w in desktop)
+        {
+            if (w.Handle == front.Handle || w.IsLocalTo(front)) continue;
+            var covered = w.VisualRect.Intersect(home).Intersect(area);
+            if (!covered.IsEmpty && covered.Intersect(front.VisualRect) != covered) return false;
+        }
+        return true;
     }
 }

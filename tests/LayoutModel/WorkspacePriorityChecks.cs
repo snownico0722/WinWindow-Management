@@ -69,8 +69,48 @@ internal static class WorkspacePriorityChecks
             ReturnAnchors = new Dictionary<nint,ReturnAnchor> { [1] = new(adjusted.VisualRect, null, 0, home.VisualRect) } };
         var result = IntentLayoutPlanner.CreateDetailedPlan([Visible(adjusted)], new(), null, [adjusted], restoreContext);
         check(result.Groups.Any(g => g.Candidates.Any(c => c.Kind == "companion-return" && c.Rejection == null)) &&
-            result.Moves.All(m => m.Window.Handle == 1 && m.TargetVisualRect == home.VisualRect) && result.Layers.Count == 0,
+            result.Moves is [var moved] && moved.Window.Handle == 1 && moved.TargetVisualRect == home.VisualRect && result.Layers.Count == 0,
             "the learned old frame competes with keep through the normal safety and scoring checks");
+        habit.Clear();
+        var spare = Window(3, new(10,940,500,130));
+        var other = Window(4, new(550,940,500,130));
+        var block = Window(5, new(1190,80,500,500));
+        string TypeOf(WindowSnapshot w) => w.Handle == 1 ? "reader" : "tool";
+        for (int i = 0; i < 3; i++)
+        {
+            int tick = i * 720_000;
+            var tool = peer with { Handle = 20 + i, ProcessId = (uint)(100 + i) };
+            var origin = Window(1, home.VisualRect with { X = 400 + i*30 });
+            habit.Manual(adjusted, 10, origin.VisualRect, [adjusted, tool, spare, other], tick, _ => 20+i, TypeOf);
+            check(habit.Depart(adjusted, 10, [adjusted, tool, spare], tick+1000) == null,
+                "unrelated departure cannot consume the pending adjustment");
+            var restore = habit.Depart(adjusted, 10, [adjusted, spare], tick+6000);
+            if (i < 2)
+            {
+                check(restore == null, "a single observation cannot move a window");
+                habit.Manual(origin, 10, adjusted.VisualRect, [origin, spare], tick+8000, _ => 20+i, TypeOf);
+                continue;
+            }
+            check(restore == origin.VisualRect && habit.Confirmations == 2 && habit.Proposals == 1,
+                "reopening a tool can reuse consistent evidence, but only this episode supplies the destination");
+            var request = restoreContext with { ReturnAnchors = new Dictionary<nint,ReturnAnchor> { [1] = new(adjusted.VisualRect,null,0,restore) } };
+            var applied = LayoutDispatch.Create(LayoutRoute.Smart, [Visible(adjusted),Visible(spare)], new(), null, [adjusted,spare], request);
+            check(applied.Moves is [var single] && single.Window.Handle == 1 && single.TargetVisualRect == origin.VisualRect &&
+                applied.Layers.Count == 0, "a real return with a background window moves only the foreground to its own home");
+            check(LayoutDispatch.Create(LayoutRoute.Smart, [Visible(adjusted),Visible(block)], new(), null,
+                [adjusted,block], request).Moves.Count == 0, "a new occupant vetoes the return at solve time");
+        }
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_500_000, _ => 30, TypeOf);
+        check(habit.Depart(adjusted, 11, [adjusted], 1_506_000) == null, "a replaced foreground cannot inherit the current episode");
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_520_000, _ => 30, w => w.Handle == 1 ? "reader" : "different");
+        check(habit.Depart(adjusted, 10, [adjusted], 1_526_000) == null, "a different application class has no evidence");
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,Window(2,new(1100,60,810,400)),Window(3,new(1100,470,810,400))],
+            1_550_000, _ => 30, TypeOf);
+        check(habit.Ambiguous == 1, "comparable visibility gains do not attribute the gesture to either tool");
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 7_200_000, _ => 30, TypeOf);
+        check(habit.Depart(adjusted, 10, [adjusted], 7_206_000) == null, "old evidence decays before eviction");
+        check(CompanionReturn.Safe(adjusted, usableEdge, [adjusted]) &&
+            !CompanionReturn.Safe(adjusted, usableEdge with { X = -1190 }, [adjusted]), "only usable outer edges can be homes");
         var memory = new ReturnMemory();
         var rear = Window(9, new(260,160,1200,700));
         var click = new PointI(640,172);

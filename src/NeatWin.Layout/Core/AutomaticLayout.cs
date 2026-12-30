@@ -542,7 +542,8 @@ internal static class LayoutDispatch
         var plan = IntentLayoutPlanner.CreateDetailedPlan(visible, options, reference, desktop, context);
         if (context == null) return plan;
         var decision = context.Decision;
-        if (!plan.PreservesManualEdit && context.VideoHint is { } hint &&
+        if (context.ReturnAnchors?.GetValueOrDefault(decision.OnlyWindow)?.Restore == null &&
+            !plan.PreservesManualEdit && context.VideoHint is { } hint &&
             (decision.OnlyWindow == 0 || decision.OnlyWindow == hint.WindowHandle))
             plan = VideoAspectPostProcessor.Select(visible, desktop, plan, options, context);
         plan = decision.Constrain(plan);

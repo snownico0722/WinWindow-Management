@@ -149,12 +149,12 @@ internal static partial class IntentLayoutPlanner
         return OcclusionMetrics.Measure(rect, blockers, dpi, cellWeights, mouse, pointer);
     }
 
-    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context, bool balance = false)
+    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context, bool balance = false, bool returning = false)
     {
         var profile = context.Preferences;
         // Keep a fully on-screen current input surface inside its display. The facing
         // edges can still overlap, and an explicit arrangement can use peripheral bleed.
-        if (!context.ExplicitArrange && context.Focus?.Main == window.Handle && context.Attention != null &&
+        if (!returning && !context.ExplicitArrange && context.Focus?.Main == window.Handle && context.Attention != null &&
             window.WorkArea.Intersect(window.VisualRect) == window.VisualRect) return (0, 0);
         if (!context.AllowsOuterEdge(window))
             return (0, 0);
@@ -162,7 +162,7 @@ internal static partial class IntentLayoutPlanner
         if (display is null) return (0, 0);
         // 旧回放保留原上限。实时普通提案只试窗宽的一小部分，经两种层序验证的后台平移可按
         // 实际工作宽度另算出屏空间。两种路径都不越过任务栏、相邻显示区域或受保护的边。
-        var amount = balance
+        var amount = balance || returning
             ? Math.Max(0, window.VisualRect.Width - AttentionLayout.RequiredDragWidth(window.Dpi))
             : (int)Math.Round(profile.AdaptiveEdges ? window.VisualRect.Width * .035 : Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
         var left = display.WorkArea.Left == display.Bounds.Left ? amount : 0;
@@ -253,7 +253,8 @@ internal static partial class IntentLayoutPlanner
                 !goals[i].Resizable && !gestureEndpoint && (a.Width != b.Width || a.Height != b.Height) &&
                 !(candidate.Kind == "refined" && content != null))) return false;
             if (window.Handle == context.GestureAnchor && a != b && !gestureEndpoint) return false;
-            var bleed = BleedBudget(window, context, i == relief?.BalancedPeer);
+            bool returning = candidate.Kind == "companion-return" && context.ReturnAnchors?.GetValueOrDefault(window.Handle)?.Restore == b;
+            var bleed = BleedBudget(window, context, i == relief?.BalancedPeer, returning);
             // A fixed/resize-disabled window larger than the work area cannot fit entirely.
             // Only the explicit rescue candidate may retain that unavoidable overflow; it must
             // equal the bounded rescue target and cannot resize the window or invent more area.
