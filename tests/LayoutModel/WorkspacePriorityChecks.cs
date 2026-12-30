@@ -73,7 +73,7 @@ internal static class WorkspacePriorityChecks
             "the learned old frame competes with keep through the normal safety and scoring checks");
         habit.Clear();
         var spare = Window(3, new(10,940,500,130));
-        var other = Window(4, new(550,940,500,130));
+        var unrelated = Window(4, new(550,940,500,130));
         var block = Window(5, new(1190,80,500,500));
         string TypeOf(WindowSnapshot w) => w.Handle == 1 ? "reader" : "tool";
         for (int i = 0; i < 3; i++)
@@ -81,7 +81,7 @@ internal static class WorkspacePriorityChecks
             int tick = i * 720_000;
             var tool = peer with { Handle = 20 + i, ProcessId = (uint)(100 + i) };
             var origin = Window(1, home.VisualRect with { X = 400 + i*30 });
-            habit.Manual(adjusted, 10, origin.VisualRect, [adjusted, tool, spare, other], tick, _ => 20+i, TypeOf);
+            habit.Manual(adjusted, 10, origin.VisualRect, [adjusted, tool, spare, unrelated], tick, _ => 20+i, TypeOf);
             check(habit.Depart(adjusted, 10, [adjusted, tool, spare], tick+1000) == null,
                 "unrelated departure cannot consume the pending adjustment");
             var restore = habit.Depart(adjusted, 10, [adjusted, spare], tick+6000);
