@@ -26,6 +26,7 @@ public partial class MainWindow
         foreach (var item in Manager.Items) item.NotifyLanguage();
         if (_lastRecorderStatus is { } recorder) DisplayRecorder(recorder);
         if (_behaviorSettings is { } behavior) DisplayBehavior(behavior);
+        DisplaySuggestions(_suggestions, _coverage);
         DismissStatus();
         RefreshView();
         _store.SaveSoon();
@@ -39,13 +40,13 @@ public partial class MainWindow
     private void SelectSettingsSection()
     {
         var page = (SettingsNav.SelectedItem as ListBoxItem)?.Tag as string;
-        var pages = new[] { GeneralSection, KeysSection, LayoutSection, ViewingSection, DataSection, PlacementSection, BehaviorSection };
+        var pages = new[] { GeneralSection, KeysSection, LayoutSection, DataSection, PlacementSection, BehaviorSection };
         foreach (var section in pages)
             section.Visibility = section.Name == page ? Visibility.Visible : Visibility.Collapsed;
-        if (page is nameof(LayoutSection) or nameof(ViewingSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
+        if (page is nameof(LayoutSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
             _layoutPreferences is null && _layoutLoad is null)
             _ = LoadLayoutSettingsAsync();
-        else if (page == nameof(BehaviorSection) && _layoutLoad is null)
+        else if (page is nameof(BehaviorSection) or nameof(PlacementSection) && _layoutLoad is null)
             _ = ReadBehaviorsAsync();
     }
 
@@ -59,7 +60,7 @@ public partial class MainWindow
 
     private async Task ReadLayoutSettingsAsync()
     {
-        LayoutSection.IsEnabled = ViewingSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = FooterModes.IsEnabled = false;
+        LayoutSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = FooterModes.IsEnabled = false;
         try
         {
             var snapshot = await EnsureLayout().ReadSettingsAsync();
@@ -67,12 +68,13 @@ public partial class MainWindow
             DisplayPreferences(snapshot.Preferences);
             DisplayRecorder(snapshot.Recorder);
             DisplayBehavior(snapshot.Behavior);
+            DisplaySuggestions(snapshot.Suggestions, snapshot.Coverage);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
         finally
         {
             FooterModes.IsEnabled = true;
-            LayoutSection.IsEnabled = ViewingSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = _layoutPreferences is not null;
+            LayoutSection.IsEnabled = ActivityRecordSettings.IsEnabled = PlacementSection.IsEnabled = BehaviorSection.IsEnabled = _layoutPreferences is not null;
         }
     }
 
@@ -87,7 +89,6 @@ public partial class MainWindow
         _layoutPreferences = value;
         var o = value.Options;
         var b = value.Behavior;
-        var p = value.Task.Profile;
         _displayingLayoutChoices = true;
         try
         {
@@ -97,20 +98,9 @@ public partial class MainWindow
         finally { _displayingLayoutChoices = false; }
         VerticalFill.IsChecked = b.PreferReversibleVerticalFill;
         VideoBars.IsChecked = b.RemoveVideoBlackBars;
-        RescueWindows.IsChecked = o.RescueOffscreenWindows;
-        UsefulResize.IsChecked = p.AllowUsefulResize;
-        AllowBleed.IsChecked = p.AllowPeripheralBleed;
-        ProtectEdges.IsChecked = p.ProtectWindowEdges;
         ReferenceEnabled.IsChecked = value.UseReference;
         ImportedPlacementEnabled.IsChecked = value.UseImportedPlacement;
         VisualSampling.IsChecked = value.VisualSampling;
-        BleedAmount.Text = p.MaximumBleedDip.ToString("0");
-        ComfortWidth.Text = p.ComfortableWidthDip.ToString("0");
-        ComfortHeight.Text = p.ComfortableHeightDip.ToString("0");
-        var calibration = value.Task.Calibration;
-        Calibrate.IsChecked = calibration is not null;
-        PhysicalWidth.Text = (calibration?.WidthMillimeters ?? 600).ToString("0");
-        ViewDistance.Text = (calibration?.DistanceMillimeters ?? 600).ToString("0");
         UpdateLayoutFields(value);
     }
 
@@ -119,8 +109,6 @@ public partial class MainWindow
         LayoutModelNumber.Text = LayoutDispatch.ModelVersion;
         LearningModelNumber.Text = PlacementPreferences.ModelVersion;
         VideoChoices.Visibility = value.Behavior.RemoveVideoBlackBars ? Visibility.Visible : Visibility.Collapsed;
-        BleedAmount.IsEnabled = value.Task.Profile.AllowPeripheralBleed;
-        CalibrationFields.Visibility = value.Task.Calibration is null ? Visibility.Collapsed : Visibility.Visible;
         DisplayMode(value.Mode);
     }
 
@@ -142,15 +130,6 @@ public partial class MainWindow
             DisplayMode(AutomaticLayoutMode.Off);
     }
 
-    private ViewingCalibration CalibrateDisplay()
-    {
-        var monitor = new Native.MonitorInfo();
-        _ = Native.GetMonitorInfo(Native.MonitorFromWindow(_hwnd, 2), ref monitor);
-        var work = monitor.Work;
-        var dpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
-        return new(RectI.FromEdges(work.Left, work.Top, work.Right, work.Bottom), dpi, 600, 600);
-    }
-
     private async void LayoutChoice_Checked(object sender, RoutedEventArgs e)
     {
         if (_displayingLayoutChoices || _layoutPreferences is not { } v ||
@@ -167,56 +146,18 @@ public partial class MainWindow
     private async void LayoutPreference_Click(object sender, RoutedEventArgs e)
     {
         if (_layoutPreferences is not { } v || sender is not CheckBox box) return;
-        var task = v.Task;
-        var profile = task.Profile;
         bool on = box.IsChecked == true;
         var next = box.Name switch
         {
             nameof(VerticalFill) => v with { Behavior = v.Behavior with { PreferReversibleVerticalFill = on } },
             nameof(VideoBars) => v with { Behavior = v.Behavior with { RemoveVideoBlackBars = on } },
-            nameof(RescueWindows) => v with { Options = v.Options with { RescueOffscreenWindows = on } },
-            nameof(UsefulResize) => v with { Task = task with { Profile = profile with { AllowUsefulResize = on } } },
-            nameof(ProtectEdges) => v with { Task = task with { Profile = profile with { ProtectWindowEdges = on } } },
-            nameof(AllowBleed) => v with { Task = task with { Profile = profile with { AllowPeripheralBleed = on } } },
-            nameof(Calibrate) => v with { Task = task with { Calibration = on ? CalibrateDisplay() : null } },
             nameof(VisualSampling) => v with { VisualSampling = on },
             nameof(ReferenceEnabled) => v with { UseReference = on },
             nameof(ImportedPlacementEnabled) => v with { UseImportedPlacement = on },
             _ => v
         };
-        if (box == Calibrate && on) PhysicalWidth.Text = ViewDistance.Text = "600";
         await SaveLayoutPreferencesAsync(next);
-    }
-
-    private void LayoutNumber_Key(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        e.Handled = true;
-        ((TextBox)sender).MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
-    }
-
-    private async void LayoutNumber_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
-    {
-        if (_quitting || _layoutPreferences is not { } v || sender is not TextBox box) return;
-        var limits = ((string)box.Tag).Split(',');
-        if (!int.TryParse(box.Text, out var n) || n < int.Parse(limits[0]) || n > int.Parse(limits[1]))
-        {
-            DisplayPreferences(v);
-            ShowStatus(UiText.Format("IntegerRange", limits[0], limits[1]));
-            return;
-        }
-        var t = v.Task;
-        var p = t.Profile;
-        var next = box.Name switch
-        {
-            nameof(BleedAmount) => v with { Task = t with { Profile = p with { MaximumBleedDip = n } } },
-            nameof(ComfortWidth) => v with { Task = t with { Profile = p with { ComfortableWidthDip = n } } },
-            nameof(ComfortHeight) => v with { Task = t with { Profile = p with { ComfortableHeightDip = n } } },
-            nameof(PhysicalWidth) when t.Calibration is { } c => v with { Task = t with { Calibration = c with { WidthMillimeters = n } } },
-            nameof(ViewDistance) when t.Calibration is { } c => v with { Task = t with { Calibration = c with { DistanceMillimeters = n } } },
-            _ => v
-        };
-        await SaveLayoutPreferencesAsync(next);
+        if (box == ReferenceEnabled) await ReadBehaviorsAsync();
     }
 
     private async Task SaveLayoutPreferencesAsync(LayoutPreferences next)
@@ -236,9 +177,48 @@ public partial class MainWindow
     private async void ResetLayout_Click(object sender, RoutedEventArgs e)
     {
         if (_layoutPreferences is not { } v) return;
-        var defaults = v with { Options = new(), Behavior = new(), Task = new(new TaskLayoutProfile()) };
+        var defaults = v with { Options = new(), Behavior = new() };
         await SaveLayoutPreferencesAsync(defaults);
         if (_layoutPreferences is { } current) DisplayPreferences(current);
+    }
+
+    private LayoutScene[] _suggestions = [];
+    private LearningCoverage? _coverage;
+    private void DisplaySuggestions(LayoutScene[] scenes, LearningCoverage? coverage)
+    {
+        _coverage = coverage;
+        _suggestions = scenes;
+        string Summary(LayoutScene scene)
+        {
+            var label = scene.Weights switch
+            {
+                { Intervention: < 1 } => "AdviceLessOften",
+                { Intervention: > 1 } => "AdviceMoreOften",
+                { Information: > 1 } => "AdviceJointView",
+                { Switching: > 1 } => "AdviceSwitchBack",
+                { Continuity: > 1 } => "AdviceLessMotion",
+                { Continuity: < 1 } => "AdviceMoreMotion",
+                { Reflow: > 1 } => "AdviceKeepSize",
+                _ => "AdviceResize",
+            };
+            var scope = scene.SessionSize switch { 2 => "AdvicePair", 3 => "AdviceGroup", _ => "AdviceSolo" };
+            return UiText.Get(scope) + " · " + UiText.Format(scene.WorkspaceEvent == "opening" ? "AdviceOpening" : "AdviceSwitch", UiText.Get(label));
+        }
+        LearningCounts.Visibility = Visibility.Collapsed;
+        if (coverage != null && ReferenceEnabled.IsChecked == true && (coverage.Requests > 0 || coverage.Gestures > 0))
+        {
+            var lines = new System.Collections.Generic.List<string>();
+            if (coverage.Requests > 0)
+                lines.Add(UiText.Format("FitCounts", coverage.Requests, coverage.Verified, coverage.Corrections, coverage.Votes));
+            if (coverage.Corrections > coverage.Votes)
+                lines.Add(UiText.Format("FitSkipped", coverage.Excluded, coverage.SameChoice, coverage.Unmatched));
+            if (coverage.Gestures > 0)
+                lines.Add(UiText.Format("ReturnCounts", coverage.Gestures, coverage.Ambiguous, coverage.Confirmations, coverage.Proposals, coverage.Applied));
+            LearningCounts.Text = string.Join(Environment.NewLine, lines);
+            LearningCounts.Visibility = Visibility.Visible;
+        }
+        LearnedChoices.Text = string.Join(Environment.NewLine, scenes.Select(Summary));
+        LearnedChoices.Visibility = scenes.Length > 0 && ReferenceEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private BehaviorSettings? _behaviorSettings;
@@ -285,11 +265,17 @@ public partial class MainWindow
             var fitText = new TextBlock
             {
                 Text = item.Fit.Suppressed ? UiText.Get("BehaviorPausedAfterReopen")
+                    : item.NeedsEvidence ? UiText.Get("BehaviorNeedsEvidence")
                     : item.Fit.Observations > 0 ? UiText.Format("BehaviorFit", item.Fit.Observations, seconds)
                     : UiText.Format("BehaviorWait", seconds),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 8),
             };
+            if (item.Evidence is { Recent.Length: > 0 } evidence)
+            {
+                int matched = evidence.Recent.Count(c => c == (rule.Action == WindowBehaviorAction.Close ? 'c' : 'm'));
+                fitText.Text += Environment.NewLine + UiText.Format("BehaviorEvidence", evidence.Recent.Length, matched);
+            }
             fitText.SetResourceReference(TextBlock.StyleProperty, "MutedText");
             BehaviorRulesPanel.Children.Add(fitText);
         }
@@ -300,7 +286,9 @@ public partial class MainWindow
         try
         {
             var snapshot = await EnsureLayout().ReadSettingsAsync();
-            if (!_quitting) DisplayBehavior(snapshot.Behavior);
+            if (_quitting) return;
+            DisplayBehavior(snapshot.Behavior);
+            DisplaySuggestions(snapshot.Suggestions, snapshot.Coverage);
         }
         catch (Exception ex) { ShowStatus(ex.Message); }
     }

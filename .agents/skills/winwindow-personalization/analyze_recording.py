@@ -586,7 +586,7 @@ def intervention_assessment(record, missed):
             "CorrectionDiagnoses": field_counts(corrections, "Diagnosis"), "MissedGestureStatuses": missed["StatusCounts"]}
 
 
-def product_metrics(record, missed):
+def product_metrics(record, missed, trigger=None):
     # 分母按请求去重。只统计能由前后桌面核对的自动几何动作，不能用「没拖回」推断满意。
     trials = defaultdict(lambda: defaultdict(list))
     for ev in record.gestures.values():
@@ -598,7 +598,7 @@ def product_metrics(record, missed):
                  and (e.get("Detail") or {}).get("Reason") == "window-complete" and e["Detail"].get("RequestId")}
     last = None
     outside, scoped, repeated, durations, sequences = 0, 0, [], [], []
-    automatic = ("automatic-workspace", "automatic-opening")
+    automatic = (trigger,) if trigger else ("automatic-workspace", "automatic-opening")
     ordered = sorted(((stamp(p["Time"]), req, p) for req, p in record.plans.items() if p.get("Time")),
                      key=lambda row: row[0])
     for when, req, p in ordered:
@@ -671,7 +671,13 @@ def product_metrics(record, missed):
                 and any(a.get("HistoricalSearch") == "feasible-not-selected" for a in e.get("Axes", []))}
     reversals = verified & (returned | undone)
     gestures = "gestures" in record.versions and "adjustments" in record.versions
-    return {"VerifiedGeometryRequests": len(verified), "SearchedKeeps": len(searched),
+    # 保留旧版合计口径。独立分母避免用切换请求稀释松手后的接管，短观察不作肯定反馈。
+    by_trigger = {} if trigger else {"ByTrigger": {k: product_metrics(record, missed, k)
+        for k in (*automatic, "automatic-gesture")}}
+    complete = verified & followups
+    return {**by_trigger, "CompleteFollowupReversals": len(reversals & complete),
+            "CompleteFollowupCorrections": len({req for req, _ in corrected} & complete) if gestures else None,
+            "VerifiedGeometryRequests": len(verified), "SearchedKeeps": len(searched),
             "GestureStreamsPresent": gestures, "FullFollowupRequests": len(verified & followups),
             "ReversedRequests": sorted(reversals), "ObservedReversalPercent": percent(len(reversals), len(verified))
             if gestures or reversals else None,
@@ -1441,6 +1447,14 @@ def summarize_reference_evaluation(entries, include_window_ids=False):
     }
 
 
+def valid_replay_shape(rows, session, request):
+    # 完整现场直接带每扇窗的能力位。只有旧式重建需要两组假设，禁止混用。
+    fixed, resizable = (rows.get((session, request, value)) for value in (False, True))
+    if resizable is not None and resizable.get("CapturedSolverInput") is True:
+        return fixed is None
+    return resizable is not None and fixed is not None and fixed.get("CapturedSolverInput") is not True
+
+
 def compare(baseline, candidate, *, allow_empty=False):
     old, old_summaries, old_duplicates = read_replay(baseline, allow_empty=allow_empty)
     new, new_summaries, new_duplicates = read_replay(candidate, allow_empty=allow_empty)
@@ -1448,13 +1462,15 @@ def compare(baseline, candidate, *, allow_empty=False):
     duplicates = set(old_duplicates) | set(new_duplicates)
     for session, request, resizable in sorted(old.keys() | new.keys()):
         result = sessions.setdefault(session, {"Assumptions": {}})
-        entries = result["Assumptions"].setdefault("resizable" if resizable else "fixed", [])
         key = session, request, resizable
         a, b = old.get(key), new.get(key)
+        captured = (a or b).get("CapturedSolverInput") is True
+        view = "captured" if captured else "resizable" if resizable else "fixed"
+        entries = result["Assumptions"].setdefault(view, [])
         if a is None or b is None:
             entries.append({"RequestId": request, "Status": "candidate-only" if a is None else "baseline-only"})
             continue
-        same_input = all(a.get(k) == b.get(k) for k in ("InputFingerprint", "BeforeTime", "Trigger", "Truncated", "RecordedManualFollowups",
+        same_input = captured == (b.get("CapturedSolverInput") is True) and all(a.get(k) == b.get(k) for k in ("InputFingerprint", "BeforeTime", "Trigger", "Truncated", "RecordedManualFollowups",
                          "RecordedUndoOfThisRequest", "ObservedReleaseDetails", "GestureTiming"))
         status = ("duplicate-request" if key in duplicates else "input-mismatch" if not same_input
                   else "unknown-replay-input" if not a.get("InputFingerprint") else "paired")
@@ -1556,7 +1572,7 @@ def compare(baseline, candidate, *, allow_empty=False):
             result["Assumptions"][name] = {"Summary": summary, "Requests": entries}
     missing_assumptions = sorted((session, request) for session, request in
         {(session, request) for session, request, _ in old.keys() | new.keys()}
-        if any((session, request, assume) not in old and (session, request, assume) not in new for assume in (False, True)))
+        if not all(valid_replay_shape(rows, session, request) for rows in (old, new)))
     invalid = bool(old_duplicates or new_duplicates or missing_assumptions) or any(
         r["Status"] != "paired" for result in sessions.values() for view in result["Assumptions"].values() for r in view["Requests"])
     return {"ReportVersion": 2, "CompletePairing": not invalid,

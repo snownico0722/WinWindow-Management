@@ -5,8 +5,11 @@ using NeatWin.Recording;
 
 namespace NeatWin.App;
 
+internal sealed record LearningCoverage(int Requests, int Verified, int Corrections, int Votes, int Excluded,
+    int SameChoice, int Unmatched, int Gestures, int Ambiguous, int Confirmations, int Proposals, int Applied);
+
 internal sealed record LayoutPreferences(AutomaticLayoutMode Mode, TidyOptions Options,
-    SmartBehaviorOptions Behavior, TaskPreferences Task, bool UseReference, bool VisualSampling = false, bool UseImportedPlacement = true);
+    SmartBehaviorOptions Behavior, bool UseReference, bool VisualSampling = false, bool UseImportedPlacement = true);
 
 // 独立消息线程接收窗口事件与输入采样，避免整理求解和外部窗口调用阻塞工作台。
 internal sealed class DesktopLayout : IDisposable
@@ -60,10 +63,10 @@ internal sealed class DesktopLayout : IDisposable
     internal Task RefreshPointerObservationAsync() => RunAsync(context => context.RefreshPointerObservation());
     internal Task ArrangeAsync() => RunAsync(context => context.RunTidy());
     internal Task UndoAsync() => RunAsync(context => context.UndoTidy());
-    internal async Task<(LayoutPreferences Preferences, RecorderStatus Recorder, BehaviorSettings Behavior)> ReadSettingsAsync()
+    internal async Task<(LayoutPreferences Preferences, RecorderStatus Recorder, BehaviorSettings Behavior, LayoutScene[] Suggestions, LearningCoverage Coverage)> ReadSettingsAsync()
     {
         var context = await _ready.Task.ConfigureAwait(false);
-        return await context.ReadAsync(() => (context.Preferences, context.Recorder, context.Behavior)).ConfigureAwait(false);
+        return await context.ReadAsync(() => (context.Preferences, context.Recorder, context.Behavior, context.Suggestions, context.Coverage)).ConfigureAwait(false);
     }
     internal Task ApplyAsync(LayoutPreferences value) => RunAsync(context => context.ApplyPreferences(value));
     internal Task SetRecordingAsync(bool value) => RunAsync(context => context.SetRecording(value));

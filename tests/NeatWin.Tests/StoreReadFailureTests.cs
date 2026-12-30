@@ -14,6 +14,24 @@ public sealed class StoreReadFailureTests : IDisposable
     private static FileStream BlockReads(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Delete);
 
     [Fact]
+    public void ParameterHistorySurvivesRestartAndHonorsDisableAndClear()
+    {
+        var store = new IntentReferenceStore(_dir);
+        var entry = new FitSample("ongoing", 101, 2, 4, Size: 2);
+        store.SaveFit(new(2, [entry]));
+        var next = new IntentReferenceStore(_dir);
+        Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
+        next.SetEnabled(false);
+        Assert.Null(next.ReadFit());
+        next.SaveFit(new(2, []));
+        next.SetEnabled(true);
+        Assert.Equal(entry, Assert.Single(next.ReadFit()!.Samples));
+        next.Clear();
+        Assert.Null(next.ReadFit());
+        Assert.False(File.Exists(Path.Combine(_dir, "parameter-fit.json")));
+    }
+
+    [Fact]
     public void SettingsWriteSkipsUnreadableFileAndRetriesAfterUnlock()
     {
         var path = Path.Combine(_dir, "settings.json");
@@ -25,7 +43,9 @@ public sealed class StoreReadFailureTests : IDisposable
         store.VisualSampling = true;
         Assert.True(store.VisualSampling);
         Assert.True(store.RecordingEnabled);
-        Assert.False(store.LoadTidyOptions().RescueOffscreenWindows);
+        Assert.True(store.LoadTidyOptions().RescueOffscreenWindows);
+        using var persisted = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        Assert.False(persisted.RootElement.GetProperty("RescueOffscreenWindows").GetBoolean());
     }
 
     [Fact]

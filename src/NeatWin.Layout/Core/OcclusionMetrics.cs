@@ -14,6 +14,38 @@ internal static class OcclusionMetrics
     internal sealed record Exposure(double Visible, double CenterVisible, int AccessWidth, int UsefulWidth, double? EmpiricalVisible = null,
         (double Exposure, double? Reach)? MouseLanding = null)
     {
+        // 一块可见矩形可直接按宽高判定。只有碎片会把不同位置的宽和高拼成一个虚假的阅读区。
+        internal RectI[]? SplitBy { get; init; }
+        // 记录的值语义包括碎片几何。相同遮挡集合不能因枚举次序或数组实例不同而触发重复整理。
+        public bool Equals(Exposure? other) => other != null &&
+            Visible.Equals(other.Visible) && CenterVisible.Equals(other.CenterVisible) &&
+            AccessWidth == other.AccessWidth && UsefulWidth == other.UsefulWidth &&
+            EmpiricalVisible == other.EmpiricalVisible && MouseLanding == other.MouseLanding &&
+            SplitBy.AsSpan().SequenceEqual(other.SplitBy);
+        public override int GetHashCode() =>
+            HashCode.Combine(Visible, CenterVisible, AccessWidth, UsefulWidth, EmpiricalVisible, MouseLanding, SplitBy?.Length);
+
+        internal bool Fits(RectI frame, double width, double height) =>
+            SplitBy == null ? UsefulWidth >= width && UsefulHeight(frame) >= height :
+            width > 0 && height > 0 && height <= frame.Height && width <= frame.Width &&
+            ClearBand(frame, SplitBy, (int)Math.Ceiling(height)) >= width;
+
+        internal double ReadableFraction(RectI frame, double width, double height)
+        {
+            double fraction = Math.Min(UsefulWidth / width, UsefulHeight(frame) / height);
+            if (SplitBy == null) return fraction;
+            // 只在分裂的视野上验证，二分到阅读比例的 1/128。整块正文能放下时直接结束。
+            if (Fits(frame, width, height)) return 1;
+            double lo = 0, hi = 1;
+            for (int i = 0; i < 7; i++)
+            {
+                double mid = (lo + hi) / 2;
+                if (Fits(frame, width * mid, height * mid)) lo = mid;
+                else hi = mid;
+            }
+            return lo;
+        }
+
         internal double WeightedVisible => EmpiricalVisible ?? (.65 * CenterVisible + .35 * Visible);
 
         internal double UsefulHeight(RectI frame) =>
@@ -35,7 +67,9 @@ internal static class OcclusionMetrics
         }
         if (first.IsEmpty) return new(1, 1, rect.Width, rect.Width, cellWeights is { Length: 16 } ? 1 : null,
             mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, [rect], mouse, pointer));
-        RectI[] blockers = multiple == null ? [first] : multiple.OrderBy(r => r.Left).ToArray();
+        RectI[] blockers = multiple == null ? [first] : multiple.ToArray();
+        if (blockers.Length > 1)
+            Array.Sort(blockers, static (a,b) => (a.X,a.Y,a.Width,a.Height).CompareTo((b.X,b.Y,b.Width,b.Height)));
         var pieces = VisiblePieces(rect, blockers);
         var insetX = (int)Math.Round(rect.Width * HorizontalInsetFraction);
         var insetY = (int)Math.Round(rect.Height * 0.08);
@@ -75,13 +109,17 @@ internal static class OcclusionMetrics
         int useful = ClearWidth(rect, blockers, UsefulHeightFraction);
         return new(visibleArea / (double)rect.Area,
             center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical,
-            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer));
+            mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer))
+            { SplitBy = pieces.Count > 1 ? blockers : null };
     }
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。
     private static int ClearWidth(RectI frame, RectI[] blockers, double heightFraction)
+        => ClearBand(frame, blockers, (int)Math.Ceiling(frame.Height * heightFraction));
+
+    // 同一视野的几次高度试探共享有序遮挡物，不在候选热路径上反复排序和分配。
+    private static int ClearBand(RectI frame, RectI[] blockers, int height)
     {
-        int height = (int)Math.Ceiling(frame.Height * heightFraction);
         // 把一条无遮挡的横带向上平移，直到顶边碰到窗口顶端或某个遮挡物的底边，原有宽度仍然可用。只需枚举这些高度。
         int best = GapAt(frame.Top);
         foreach (var blocker in blockers)

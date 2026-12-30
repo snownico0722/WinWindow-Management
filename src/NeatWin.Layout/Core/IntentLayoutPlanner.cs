@@ -55,7 +55,17 @@ internal static partial class IntentLayoutPlanner
             var taskWindows = visible.Where(v => v.Window.MonitorHandle == monitor && !v.Window.VisualRect.IsEmpty && !v.Window.WorkArea.IsEmpty &&
                 (taskContext.StandardWorkspace || v.Window.Handle == focus.Main || v.Window.Handle == focus.Companion || focus.IsNavigationAncestor(v.Window.Handle) ||
                  v.VisibleRatio > 0 && (taskContext.HasRecentInput(v.Window.Handle) ||
+                    taskContext.BehaviorHints?.GetValueOrDefault(v.Window.Handle)?.SharedUse >= .5 ||
+                    WorkingSurfaceObjective.IsGlanceSurface(v.Window.Handle, taskContext) &&
+                        taskContext.Attention.GetValueOrDefault(v.Window.Handle)?.Weight >= ForegroundHistory.WorkingAttention ||
                     taskContext.Scene?.PrefersGlance(v.Window.Handle, taskContext) == true))).ToArray();
+            taskContext = taskContext with { Focus = focus };
+            if (WorkspacePriority.Select(taskWindows, taskContext) is { } priority)
+            {
+                taskContext = taskContext with { PriorityMembers = priority };
+                taskWindows = taskWindows.Where(v => priority.Contains(v.Window.Handle) ||
+                    focus.IsNavigationAncestor(v.Window.Handle)).ToArray();
+            }
             // Only invite bystanders that physically cover a working surface (or its needed
             // expansion). Other background windows stay in the occlusion model as obstacles.
             var targets = AttentionLayout.Targets(taskWindows, taskContext with { Focus = focus }, options.SmartStrength)!;
@@ -72,6 +82,16 @@ internal static partial class IntentLayoutPlanner
                 .Take(options.SmartStrength switch { SmartTidyStrength.Gentle => 1, SmartTidyStrength.Balanced => 2, _ => 4 });
             visible = taskWindows.Concat(bystanders.Select(x => x.Item)).ToArray();
             taskContext = taskContext with { Focus = focus };
+        }
+        // 回摆只有“原样保留”和“本轮原位”两个选项。其余窗口留在完整遮挡模型中，不能跟着重排。
+        RectI? recovery = null;
+        if (taskContext.Decision is { Occasion: LayoutOccasion.Departure, OnlyWindow: not 0 } returning &&
+            taskContext.ReturnAnchors?.GetValueOrDefault(returning.OnlyWindow) is { Placed: { } source, Restore: { } home })
+        {
+            visible = visible.Where(v => v.Window.Handle == returning.OnlyWindow).ToArray();
+            if (visible is not [var item] || item.Window.VisualRect != source || taskContext.Focus?.Main != returning.OnlyWindow ||
+                taskContext.HoldsTextView(item.Window) || !CompanionReturn.Safe(item.Window, home, desktop)) return new([], [], []);
+            recovery = home;
         }
         var anchors = (taskContext.WindowHints ?? []).Where(h => h.Anchor).Select(h => h.Handle).ToHashSet();
         var moves = new List<TidyMove>();
@@ -131,10 +151,11 @@ internal static partial class IntentLayoutPlanner
                     (!w.IsTopmost || w.VisualRect.Intersect(area).Area >= area.Area * .15)).ToArray();
                 var sizeFloors = group.Select(v => groupContext.MinimumLayoutSize(v.Window, options)).ToArray();
                 var beforeExposure = MeasureBeforeExposure(group, original, area, obstacles, groupContext.InteractionCells);
+                var sites = ReturnAccess.Compile(group, obstacles, groupContext);
                 bool hasReleasedPair = !revealing ||
                     handles.Contains(taskContext.GestureAnchor) && handles.Contains(taskContext.Focus!.Companion);
                 var reliefs = hasReleasedPair
-                    ? FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order, revealing)
+                    ? FindLateralReliefs(group, original, area, groupContext, task, goals, demands, obstacles, order, revealing, sites)
                     : [];
                 LateralRelief? ReliefFor(Candidate c)
                 {
@@ -262,6 +283,10 @@ internal static partial class IntentLayoutPlanner
                 {
                     if (estimates != null && estimates.TryGetValue(c, out var known)) return known;
                     var cost = StandardCost(c);
+                    if (recovery != null && c.Rects[0] != recovery)
+                        cost = cost with { PersonalPlacement = cost.PersonalPlacement + .7 };
+                    if (sites.Length != 0)
+                        cost = cost with { Continuity = cost.Continuity + ReturnAccess.Loss(sites, group, c.Rects, c.Order) };
                     // 只给核过两种层序的原尺寸方案计入切回收益。面积接近工作目标时，
                     // WorkingSurfaceObjective 每恢复一份可见比例的边际价值约为 2。
                     if (ReliefFor(c) is { } relief)
@@ -284,7 +309,7 @@ internal static partial class IntentLayoutPlanner
                 // 给另一扇窗让位时，仅允许已经核过两种层序、原尺寸、无新增出屏的平移。
                 // 只有摆开的那对窗口有这个权限。不能借此挪动第三扇或重新分配两窗宽度。
                 if (revealing) settledReason = "manual-reveal";
-                if (reliefs.Length == 0 && settledReason is { } reason)
+                if (recovery == null && reliefs.Length == 0 && settledReason is { } reason)
                 {
                     var kept = Breakdown(new("keep", original, order));
                     traces.Add(new(group.Select(v => v.Window.Handle).ToArray(), "keep", stackSignal,
@@ -297,11 +322,12 @@ internal static partial class IntentLayoutPlanner
                 var best = candidates[0]; var baselineBreakdown = Breakdown(best);
                 var baseline = baselineBreakdown.Total; var bestScore = baseline;
                 var baseThreshold = SelectionThreshold(strength, task) * .60;
-                var needsRescue = options.RescueOffscreenWindows && original.Any(r =>
-                    r.Intersect(area).Area < r.Area * .90 || r.Top < area.Top || r.Bottom > area.Bottom);
+                var needsRescue = options.RescueOffscreenWindows && order.Any(i =>
+                    AttentionLayout.NeedsRescue(original[i], area, beforeExposure[i], group[i].Window.Dpi,
+                        groupContext.Preferences.AdaptiveEdges));
                 var audits = new List<LayoutCandidateTrace>() { new("keep", baseline, null, baselineBreakdown) };
                 portfolio.Offer(best);
-                portfolio.Scored(best, baseline, false);
+                portfolio.Scored(best, baseline, false, baselineBreakdown);
                 double minimumThreshold = baseThreshold / (groupContext.InterventionWeight(false) * (weights?.Intervention ?? 1));
                 HashSet<RectI>? localTargets = localPlacement >= 0 ? [original[localPlacement]] : null;
                 int gestureIndex = Array.FindIndex(group, v => v.Window.Handle == groupContext.GestureAnchor);
@@ -311,6 +337,13 @@ internal static partial class IntentLayoutPlanner
                 HeldLayoutAxes? hold = null;
                 var bestBreakdown = baselineBreakdown;
                 TaskCostBreakdown? beforeSimplifying = null;
+                if (recovery is { } targetFrame)
+                {
+                    Evaluate(new("companion-return", [targetFrame], order), 0);
+                    portfolio.CompletionStop = "companion-return";
+                    FinishGroup();
+                    continue;
+                }
                 // 原尺寸让位若已通过统一保护和介入门槛，就不用为这次小调整再生成分栏、缩放与换层方案。
                 // 让位被拦下或收益不足时，原本就可读的桌面继续保留。不要因尝试小幅平移而触发全组重排。
                 if (reliefs.Length > 0)
@@ -336,7 +369,10 @@ internal static partial class IntentLayoutPlanner
                         sizeFloors.Min(f => f.Width), sizeFloors.Min(f => f.Height))
                     .Where(r => r != area).Take(6).Prepend(area).ToArray();
                 // 窗口本身尺寸未超过工作区而仅边缘越界时，优先做纯平移拉回（不擅自篡改窗口宽高或挤压邻窗）。
-                var rescue = group.Select(v => Fit(v.Window.VisualRect, v.Window, options,
+                var rescue = group.Select((v,i) => needsRescue && groupContext.Preferences.AdaptiveEdges &&
+                    v.Window.VisualRect.Intersect(area) != v.Window.VisualRect &&
+                    AttentionLayout.UsableOuterEdge(v.Window.VisualRect, area, beforeExposure[i], v.Window.Dpi)
+                    ? v.Window.VisualRect : Fit(v.Window.VisualRect, v.Window, options,
                     groupContext.Preferences.AllowUsefulResize && (v.Window.VisualRect.Width > v.Window.WorkArea.Width || v.Window.VisualRect.Height > v.Window.WorkArea.Height))).ToArray();
                 if (!rescue.SequenceEqual(original)) candidates.Add(new("rescue", rescue, order));
                 // 给约束一个可用的同侧候选，否则“不要横移”很容易退化成偏小的阅读窗口永远得不到放大。
@@ -499,6 +535,7 @@ internal static partial class IntentLayoutPlanner
                     {
                         // 只让这次获准操作的窗口试用候选位置；按其他窗口保持原位与原层级的真实桌面重算收益。
                         var target = candidate.Rects[localPlacement];
+                        if (recovery.HasValue && target != recovery.Value) return;
                         var frames = (RectI[])original.Clone();
                         frames[localPlacement] = target;
                         candidate = candidate with { Rects = frames, Order = order };
@@ -619,7 +656,7 @@ internal static partial class IntentLayoutPlanner
                         axis.Matches(candidate.Rects[Array.FindIndex(group, v => v.Window.Handle == axis.Window)]));
                     double rank = score + (centerTieCost ?? 0) - (matchesShadowRank ? baseThreshold * .5 : 0);
                     minimumThreshold = Math.Min(minimumThreshold, threshold);
-                    if (breakdown.Feedback == 0) portfolio.Scored(candidate, rank, score < baseline - threshold);
+                    if (breakdown.Feedback == 0) portfolio.Scored(candidate, rank, score < baseline - threshold, breakdown, threshold);
                     // 动作代价已计入总分。仅在真正平局时偏向少动，不用介入门槛为删减再次让分。
                     bool sameBenefit = hold != null && candidate.Kind == "retain-existing-edges" &&
                         groupContext.IsWorkspaceObservation && candidate.Order.SequenceEqual(best.Order) &&
@@ -653,7 +690,14 @@ internal static partial class IntentLayoutPlanner
                     var decision = portfolio.Finish(best, bestScore, reputationContext, .10 * tieBudget,
                         groupContext.SolverRatings, groupContext.ShadowTime ?? DateTimeOffset.UtcNow, alternative?.Alternatives,
                         continuation, continuationBudget: .25 * tieBudget,
-                        audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null);
+                        audits: groupContext.Diagnostics.TraceCandidateAxes ? audits : null,
+                        switchCoverage: SwitchCoverage(group, goals, area, obstacles, groupContext));
+                    decision.Portfolio = decision.Portfolio with
+                    {
+                        Applied = weights,
+                        Participants = groupContext.LearningMembers?.Select(h => Array.FindIndex(group, v => v.Window.Handle == h)).ToArray(),
+                        SuppressFit = scene?.Settings is { SessionSize: 0 } || needsRescue,
+                    };
                     best = decision.Chosen;
                     for (var i = 0; i < group.Length; i++)
                     {

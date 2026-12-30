@@ -25,6 +25,44 @@ internal readonly record struct ContinuationPlacement(int Id, RectI Main, RectI 
 
 internal static partial class IntentLayoutPlanner
 {
+    // 每个投影用至多四位表示哪些窗口仍有连续阅读区。只看当前层序和已证实搭档提到前台后的层序。
+    internal static Func<Candidate, int>? SwitchCoverage(VisibleWindow[] group, AttentionTarget[]? goals, RectI area,
+        WindowSnapshot[] obstacles, TaskLayoutContext context)
+    {
+        if (context.DisableContinuation || group.Length is < 3 or > 4 || goals == null ||
+            context.Decision.Occasion != LayoutOccasion.Switch || context.GeometryOnlyWindow != 0 ||
+            // 本机画像只调整权重。学成画像后仍要检查切回，用户导入的场景继续优先。
+            context.Scene?.Settings is { SessionSize: 0 } || context.Scene?.References.Length > 0 ||
+            context.Focus is not { Evidence: "recent-switch-pair", Switches: >= 2 } focus ||
+            !group[0].Window.IsForeground || group[0].Window.Handle != focus.Main ||
+            group.Any(w => w.Window.Owner != 0 || w.Window.IsTopmost || MeasuredContent(w.Window, context) != null) ||
+            goals.Any(g => g.OutsideTask) || obstacles.Length > 12) return null;
+        int peer = Array.FindIndex(group, v => v.Window.Handle == focus.Companion);
+        if (peer <= 0) return null;
+        int[] order = Enumerable.Range(0, group.Length).ToArray();
+        int[][] projections = [order, order.Where(i => i != peer).Prepend(peer).ToArray()];
+        var masks = group.Select(w => obstacles.Where(o => o.ZOrder < w.Window.ZOrder).Select(o => o.VisualRect).ToArray()).ToArray();
+        var floors = group.Select((v,i) => (Width: Math.Min(v.Window.VisualRect.Width, goals[i].Width),
+            Height: Math.Min(v.Window.VisualRect.Height, goals[i].Height))).ToArray();
+        return c =>
+        {
+            int bits = 0;
+            for (int phase = 0; phase < projections.Length; phase++)
+            {
+                var z = projections[phase];
+                for (int rank = 0; rank < z.Length; rank++)
+                {
+                    int i = z[rank];
+                    if (goals[i].Role is not (AttentionRole.Main or AttentionRole.Reference)) continue;
+                    var blockers = masks[rank].Concat(z.Take(rank).Select(j => c.Rects[j]));
+                    if (HasClearRectangle(c.Rects[i].Intersect(area), blockers, floors[i].Width, floors[i].Height))
+                        bits |= 1 << (phase * 4 + i);
+                }
+            }
+            return bits;
+        };
+    }
+
     internal sealed class PairContinuation(int main, int peer, RectI area,
         (int Width, int Height)[] minimum, RectI[] abovePair, RectI[] aboveBackground)
     {

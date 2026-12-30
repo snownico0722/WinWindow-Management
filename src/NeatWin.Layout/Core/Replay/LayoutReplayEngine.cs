@@ -87,17 +87,57 @@ internal static class LayoutReplayEngine
         return rules?.IsValid() == true ? rules : throw new InvalidDataException("Invalid layout rules.");
     }
 
+    private static Dictionary<nint, int>? WindowIds(RecordedLayoutInput? input)
+    {
+        if (input?.WindowIds is not { } ids || ids.Length != input.Desktop.Length) return null;
+        var mapping = new Dictionary<nint, int>();
+        var assigned = new HashSet<int>();
+        for (int i = 0; i < ids.Length; i++)
+        {
+            // 有缺失或重复时不猜对应关系。窗口顺序会因前台变化改变，不能直接与重建桌面按序配对。
+            var handle = input.Desktop[i].Handle;
+            if (handle == 0 || ids[i] <= 0 || !assigned.Add(ids[i]) || !mapping.TryAdd(handle, ids[i])) return null;
+        }
+        return mapping;
+    }
+
     private static (WindowSnapshot window, string? AppKey)[] KeyedWindows(IReadOnlyList<WindowSnapshot> desktop,
-        LayoutRunObservation run, CompiledLayoutRules rules)
+        LayoutRunObservation run, CompiledLayoutRules rules, Dictionary<nint, int>? mapping)
     {
         var keys = run.Before.Windows.ToDictionary(w => (nint)w.Id, w => w.AppKey);
-        var input = run.Input;
-        if (input?.WindowIds is { } ids && ids.Length == input.Desktop.Length && input.Context?.AppKeys is { } archived)
-            for (int i = 0; i < ids.Length; i++)
-                if (archived.TryGetValue(input.Desktop[i].Handle, out var alias) && alias != null &&
-                    rules.MentionsAppKey(alias) && (keys.GetValueOrDefault(ids[i]) is not { } current || !rules.MentionsAppKey(current)))
-                    keys[ids[i]] = alias;
+        if (mapping != null && run.Input?.Context?.AppKeys is { } archived)
+            foreach (var (handle, id) in mapping)
+                if (archived.TryGetValue(handle, out var alias) && alias != null &&
+                    rules.MentionsAppKey(alias) && (keys.GetValueOrDefault(id) is not { } current || !rules.MentionsAppKey(current)))
+                    keys[id] = alias;
         return desktop.Select(w => (w, keys.GetValueOrDefault(w.Handle))).ToArray();
+    }
+
+    // 换规则或沿会话推演时，桌面句柄已变成会话 ID。只移植与规则无关的请求时证据，
+    // 不能把旧规则合并后的摆位、热区或已经确认的任务再带回来。
+    private static TaskLayoutContext WithRecordedWindowEvidence(TaskLayoutContext context,
+        TaskLayoutContext? recorded, Dictionary<nint, int>? mapping, IReadOnlyList<WindowSnapshot> desktop)
+    {
+        if (mapping == null || recorded == null) return context;
+        context = context with { Profile = recorded.Profile, Calibration = recorded.Calibration,
+            PreferReversibleVerticalFill = recorded.PreferReversibleVerticalFill };
+        if (recorded.BehaviorHints == null && recorded.ReturnAnchors == null) return context;
+        var visible = desktop.Select(w => w.Handle).ToHashSet();
+        Dictionary<nint, T>? Bind<T>(IReadOnlyDictionary<nint, T>? evidence) where T : class
+        {
+            Dictionary<nint, T>? result = null;
+            if (evidence != null)
+                foreach (var (handle, value) in evidence)
+                    if (value != null && mapping.TryGetValue(handle, out var id) && visible.Contains(id))
+                        (result ??= [])[id] = value;
+            return result;
+        }
+
+        var anchors = Bind(recorded.ReturnAnchors);
+        if (recorded.LocalPlacementWindow != 0 && mapping.TryGetValue(recorded.LocalPlacementWindow, out var only) &&
+            anchors?.GetValueOrDefault(only)?.Restore != null && context.Decision.Occasion == LayoutOccasion.Departure)
+            context = context with { LocalPlacementWindow = only };
+        return context with { BehaviorHints = Bind(recorded.BehaviorHints), ReturnAnchors = anchors };
     }
 
     private sealed record ReplayRuleBinding(string Field, int Index, nint[] Handles);
@@ -151,10 +191,9 @@ internal static class LayoutReplayEngine
                 bool explicitRun = run.Trigger is "explicit" or "explicit-classic" or "explicit-tiling";
                 bool localOpening = run.Trigger == "automatic-opening";
                 if (localOpening && run.Signals is not { FirstPlacementWindow: > 0 }) continue;
-                var exact = overrideRules == null && run.Input is { Context: not null, WindowIds: not null } recorded &&
-                    recorded.WindowIds.Length == recorded.Desktop.Length ? recorded : null;
-                var ids = exact?.Desktop.Select((w, i) => (w.Handle, Id: exact.WindowIds![i])).ToDictionary(p => p.Handle, p => p.Id);
-                int DisplayId(nint handle) => ids == null ? (int)handle : ids.GetValueOrDefault(handle);
+                var mapping = WindowIds(run.Input);
+                var exact = overrideRules == null && mapping != null && run.Input?.Context != null ? run.Input : null;
+                int DisplayId(nint handle) => exact == null ? (int)handle : mapping!.GetValueOrDefault(handle);
                 foreach (bool assumeResizable in exact == null ? new[] { true, false } : new[] { true })
                 {
                     var desktop = exact?.Desktop ?? TaskSurfaces.ResolveLocalRoots(frame.Windows.OrderBy(w => w.ZOrder).Select(w => new WindowSnapshot(w.Id, w.Rect, w.Rect,
@@ -177,7 +216,7 @@ internal static class LayoutReplayEngine
                         LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : ctx.LocalPlacementWindow,
                     };
                     var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
-                    var keyed = exact == null ? KeyedWindows(desktop, run, activeRules) : [];
+                    var keyed = exact == null ? KeyedWindows(desktop, run, activeRules, mapping) : [];
                     var observedPair = ctx.GestureAnchor != 0 && ctx.AllowGestureAssist && ctx.GestureAnchor != ctx.Focus?.Main ? null : ctx.Focus;
                     List<ReplayRuleBinding>? bindings = evaluation != null && overrideRules != null ? [] : null;
                     var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses,
@@ -204,6 +243,7 @@ internal static class LayoutReplayEngine
                         workingSet = exact.Visible();
                         replayRoute = exact.Route;
                     }
+                    else ctx = WithRecordedWindowEvidence(ctx, run.Input?.Context, mapping, desktop);
                     // 三组共用同一份采集输入、几何与非鼠标规则，只替换鼠标策略。
                     if (mousePolicy != null || overrideRules != null)
                         ctx = WithMousePolicy(ctx, mousePolicy == null ? activeRules.Mouse : mouseProfile, mousePolicy == "legacy");
@@ -322,6 +362,8 @@ internal static class LayoutReplayEngine
                         });
                     output.WriteLine(JsonSerializer.Serialize(new { run.Session, run.RequestId, run.Trigger, assumeResizable, frame.Truncated,
                         BeforeTime = frame.Time, InputFingerprint = inputFingerprint, CapturedSolverInput = exact != null, SuspendedForShell = shellForeground,
+                        BehaviorHintIds = ctx.BehaviorHints?.Keys.Select(DisplayId).Order(),
+                        ReturnAnchorIds = ctx.ReturnAnchors?.Keys.Select(DisplayId).Order(),
                         MousePolicy = mousePolicy ?? "recorded", ctx.MousePhase, MouseProfileApplied = ctx.MouseProfile != null,
                         BarEvidence = run.Signals?.BrowserBars?.Decision ?? (run.Signals?.Video != null ? "legacy-bars-only" : null),
                         VerifiedTaskRepeat = run.Signals?.VerifiedTaskRepeat == true,
@@ -341,7 +383,7 @@ internal static class LayoutReplayEngine
                         EvaluationEffects = evaluation == null || frame.Truncated ? null : evaluator?.Effects(projected, DisplayId) ?? [],
                         Roles = (ctx.WindowHints ?? []).Where(h => h.Role != WindowUseRole.Unknown || h.FloatingAffinity > 0 || h.TextFocus)
                             .Select(h => new { Id = DisplayId(h.Handle), Role = h.Role.ToString(), h.FloatingAffinity, h.TextFocus }),
-                        Moves = plan.Moves.Select(m => new { Id = (int)m.Window.Handle, Before = m.Window.VisualRect, After = m.TargetVisualRect }),
+                        Moves = plan.Moves.Select(m => new { Id = DisplayId(m.Window.Handle), Before = m.Window.VisualRect, After = m.TargetVisualRect }),
                         CandidateGroups = plan.Groups.Select(g => new { Ids = g.Handles.Select(DisplayId), g.Selected, g.AxisCoverage, Limits = g.Task?.Limits,
                             Relations = g.Task?.Relations, Objectives = g.Task?.Objectives, g.Portfolio,
                             HeldAxes = g.Candidates.Where(c => c.Held != null).Select(c => new { c.Held, c.Rejection }) }),
@@ -451,6 +493,7 @@ internal static class LayoutReplayEngine
                 var displays = areas.Select((a, i) => new TaskDisplay(i + 1, a,
                     frame.Displays?.FirstOrDefault(d => d.WorkArea == a)?.Bounds ?? a)).ToArray();
                 var recorded = run.Input?.Context;
+                var mapping = WindowIds(run.Input);
                 var baseCtx = taskSession.Capture(desktop, recorded?.Profile ?? new(), displays, null, frame.Time, explicitRun) with
                 {
                     UseWorkingPairs = recorded?.UseWorkingPairs ?? true,
@@ -465,7 +508,7 @@ internal static class LayoutReplayEngine
                     LocalPlacementWindow = localOpening && run.Signals?.StandardWorkspace != true ? run.Signals!.FirstPlacementWindow : baseCtx.LocalPlacementWindow,
                 };
                 var activeRules = overrideRules ?? run.Rules ?? CompiledLayoutRules.Default;
-                var keyed = KeyedWindows(desktop, run, activeRules);
+                var keyed = KeyedWindows(desktop, run, activeRules, mapping);
                 var observedPair = ctx.GestureAnchor != 0 && ctx.AllowGestureAssist && ctx.GestureAnchor != ctx.Focus?.Main ? null : ctx.Focus;
                 var slotPrefs = activeRules.BindSlots(keyed, observedPair, ctx.InstanceUses);
                 var mergedPrefs = CompiledLayoutRules.ApplySlots(ctx.Placement ?? [], slotPrefs);
@@ -479,6 +522,7 @@ internal static class LayoutReplayEngine
                         activeRules.BindCellWeights(keyed, observedPair, ctx.InstanceUses), ctx.InteractionCells),
                     WindowHints = snapshotRoles.Enrich(run.Session, run.RequestId, frame.Time, desktop, ctx),
                 };
+                ctx = WithRecordedWindowEvidence(ctx, run.Input?.Context, mapping, desktop);
                 if (overrideRules != null) ctx = WithMousePolicy(ctx, activeRules.Mouse);
                 // 历史的已确认布局取决于旧求解器。只用回放会话内推演的状态确认重复。
                 ctx = taskSession.PreserveVerifiedTask(desktop, ctx with
@@ -541,6 +585,8 @@ internal static class LayoutReplayEngine
                     run.Session,
                     run.RequestId,
                     run.Trigger,
+                    BehaviorHintIds = ctx.BehaviorHints?.Keys.Select(h => (int)h).Order(),
+                    ReturnAnchorIds = ctx.ReturnAnchors?.Keys.Select(h => (int)h).Order(),
                     PropagatedState = propagatedAny,
                     SettledSkip = settledSkip,
                     MovesCount = plan.Moves.Count,

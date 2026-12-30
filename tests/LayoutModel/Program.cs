@@ -10,6 +10,8 @@ if (args.Length > 0)
 }
 
 var area = new RectI(0, 0, 1920, 1040);
+WorkspacePriorityChecks.Run(Check);
+BehaviorUpgradeChecks.Run(Check);
 LayeredWorkspaceChecks.Run(Check);
 CoupledDividerChecks.Run(Check);
 ScopedGeometryChecks.Run(Check);
@@ -974,13 +976,14 @@ Check(behaviorDiscovery.Observe(16000, BehaviorUtc(16000), [nextTask],
     new Dictionary<int, BehaviorDeparture>(), new HashSet<int>()).Count == 0,
     "discovery records no inferred minimize or close example for a tray hide");
 
-var routine = new WindowBehaviorSequence(discoveredRule.Rule with { RequireNewProcess = false });
+var routine = new WindowBehaviorSequence(discoveredRule.Rule with { Id = "routine", RequireNewProcess = false });
 var reopenedHelper = helper with { Id = 72 };
 BehaviorUpdate RoutineTick(long tick, BehaviorWindow[] current, Dictionary<int, BehaviorDeparture>? departures = null) =>
     routine.Observe(tick, BehaviorUtc(tick), current, departures ?? [], fit, learn: false, canAct: true);
 RoutineTick(0, [helper]);
 RoutineTick(2000, [helper with { Foreground = false }, nextTask]);
-RoutineTick(6500, [helper with { Foreground = false }, nextTask]);
+Check(RoutineTick(6500, [helper with { Foreground = false }, nextTask]).Dismiss == helper.Id,
+    "an imported rule may match either new or existing processes");
 RoutineTick(7000, [nextTask], new() { [helper.Id] = BehaviorDeparture.Closed });
 RoutineTick(7500, [reopenedHelper, nextTask with { Foreground = false }]);
 RoutineTick(8000, [reopenedHelper with { Foreground = false }, nextTask]);

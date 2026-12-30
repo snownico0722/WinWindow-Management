@@ -151,6 +151,8 @@ internal sealed partial class RecorderSession : IDisposable
     internal RecorderSession(IntentReferenceStore store, bool recordingEnabled)
     {
         _store = store;
+        SessionLearning.Load(store.ReadFit());
+        SessionLearning.Save = store.SaveFit;
         _activity = new(store.Placement);
         _paused = !recordingEnabled;
         var directoryBytes = System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(store.DirectoryPath).ToUpperInvariant());
@@ -731,6 +733,7 @@ internal sealed partial class RecorderSession : IDisposable
 
     internal WindowUseRole SemanticRole(WindowSnapshot window, ForegroundReading reading) => _activity.SemanticRole(window, reading);
 
+    internal string? CompanionKey(WindowSnapshot window) => _activity.AppKey(window, false, sessionOnly: true);
     internal string? TryReadAppKey(WindowSnapshot window) => _activity.AppKey(window, false);
 
     internal PlacementUseObservation? ObservePlacementUse(IReadOnlyList<WindowSnapshot> windows, long tick, LayoutFocus? focus = null)

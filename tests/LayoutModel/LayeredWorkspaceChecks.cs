@@ -246,6 +246,8 @@ internal static class LayeredWorkspaceChecks
         WindowSnapshot[] pressure = [W(2, new(752, 60, 1168, 910), true), W(1, new(0, 60, 1168, 910))];
         bool KeepsInside(TaskLayoutContext ctx) => Plan(pressure, ctx).Moves.All(m =>
             m.TargetVisualRect.Intersect(area) == m.TargetVisualRect);
+        check(!KeepsInside(display with { Profile = new(AdaptiveEdges: true, AllowPeripheralBleed: false, MaximumBleedDip: 0) }),
+            "adaptive layout compares substantial overflow even if an obsolete setting forbade clipping");
         check(KeepsInside(Task(2)) && KeepsInside(display with { Profile = new(AllowPeripheralBleed: false) }) &&
             KeepsInside(display with { Profile = new(MaximumBleedDip: 0) }) &&
             KeepsInside(display with { Displays = [new(1, area, area with { X = -40, Width = area.Width + 40 })] }),

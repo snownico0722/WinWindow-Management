@@ -30,6 +30,9 @@ internal sealed class IdleWindowReclaim
         var main = context.Focus?.Main ?? 0;
         var peer = context.Focus?.Companion ?? 0;
         var protectedHandles = new HashSet<nint> { main, peer, context.GestureAnchor, context.VideoHint?.WindowHandle ?? 0 };
+        foreach (var w in snapshot)
+            if (context.BehaviorHints?.GetValueOrDefault(w.Handle)?.ReturnSoon > 0 ||
+                context.ReturnAnchors?.ContainsKey(w.Handle) == true) protectedHandles.Add(w.Handle);
         var verifiedMembers = context.VerifiedTaskMembers ?? [];
         protectedHandles.UnionWith(verifiedMembers);
         if (plan.Scene != null) protectedHandles.UnionWith(plan.Scene.References.Select(g => g.Window.Handle));
@@ -105,26 +108,7 @@ internal sealed class IdleWindowReclaim
                 best = possible;
             }
         }
-        if (best != null || strength == SmartTidyStrength.Gentle || monitor == null) return best;
-
-        var local = projected.Where(w => w.MonitorHandle == monitor).ToArray();
-        if (local.Count(w => w.IsManageable) < 4) return null;
-        var taskOrder = local.Where(IsTask).Max(w => w.ZOrder);
-        long idleLimit = Math.Max((long)TimeSpan.FromMinutes(15).TotalMilliseconds, (long)age.TotalMilliseconds * 3);
-        double bestCleared = 0;
-        foreach (var w in local.Where(w => w.ZOrder > taskOrder && idle.Contains(w.Handle)))
-        {
-            if (w.Owner != 0 || tick - _lastUse[identity(w)] < idleLimit || w.WorkArea.IsEmpty) continue;
-            var front = local.Where(o => o.ZOrder < w.ZOrder).Select(o => o.VisualRect);
-            var view = IntentLayoutPlanner.ScreenExposure(w.VisualRect, front, w.WorkArea, w.Dpi);
-            if (view.Visible is <= 0 or > .18 || view.CenterVisible > .08) continue;
-            var others = local.Where(o => o.Handle != w.Handle).Select(o => o.VisualRect);
-            var cleared = IntentLayoutPlanner.ScreenExposure(w.VisualRect, others, w.WorkArea, w.Dpi).Visible *
-                w.VisualRect.Area / w.WorkArea.Area;
-            if (cleared < .003 || cleared <= bestCleared) continue;
-            bestCleared = cleared;
-            best = w;
-        }
+        // 仅露出一小条的后窗可能留有常用入口。回收必须让当前任务实际多看到内容。
         return best;
     }
 

@@ -496,7 +496,7 @@ public sealed class AutomaticLayoutScheduler
 
 internal static class LayoutDispatch
 {
-    internal const string ModelVersion = "Smart v3.16";
+    internal const string ModelVersion = "Smart v3.17";
 
     // 自动整理首次启用时，在已有桌面上走一次只读的常用双窗路径，提前承担首次编译成本。
     // 不调用调度器、窗口执行、学习或记录；真实请求永远使用本次的焦点和授权。
@@ -542,7 +542,8 @@ internal static class LayoutDispatch
         var plan = IntentLayoutPlanner.CreateDetailedPlan(visible, options, reference, desktop, context);
         if (context == null) return plan;
         var decision = context.Decision;
-        if (!plan.PreservesManualEdit && context.VideoHint is { } hint &&
+        if (context.ReturnAnchors?.GetValueOrDefault(decision.OnlyWindow)?.Restore == null &&
+            !plan.PreservesManualEdit && context.VideoHint is { } hint &&
             (decision.OnlyWindow == 0 || decision.OnlyWindow == hint.WindowHandle))
             plan = VideoAspectPostProcessor.Select(visible, desktop, plan, options, context);
         plan = decision.Constrain(plan);

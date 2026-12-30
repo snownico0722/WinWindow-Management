@@ -27,8 +27,8 @@ public sealed record WorkingSurfaceObjective(int Width, int Height, double Value
     {
         if (goals == null || group.Length < 2 || ctx.GeometryOnlyWindow != 0) return null;
         var members = Enumerable.Range(0, group.Length).Where(i =>
-            goals[i].Role is AttentionRole.Main or AttentionRole.Reference or AttentionRole.Return ||
-            IsGlanceSurface(group[i].Window.Handle, ctx)).ToArray();
+            !goals[i].OutsideTask && (goals[i].Role is AttentionRole.Main or AttentionRole.Reference or AttentionRole.Return ||
+            IsGlanceSurface(group[i].Window.Handle, ctx))).ToArray();
         if (members.Length < 2) return null;
         var area = group[0].Window.WorkArea;
         var working = members.ToDictionary(i => i, i => WorkingFrame(group[i].Window, ctx));
@@ -62,6 +62,12 @@ public sealed record WorkingSurfaceObjective(int Width, int Height, double Value
                 + (h?.PassiveVisual == true ? .25 : 0);
             // 当前正文被顶层工具挡住与主动留给搭档的叠放性质不同，前者仍要恢复可读性。
             if (g.Role == AttentionRole.Main) simultaneous = Math.Max(simultaneous, 1 - group[i].VisibleRatio);
+            if (g.Role != AttentionRole.Main && ctx.BehaviorHints?.GetValueOrDefault(w.Handle) is { } habit &&
+                !relationships.Any(r => r.Purpose != null))
+            {
+                value *= 1 - .65 * habit.ExitSoon;
+                simultaneous = Math.Max(habit.SharedUse, simultaneous * (1 - .75 * habit.ExitSoon));
+            }
             var (width, height) = working[i];
             if (content[i] is { } measured)
             {

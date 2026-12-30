@@ -9,14 +9,19 @@ using NeatWin.Windows;
 namespace NeatWin.App;
 
 internal sealed record BehaviorConfiguration(bool Learn = false, string[]? Enabled = null, bool AutoEnableNewRules = false);
-internal sealed record BehaviorRuleStatus(WindowBehaviorRule Rule, bool Enabled, WindowBehaviorFit Fit);
+internal sealed record BehaviorRuleStatus(WindowBehaviorRule Rule, bool Enabled, WindowBehaviorFit Fit, bool NeedsEvidence = false, BehaviorHistory? Evidence = null);
 internal sealed record BehaviorSettings(bool Learn, BehaviorRuleStatus[] Rules, bool AutoEnableNewRules = false);
 
 internal sealed class WindowBehaviorMonitor : IDisposable
 {
     private sealed record ProcessIdentity(string App, long Started);
     private sealed record Observed(WindowSnapshot Window, BehaviorWindow Behavior, string Class);
-    private sealed record Entry(WindowBehaviorRule Rule, WindowBehaviorSequence Sequence);
+    private sealed record Entry(WindowBehaviorRule Rule, WindowBehaviorSequence Sequence)
+    {
+        internal string? Key { get; } = WindowBehaviorDiscovery.PatternKey(Rule);
+        internal string FitKey { get; } = Rule.FitKey;
+        internal WindowBehaviorFit Initial { get; } = new(DelayMilliseconds: Rule.InitialDelay);
+    }
 
     private readonly WindowManager _windows;
     private readonly IntentReferenceStore _store;
@@ -33,7 +38,6 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private Dictionary<int, Observed> _previous = [];
     private Guid _currentDesktopId;
     private bool _desktopInterrupted;
-    private readonly Dictionary<Guid, Dictionary<int, Observed>> _desktopSnapshots = [];
     private readonly WindowBehaviorDiscovery _discovery = new();
     private readonly Dictionary<string, WindowBehaviorFit> _fits;
     private readonly Dictionary<string, WindowBehaviorRule> _candidates;
@@ -43,7 +47,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private (Observed Source, nint Stamp, long Requested)? _reclaimUndo;
     private nint _restoreHook;
     private int _traceSegment;
-    private long _lastTraceTick;
+    private long _lastTraceTick, _lastSample, _lastSaved;
     private HashSet<int> _lastNavigationSources = [];
     private bool _profileDirty;
     private readonly HashSet<string> _pendingAutoEnable = new(StringComparer.Ordinal);
@@ -74,6 +78,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         _configuration = settings.LoadBehaviorConfiguration();
         var profile = store.ReadBehaviorProfile();
         _fits = profile.Fits ?? [];
+        foreach (var pair in profile.History ?? []) _discovery.History.Add(pair.Key, pair.Value);
         _candidates = (profile.Candidates ?? []).ToDictionary(rule => rule.Id);
         _entries = [];
         SyncRules();
@@ -81,14 +86,47 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         RefreshTimer();
     }
 
+    private bool Supported(Entry e) => !e.Rule.IsLocal ||
+        e.Key != null && _discovery.History.GetValueOrDefault(e.Key)?.Supports(e.Rule.Action) == true;
+
+    internal bool Learning => _configuration.Learn;
     internal BehaviorSettings Status => new(_configuration.Learn, _entries
-        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.Rule), Fit(e.Rule))).ToArray(), _configuration.AutoEnableNewRules);
+        .Select(e => new BehaviorRuleStatus(e.Rule, IsEnabled(e.FitKey), Fit(e.Rule), !Supported(e),
+            e.Key == null ? null : _discovery.History.GetValueOrDefault(e.Key))).ToArray(), _configuration.AutoEnableNewRules);
+
+    // 求解不等待下一次采样，也不额外查询进程或模拟前台事件。
+    internal Dictionary<nint, WindowBehaviorHint>? LayoutHints(IReadOnlyList<WindowSnapshot> desktop)
+    {
+        long tick = Environment.TickCount64;
+        if (!_configuration.Learn || _discovery.History.Count == 0 || tick - _lastSample > 1500 ||
+            desktop.FirstOrDefault(w => w.IsForeground) is not { } front) return null;
+        int id = _recorder.Identity.Id(front);
+        if (!_previous.TryGetValue(id, out var target) || !Independent(front) ||
+            target.Window.Handle != front.Handle || target.Window.ProcessId != front.ProcessId) return null;
+
+        Dictionary<nint, WindowBehaviorHint>? result = null;
+        void Add(int source, WindowBehaviorHint hint)
+        {
+            if (_previous.TryGetValue(source, out var item) && desktop.Any(w => w.Handle == item.Window.Handle &&
+                w.ProcessId == item.Window.ProcessId && !w.IsForeground && Independent(w) && _recorder.Identity.Id(w) == source))
+                (result ??= [])[item.Window.Handle] = hint;
+        }
+
+        if (target.Behavior.Foreground)
+        {
+            foreach (var (source, hint) in _discovery.Hints(id)) Add(source, hint);
+        }
+        else if (_discovery.Preview(target.Behavior, tick, _previous.Values.Select(w => w.Behavior)) is { } preview)
+            Add(preview.Source, preview.Hint);
+        return result;
+    }
 
     internal void SetLearning(bool value)
     {
         Apply(_configuration with { Learn = value });
         _lastDecisions.Clear();
         _discovery.Reset();
+        if (!value) _pendingAutoEnable.Clear();
     }
 
     internal void SetAutoEnableNewRules(bool value)
@@ -109,7 +147,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         if (enabled && Fit(rule) is { Suppressed: true } paused)
         {
             _fits[rule.FitKey] = paused with { Reopens = 0 };
-            _store.SaveBehaviorProfile(new(_fits, _candidates.Values.ToArray()));
+            SaveProfile(Environment.TickCount64);
         }
         _entries.First(e => e.Rule.Id == id).Sequence.Reset();
     }
@@ -119,7 +157,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         _store.ImportBehaviorRules(source);
         SyncRules();
         // Only a matching rule signature retains an existing opt-in.
-        var active = _entries.Where(e => IsEnabled(e.Rule)).Select(e => e.Rule.FitKey).ToArray();
+        var active = _entries.Where(e => IsEnabled(e.FitKey)).Select(e => e.FitKey).ToArray();
         Apply(_configuration with { Enabled = active });
     }
 
@@ -127,16 +165,17 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     {
         _fits.Clear();
         _candidates.Clear();
+        _discovery.History.Clear();
         _pendingAutoEnable.Clear();
         _profileDirty = false;
         SyncRules();
-        Apply(_configuration with { Enabled = _entries.Where(e => IsEnabled(e.Rule)).Select(e => e.Rule.FitKey).ToArray() });
+        Apply(_configuration with { Enabled = _entries.Where(e => IsEnabled(e.FitKey)).Select(e => e.FitKey).ToArray() });
         RecordingChanged();
     }
 
     internal void RefreshTimer()
     {
-        _timer.IsEnabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.Rule));
+        _timer.IsEnabled = _recorder.CanWriteDiagnostics || _configuration.Learn || _entries.Any(e => IsEnabled(e.FitKey));
         if (!_timer.IsEnabled) ResetObservation();
     }
 
@@ -151,7 +190,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     internal void RecordingChanged()
     {
         ++_traceSegment;
-        _lastTraceTick = 0;
+        _lastTraceTick = _lastSample = 0;
         _lastNavigationSources.Clear();
         ResetObservation();
         RefreshTimer();
@@ -159,9 +198,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
 
     private void SyncRules()
     {
-        var entries = _entries.ToDictionary(e => e.Rule.FitKey);
+        var entries = _entries.ToDictionary(e => e.FitKey);
         _entries = (_store.ReadBehaviorRules().Rules ?? [])
-            .Concat(_candidates.Values.Where(r => Fit(r).Observations >= 3))
+            .Concat(_candidates.Values.Where(r => Fit(r).Visible))
             .Select(rule => new Entry(rule,
                 entries.GetValueOrDefault(rule.FitKey) is { } existing && existing.Rule.DelayMilliseconds == rule.DelayMilliseconds
                     ? existing.Sequence : new(rule)))
@@ -171,24 +210,29 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private void Learn(IEnumerable<DiscoveredBehavior> observations)
     {
         bool promoted = false;
+        _profileDirty |= _discovery.Changed;
         foreach (var sample in observations)
         {
             var rule = sample.Rule;
             if (!_candidates.ContainsKey(rule.Id) && _candidates.Count >= 48)
             {
-                var discarded = _candidates.Values.FirstOrDefault(r => Fit(r).Observations < 3 && !IsEnabled(r));
+                var discarded = _candidates.Values.FirstOrDefault(r => !Fit(r).Visible && !IsEnabled(r.FitKey));
                 if (discarded is null) continue;
                 _candidates.Remove(discarded.Id);
                 _fits.Remove(discarded.FitKey);
             }
             _candidates[rule.Id] = rule;
             var previous = Fit(rule);
-            var next = previous.ObserveDismissal(sample.DelayMilliseconds);
+            var history = _discovery.Evidence(rule) ?? new BehaviorHistory();
+            var next = history.FitLocal(previous, rule.Action, sample.DelayMilliseconds);
             _fits[rule.FitKey] = next;
-            if (previous.Observations < 3 && next.Observations >= 3)
+            if (!previous.Visible && next.Visible)
             {
                 promoted = true;
-                if (_configuration.AutoEnableNewRules) _pendingAutoEnable.Add(rule.FitKey);
+                // 自动启用只审一次。以后追加样本不能覆盖用户手动关闭的规则。
+                if (_configuration.AutoEnableNewRules && rule.Action == WindowBehaviorAction.Minimize &&
+                    history.Supports(rule.Action))
+                    _pendingAutoEnable.Add(rule.FitKey);
             }
             _profileDirty = true;
         }
@@ -256,7 +300,7 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         return NativeMethods.ShowWindowAsync(hwnd, 4); // SW_SHOWNOACTIVATE
     }
 
-    private bool IsEnabled(WindowBehaviorRule rule) => _configuration.Enabled?.Contains(rule.FitKey) == true;
+    private bool IsEnabled(string key) => _configuration.Enabled?.Contains(key) == true;
 
     private WindowBehaviorFit Fit(WindowBehaviorRule rule) =>
         _fits.GetValueOrDefault(rule.FitKey) ?? new(DelayMilliseconds: rule.InitialDelay);
@@ -274,24 +318,22 @@ internal sealed class WindowBehaviorMonitor : IDisposable
             var tick = Environment.TickCount64;
             var now = DateTimeOffset.UtcNow;
             var current = Capture(out var desktopId);
+            // 超过四个常规采样周期视为中断。暂停或阻塞不能让旧交接直接跨过等待期。
+            if (_lastSample != 0 && tick - _lastSample > 2500) RecordingChanged();
+            _lastSample = tick;
             bool switchedDesktop = desktopId != Guid.Empty && desktopId != _currentDesktopId && (_currentDesktopId != Guid.Empty || _desktopInterrupted) ||
                 _previous.Values.Any(old => !current.ContainsKey(old.Behavior.Id) &&
                     NativeMethods.GetWindowThreadProcessId(old.Window.Handle, out var livePid) != 0 &&
                     livePid == old.Window.ProcessId && WindowManager.IsOnInactiveVirtualDesktop(old.Window.Handle));
             if (switchedDesktop)
             {
-                if (_currentDesktopId != Guid.Empty)
-                {
-                    if (_desktopSnapshots.Count >= 16 && !_desktopSnapshots.ContainsKey(_currentDesktopId))
-                        _desktopSnapshots.Remove(_desktopSnapshots.Keys.First());
-                    _desktopSnapshots[_currentDesktopId] = _previous;
-                }
+                ++_traceSegment;
                 _currentDesktopId = desktopId;
                 _desktopInterrupted = desktopId == Guid.Empty;
-                _previous = desktopId != Guid.Empty && _desktopSnapshots.TryGetValue(desktopId, out var saved) ? saved : current;
                 _discovery.Reset();
                 foreach (var entry in _entries) entry.Sequence.Reset();
-                if (_previous == current) return;
+                // 导出新片段须重新记录所有已在场的实例，不能将相邻桌面的稀疏增量混用。
+                _previous = [];
             }
             else if (desktopId != Guid.Empty && _currentDesktopId == Guid.Empty)
             {
@@ -340,28 +382,36 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 Learn(_discovery.Observe(tick, now.UtcTicks, observations, departures, automaticDepartures));
             // 单条规则授权某种动作。只有完整模式授权这轮自动执行，观察和学习始终按自身开关运行。
             bool canAct = _automaticDismissalAllowed() && !_busy();
-            var navigation = trace != null || canAct && _entries.Any(e => IsEnabled(e.Rule))
+            var navigation = trace != null || canAct && _entries.Any(e => IsEnabled(e.FitKey))
                 ? _focus.NavigationFor(current.Values.Select(w => w.Window).ToArray(), tick) : null;
             HashSet<int> preserved = navigation == null ? [] : current.Values
                 .Where(w => navigation.ProtectsAction(w.Window.Handle, tick)).Select(w => w.Behavior.Id).ToHashSet();
+            // 每次采样只查一遍当前前台匹配的已授权导入规则，避免本机规则逐条重扫、重拼键名。
+            HashSet<string>? reserved = null;
+            if (foreground != null && _configuration.Enabled is { Length: > 0 })
+                foreach (var imported in _entries)
+                    if (!imported.Rule.IsLocal && IsEnabled(imported.FitKey) && imported.Rule.MatchesTarget(foreground.Behavior.App))
+                        (reserved ??= new(StringComparer.OrdinalIgnoreCase)).Add(imported.Rule.SourceApp);
             foreach (var entry in _entries)
             {
-                bool enabled = IsEnabled(entry.Rule);
+                bool enabled = IsEnabled(entry.FitKey);
                 if (!enabled && !_configuration.Learn) continue;
-                var previousFit = Fit(entry.Rule);
+                var previousFit = _fits.GetValueOrDefault(entry.FitKey, entry.Initial);
+                bool supported = !entry.Rule.IsLocal || Supported(entry) && reserved?.Contains(entry.Rule.SourceApp) != true;
                 var update = entry.Sequence.Observe(tick, now.UtcTicks, observations, departures, previousFit,
-                    _configuration.Learn, enabled && canAct, automaticDepartures, preserved);
+                    _configuration.Learn, enabled && canAct && supported, automaticDepartures, preserved);
                 var decision = entry.Sequence.Decision;
                 if (_lastDecisions.GetValueOrDefault(entry.Rule.Id) != decision)
                 {
                     _lastDecisions[entry.Rule.Id] = decision;
-                    _diagnostic?.Invoke("behavior-decision", new { Rule = entry.Rule.Id, Decision = decision, Enabled = enabled, CanAct = canAct,
+                    _diagnostic?.Invoke("behavior-decision", new { Rule = entry.Rule.Id, Decision = decision, Enabled = enabled, CanAct = canAct, Supported = supported,
                         DelayMs = previousFit.DelayFor(entry.Rule) });
                 }
                 if (entry.Rule.IsLocal && update.Reopened is null) update = update with { Fit = null };
                 if (update.Fit is { } fit)
                 {
-                    _fits[entry.Rule.FitKey] = fit;
+                    if (_configuration.Learn && update.Reopened != null) _discovery.Correct(entry.Rule);
+                    _fits[entry.FitKey] = fit;
                     _diagnostic?.Invoke("behavior-fit-updated", new { Rule = entry.Rule.Id, Before = previousFit, After = fit, update.Reopened });
                     _profileDirty = true;
                 }
@@ -385,11 +435,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 trace?.Add(Event(target, applied ? "dismiss-requested" : "dismiss-failed", "winwindow", entry.Rule.Id));
             }
             _previous = current;
-            if (_profileDirty)
-            {
-                _store.SaveBehaviorProfile(new(_fits, _candidates.Values.ToArray()));
-                _profileDirty = false;
-            }
+            // 切换也会产生证据，合并短时间内的保存。产生新授权前仍要先确保对应档案已写入。
+            if (_profileDirty && (_pendingAutoEnable.Count > 0 || tick - _lastSaved >= 10_000))
+                SaveProfile(tick);
             if (_pendingAutoEnable.Count > 0)
             {
                 // Publish authorization after the associated evidence can be reloaded.
@@ -411,8 +459,11 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         }
 
         static WindowBehaviorEvent Event(Observed w, string type, string cause, string? rule = null) =>
-            new(w.Behavior.Id, w.Behavior.App, w.Behavior.ProcessStartedUtc, type, cause, rule);
+            new(w.Behavior.Id, w.Behavior.App, w.Behavior.ProcessStartedUtc, type, cause, rule, w.Class, w.Behavior.Independent);
     }
+
+    private static bool Independent(WindowSnapshot window) =>
+        window.Owner == 0 && window.LocalRoot == 0 && !window.IsTransientMenu && !window.IsPassiveBrowserTool;
 
     private Dictionary<int, Observed> Capture(out Guid desktopId)
     {
@@ -433,8 +484,8 @@ internal sealed class WindowBehaviorMonitor : IDisposable
                 _processes[window.ProcessId] = process;
             }
             var id = _recorder.Identity.Id(window);
-            var item = new BehaviorWindow(id, process.App, process.Started, window.IsForeground);
             var windowClass = _previous.GetValueOrDefault(id)?.Class ?? ClassName(window.Handle);
+            var item = new BehaviorWindow(id, process.App, process.Started, window.IsForeground, windowClass, Independent(window));
             observed[id] = new(window, item, windowClass);
         }
         return observed;
@@ -496,7 +547,6 @@ internal sealed class WindowBehaviorMonitor : IDisposable
     private void ResetObservation()
     {
         _previous.Clear();
-        _desktopSnapshots.Clear();
         _currentDesktopId = Guid.Empty;
         _desktopInterrupted = false;
         _processes.Clear();
@@ -505,8 +555,23 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         foreach (var entry in _entries) entry.Sequence.Reset();
     }
 
+    private void SaveProfile(long tick)
+    {
+        _store.SaveBehaviorProfile(new(_fits, _candidates.Values.ToArray(), _discovery.History));
+        _lastSaved = tick;
+        _profileDirty = false;
+    }
+
     public void Dispose()
     {
+        if (_profileDirty)
+        {
+            try { SaveProfile(Environment.TickCount64); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"Window behavior save failed: {ex.Message}");
+            }
+        }
         _timer.Stop();
         _timer.Tick -= OnTick;
         ForgetReclaimUndo();

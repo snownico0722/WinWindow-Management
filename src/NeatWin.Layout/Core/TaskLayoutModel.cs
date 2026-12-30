@@ -149,22 +149,22 @@ internal static partial class IntentLayoutPlanner
         return OcclusionMetrics.Measure(rect, blockers, dpi, cellWeights, mouse, pointer);
     }
 
-    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context, bool balance = false)
+    private static (int Left, int Right) BleedBudget(WindowSnapshot window, TaskLayoutContext context, bool balance = false, bool returning = false)
     {
         var profile = context.Preferences;
         // Keep a fully on-screen current input surface inside its display. The facing
         // edges can still overlap, and an explicit arrangement can use peripheral bleed.
-        if (!context.ExplicitArrange && context.Focus?.Main == window.Handle && context.Attention != null &&
+        if (!returning && !context.ExplicitArrange && context.Focus?.Main == window.Handle && context.Attention != null &&
             window.WorkArea.Intersect(window.VisualRect) == window.VisualRect) return (0, 0);
         if (!context.AllowsOuterEdge(window))
             return (0, 0);
         var display = context.Displays?.FirstOrDefault(d => d.Monitor == window.MonitorHandle && d.WorkArea == window.WorkArea);
         if (display is null) return (0, 0);
-        // 旧 Bleed 配置限制普通候选的小幅外伸。只有经两种层序验证的后台平移可按
+        // 旧回放保留原上限。实时普通提案只试窗宽的一小部分，经两种层序验证的后台平移可按
         // 实际工作宽度另算出屏空间。两种路径都不越过任务栏、相邻显示区域或受保护的边。
-        var amount = balance
+        var amount = balance || returning
             ? Math.Max(0, window.VisualRect.Width - AttentionLayout.RequiredDragWidth(window.Dpi))
-            : (int)Math.Round(Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
+            : (int)Math.Round(profile.AdaptiveEdges ? window.VisualRect.Width * .035 : Math.Min(profile.MaximumBleedDip * window.Dpi / 96.0, window.VisualRect.Width * .035));
         var left = display.WorkArea.Left == display.Bounds.Left ? amount : 0;
         var right = display.WorkArea.Right == display.Bounds.Right ? amount : 0;
         foreach (var other in context.Displays!.Where(d => d.Monitor != display.Monitor))
@@ -253,7 +253,8 @@ internal static partial class IntentLayoutPlanner
                 !goals[i].Resizable && !gestureEndpoint && (a.Width != b.Width || a.Height != b.Height) &&
                 !(candidate.Kind == "refined" && content != null))) return false;
             if (window.Handle == context.GestureAnchor && a != b && !gestureEndpoint) return false;
-            var bleed = BleedBudget(window, context, i == relief?.BalancedPeer);
+            bool returning = candidate.Kind == "companion-return" && context.ReturnAnchors?.GetValueOrDefault(window.Handle)?.Restore == b;
+            var bleed = BleedBudget(window, context, i == relief?.BalancedPeer, returning);
             // A fixed/resize-disabled window larger than the work area cannot fit entirely.
             // Only the explicit rescue candidate may retain that unavoidable overflow; it must
             // equal the bounded rescue target and cannot resize the window or invent more area.
@@ -262,7 +263,10 @@ internal static partial class IntentLayoutPlanner
                 (a.Width > area.Width || a.Height > area.Height) &&
                 b == Fit(a, window, options, allowResize: false);
             // 允许原样保留已核验的搭档外缘。新增的横向出屏许可只随核过的原始提案生效。
-            if (!IntentEvidence.IsValidRect(b) || ((b != a || i != relief?.Stationary && options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
+            bool keptOuterEdge = b == a && context.Preferences.AdaptiveEdges && (a.Left < area.Left || a.Right > area.Right) &&
+                AttentionLayout.UsableOuterEdge(a, area, previous[i], window.Dpi);
+            if (!IntentEvidence.IsValidRect(b) || ((b != a || !keptOuterEdge && i != relief?.Stationary &&
+                options.RescueOffscreenWindows && goals?[i].Movable != false && !textView) && !oversizedRescue &&
                 (b.Left < area.Left - bleed.Left || b.Right > area.Right + bleed.Right ||
                  b.Top < area.Top || b.Bottom > area.Bottom))) return false;
             if (window.IsTopmost && b != a) return false;
@@ -282,6 +286,7 @@ internal static partial class IntentLayoutPlanner
             if (a.Height <= area.Height && (b.Height < heightFloor || !gestureEndpoint && b.Height > Math.Max(a.Height * 1.50, goals?[i].Height ?? 0))) return false;
             var cellWeights = context.InteractionCells?.GetValueOrDefault(window.Handle);
             var after = ScreenExposure(b, front.Concat((obstacles ?? []).Where(w => w.ZOrder < windows[Array.IndexOf(candidate.Order, i)].Window.ZOrder && !w.IsLocalTo(window)).Select(w => w.VisualRect)), area, window.Dpi, cellWeights);
+            if (keptOuterEdge && !AttentionLayout.UsableOuterEdge(b, area, after, window.Dpi)) return false;
             if (goals?[i].Role is not (AttentionRole.Return or AttentionRole.Waiting) && context.Attention != null && (context.Focus?.Main == window.Handle ||
                 context.Focus?.Companion == window.Handle || context.HasRecentInput(window.Handle)))
             {
@@ -421,7 +426,7 @@ internal static partial class IntentLayoutPlanner
                 {
                     needWidth = target.WidthFor(b.Width, area.Width);
                     needHeight = target.HeightFor(b.Height, area.Height);
-                    double readable = Math.Min(exposedWidth / needWidth, exposedHeight / needHeight);
+                    double readable = exposure.ReadableFraction(b, needWidth, needHeight);
                     bool main = target.Role == AttentionRole.Main;
                     // A task can alternate with its source and still need a full view of the active content.
                     if (main) mainDeficit += Missing(readable / .72);

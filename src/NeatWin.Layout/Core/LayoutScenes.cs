@@ -11,6 +11,7 @@ public sealed record LayoutScene(string Id, string Trigger, string[]? Foreground
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string[]? ReferenceApps = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WorkspaceEvent = null)
 {
+    internal int SessionSize { get; init; }
     internal bool HasSemanticFields => Intent != null || ForegroundUse != null || ReferenceUse != null;
     internal bool HasV8Fields => ReferenceApps != null;
     internal bool HasAnyReference => ReferenceApp != null || ReferenceApps is { Length: > 0 };

@@ -1,7 +1,12 @@
 namespace NeatWin.Core;
 
 // 矩形和整桌提案分别去重。即使两个算法交出同一份坐标，仍保留两个来源；窗口下标始终对应组内 Ids。
-public sealed record SolverBallot(int[] Frames, int[] Order, string[] Sources, bool Feasible, bool Eligible, double? Rank);
+public sealed record SolverBallot(int[] Frames, int[] Order, string[] Sources, bool Feasible, bool Eligible, double? Rank)
+{
+    // 引用本轮已有分解，仅供实时纠正时复算。录制文件沿用原格式。
+    internal TaskCostBreakdown? Components { get; init; }
+    internal double Threshold { get; init; }
+}
 public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverBallot[] Ballots,
     Dictionary<string, int> Representatives, int WithoutReputation, int Selected, double MaximumSpread,
     IntentAlternative[]? Hypotheses)
@@ -9,6 +14,9 @@ public sealed record SolverPortfolio(string Context, int[][] Rectangles, SolverB
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ContinuationDecision? Continuation { get; init; }
     public SolverSearchTrace? Search { get; init; }
+    internal SceneWeights? Applied { get; init; }
+    internal int[]? Participants { get; init; }
+    internal bool SuppressFit { get; init; }
 }
 public sealed record SolverSearchTrace(int Offers, int Unique, int Scored, int GenerationPasses,
     string CompletionStop, string Continuation, int ContinuationCandidates, IReadOnlyDictionary<string, int> Rejected);
@@ -45,6 +53,8 @@ internal static partial class IntentLayoutPlanner
             internal readonly HashSet<string> Sources = [];
             internal double? Rank;
             internal bool Eligible;
+            internal TaskCostBreakdown? Components;
+            internal double Threshold;
         }
         private readonly Dictionary<Candidate, int> _ids = new(SameGeometry);
         private readonly List<Entry> _entries = [];
@@ -70,19 +80,24 @@ internal static partial class IntentLayoutPlanner
             return fresh;
         }
 
-        internal void Scored(Candidate c, double rank, bool eligible)
+        internal void Scored(Candidate c, double rank, bool eligible, TaskCostBreakdown? cost = null, double threshold = 0)
         {
             _scored++;
             Intern(c);
             var e = _entries[_ids[c]];
-            e.Rank = Math.Min(e.Rank ?? double.PositiveInfinity, rank);
+            if (e.Rank == null || rank < e.Rank)
+            {
+                e.Rank = rank;
+                e.Components = cost;
+                e.Threshold = threshold;
+            }
             e.Eligible |= eligible;
         }
 
         internal (Candidate Chosen, SolverPortfolio Portfolio) Finish(Candidate best, double bestRank, string context,
             double maxSpread, SolverRating[]? ratings, DateTimeOffset now, IntentAlternative[]? hypotheses,
             PairContinuation? continuation = null, double continuationBudget = 0,
-            IReadOnlyList<LayoutCandidateTrace>? audits = null)
+            IReadOnlyList<LayoutCandidateTrace>? audits = null, Func<Candidate, int>? switchCoverage = null)
         {
             int original = _ids[best], selected = original;
             var reps = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -145,6 +160,46 @@ internal static partial class IntentLayoutPlanner
                 }
             }
 
+            // 三至四窗只比较现有解。当前和下次切回都不能丢失任何一块已可读内容，且不多动一扇窗。
+            if (continuation == null && switchCoverage != null && _entries[selected].Eligible)
+            {
+                var leader = _entries[selected].Candidate;
+                var keep = _entries[0].Candidate;
+                // 索引上限固定。没有另一份可比方案时不投影，同一方案至多求一次覆盖。
+                Span<int> finalists = stackalloc int[32];
+                int count = 0;
+                bool included = false;
+                for (int i = 0; i < _entries.Count; i++)
+                {
+                    var e = _entries[i];
+                    if (!e.Eligible || e.Rank is not double rank || rank > bestRank + continuationBudget ||
+                        !e.Candidate.Order.AsSpan().SequenceEqual(keep.Order)) continue;
+                    bool extraMove = false;
+                    for (int w = 0; w < keep.Rects.Length; w++)
+                        if (leader.Rects[w] == keep.Rects[w] && e.Candidate.Rects[w] != keep.Rects[w]) { extraMove = true; break; }
+                    if (extraMove) continue;
+                    if (count == finalists.Length) { count++; break; }
+                    included |= i == selected;
+                    finalists[count++] = i;
+                }
+                continuationCandidates = count;
+                continuationStatus = count > finalists.Length ? "multi-budget-exceeded" : !included ? "multi-leader-ineligible" : "multi-switch";
+                if (included && count > 1 && count <= finalists.Length)
+                {
+                    int current = switchCoverage(leader), bestCoverage = 0, winner = selected;
+                    foreach (int i in finalists[..count])
+                    {
+                        if (i == selected) continue;
+                        int mask = switchCoverage(_entries[i].Candidate);
+                        if (mask == current || (mask & current) != current) continue;
+                        int bits = System.Numerics.BitOperations.PopCount((uint)mask);
+                        if (bits > bestCoverage || bits == bestCoverage && _entries[i].Rank < _entries[winner].Rank)
+                            (winner, bestCoverage) = (i, bits);
+                    }
+                    selected = winner;
+                }
+            }
+
             var rectangles = new List<int[]>();
             var indices = new Dictionary<RectI, int>();
             int Intern(RectI r)
@@ -155,7 +210,7 @@ internal static partial class IntentLayoutPlanner
                 return id;
             }
             var ballots = _entries.Select(e => new SolverBallot(e.Candidate.Rects.Select(Intern).ToArray(), e.Candidate.Order,
-                e.Sources.ToArray(), e.Rank.HasValue, e.Eligible, e.Rank)).ToArray();
+                e.Sources.ToArray(), e.Rank.HasValue, e.Eligible, e.Rank) { Components = e.Components, Threshold = e.Threshold }).ToArray();
             return (selected == original ? best : _entries[selected].Candidate,
                 new SolverPortfolio(context, rectangles.ToArray(), ballots, reps, original, selected, maxSpread, hypotheses)
                     { Continuation = future, Search = audits == null ? null : new(_offers, _entries.Count, _scored,

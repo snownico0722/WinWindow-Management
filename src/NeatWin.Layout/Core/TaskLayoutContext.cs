@@ -4,7 +4,7 @@ namespace NeatWin.Core;
 public sealed record TaskLayoutProfile(bool AllowUsefulResize = true, bool AllowPeripheralBleed = true,
     double MaximumBleedDip = 24, double JointVisibilityWeight = 1,
     double SpatialContinuityWeight = 1, double ComfortableWidthDip = 1120,
-    double ComfortableHeightDip = 800, bool ProtectWindowEdges = false)
+    double ComfortableHeightDip = 800, bool ProtectWindowEdges = false, bool AdaptiveEdges = false)
 {
     // 同一轮评分会反复查询该不可变配置。只为需要修正的外部输入构造副本。
     public TaskLayoutProfile Normalize() =>
@@ -133,6 +133,11 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal IReadOnlyDictionary<nint, ReadingInteraction>? ReadingInput { get; init; }
     internal int OmittedChanges { get; init; }
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
+    internal IReadOnlyDictionary<nint, WindowBehaviorHint>? BehaviorHints { get; init; }
+    internal IReadOnlyDictionary<nint, ReturnAnchor>? ReturnAnchors { get; init; }
+    // 在自动分组前冻结。候选和遮挡旁观者不得重新分走阅读预算。
+    internal nint[]? LearningMembers { get; init; }
+    internal HashSet<nint>? PriorityMembers { get; init; }
     internal nint HandoffScorePeer { get; init; }
 
     // 早期诊断把弱线索存进了搭档字段。重放时恢复为评分输入，避免它参与工作集和硬约束。
@@ -195,9 +200,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal bool IsAutomaticLayout => !ExplicitArrange && (IsWorkspaceObservation || GestureAnchor != 0);
     internal bool IsAutomaticBackground(WindowSnapshot window) => IsAutomaticLayout && !window.IsForeground && window.Handle != GestureAnchor;
 
-    // 个人设置和应用识别只提供限制。是否值得利用该边，仍由共同任务的几何和内容决定。
+    // 实时决策看内容和边缘条件。旧录制没有 AdaptiveEdges，复算时保留当年的全局限制。
     internal bool AllowsOuterEdge(WindowSnapshot window) =>
-        Preferences is { AllowPeripheralBleed: true, MaximumBleedDip: > 0, ProtectWindowEdges: false } &&
+        (Preferences.AdaptiveEdges || Preferences is { AllowPeripheralBleed: true, MaximumBleedDip: > 0, ProtectWindowEdges: false }) &&
         WindowHints?.Any(h => h.Handle == window.Handle && h.ProtectPeriphery) != true;
 
     internal bool HoldsWorkAreaFrame(WindowSnapshot window) => IsAutomaticLayout &&

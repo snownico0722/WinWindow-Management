@@ -14,6 +14,22 @@ public sealed class IntentReferenceStore
     private int _prunedLogs;
     private string TimingPath => Path.Combine(_directory, "workspace-timing.json");
 
+    private string FitPath => Path.Combine(_directory, "parameter-fit.json");
+    internal FitHistory? ReadFit()
+    {
+        if (!Enabled) return null;
+        try { return ReadCandidate<FitHistory>(FitPath, LayoutRuleFile.Json); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    internal void SaveFit(FitHistory history)
+    {
+        if (!Enabled) return;
+        if (Placement.Writes is { } writes)
+            writes.Submit(FitPath, () => WriteCandidate(FitPath, history, LayoutRuleFile.Json));
+        else WriteCandidate(FitPath, history, LayoutRuleFile.Json);
+    }
+
     internal WorkspaceTimingProfile? ReadTiming()
     {
         try { return ReadCandidate<WorkspaceTimingProfile>(TimingPath, LayoutRuleFile.Json); }
@@ -151,13 +167,17 @@ public sealed class IntentReferenceStore
     {
         try
         {
-            var profile = ReadCandidate<WindowBehaviorProfile>(BehaviorFitsPath, LayoutRuleFile.Json);
+            var profile = ReadCandidate<WindowBehaviorProfile>(BehaviorFitsPath, LayoutRuleFile.Json, 512 * 1024);
             var fits = (profile.Fits ?? []).Where(pair => pair.Value is
-                { Observations: >= 0 and <= 100, DelayMilliseconds: >= 1500 and <= 30_000, Reopens: >= 0 and <= 2 })
+                { Observations: >= 0 and <= 100, DelayMilliseconds: >= 1500 and <= 30_000, Reopens: >= 0 and <= 2 } &&
+                (pair.Value.RecentDelays is not { } samples ||
+                    samples.Length <= 8 && samples.All(d => d is >= 1500 and <= 30_000)))
                 .ToDictionary(pair => pair.Key, pair => pair.Value);
             var rules = (profile.Candidates ?? []).Where(rule => rule is { IsLocal: true } && rule.IsValid())
                 .DistinctBy(rule => rule.Id).Take(48).ToArray();
-            return new(fits, rules);
+            var history = (profile.History ?? []).Where(p => p.Key.Length == 32 && p.Value is { Valid: true })
+                .Take(WindowBehaviorDiscovery.HistoryLimit).ToDictionary(pair => pair.Key, pair => pair.Value);
+            return new(fits, rules, history);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return new(); }
     }
@@ -190,10 +210,10 @@ public sealed class IntentReferenceStore
         WriteCandidate(Path.Combine(_directory, LayoutRuleFile.Name), rules, LayoutRuleFile.Json);
     }
 
-    private static T ReadCandidate<T>(string path, JsonSerializerOptions json) where T : class
+    private static T ReadCandidate<T>(string path, JsonSerializerOptions json, int limit = 65536) where T : class
     {
         using var stream = File.OpenRead(path);
-        if (stream.Length is <= 0 or > 65536) throw new JsonException("Invalid rules file size.");
+        if (stream.Length <= 0 || stream.Length > limit) throw new JsonException("Invalid rules file size.");
         return JsonSerializer.Deserialize<T>(stream, json) ?? throw new JsonException("Empty rules file.");
     }
 
@@ -220,6 +240,7 @@ public sealed class IntentReferenceStore
         File.Delete(ProfilePath + ".tmp");
         File.Delete(BehaviorFitsPath);
         File.Delete(TimingPath);
+        File.Delete(FitPath);
         Interlocked.Exchange(ref _prunedLogs, 0);
     }
 
