@@ -26,6 +26,9 @@ internal static class SessionLearningChecks
                 [[origin.X, origin.Y, origin.Width, origin.Height],[shifted.X, shifted.Y, shifted.Width, shifted.Height]],
                 rows, new(), selectKeep ? 0 : 1, selectKeep ? 0 : 1, 0, null) { Applied = applied ? prices : null });
         }
+        check(new LocalParameterFit().Compare("opening", at, Prices(.89), 1, origin with { Y = origin.Y + 5 },
+            shifted with { Y = shifted.Y + 5 }) == FitOutcome.Voted,
+            "rounding between the proposal and manual takeover does not create an unrelated Y correction");
         check(!fit.Observe("opening", at, Prices(.5), 1, origin) &&
             !fit.Observe("opening", at, Prices(.89), 1, manual), "no vote for identical decisions or unsupported manual choices");
         for (int i = 0; i < 3; i++) fit.Observe("ongoing", at.AddMinutes(i), Prices(.89), 1, origin);
@@ -77,7 +80,7 @@ internal static class SessionLearningChecks
             var old = edited == 1 ? left : right;
             var applied = edited == 1 ? first : rightNew;
             var end = invalid == "axis" ? applied with { Y = 75 } : applied with { Width = old.Width };
-            var start = Frame(2,first,rightNew);
+            var start = Frame(invalid == "expired" ? 33 : 2,first,rightNew);
             var settled = Frame(4, edited == 1 ? end : first, edited == 2 ? end : rightNew);
             if (invalid == "changed") settled.Windows[2] = settled.Windows[2] with { Rect = idle with { X = 300 } };
             if (invalid == "dpi") start.Windows[1] = start.Windows[1] with { Dpi = 144 };
@@ -98,6 +101,8 @@ internal static class SessionLearningChecks
             learning.Apply(defaults,2).Scenes is [{ SessionSize: 2, Weights.Intervention: < 1 }] &&
             learning.Apply(defaults) == defaults && learning.Apply(defaults,3) == defaults,
             "main and companion width corrections share only the pair profile, with observable receipt and rejection counts");
+        Joint(1,invalid:"expired");
+        check(learning.Corrections == 7 && learning.Accepted == 4, "a late adjustment is not counted as a correction");
         for (int i = 0; i < 4; i++) Joint(2,size:3);
         var persisted = new LocalParameterFit();
         persisted.Load(recorded, at.AddDays(1));

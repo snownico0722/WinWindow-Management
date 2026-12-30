@@ -3,12 +3,13 @@ namespace NeatWin.Core;
 // 历史只说明这种搭配是否常回摆。执行坐标永远取自本轮、同一主窗实例的亲手让位。
 internal sealed class CompanionReturn
 {
-    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, RectI Home,
+    private sealed record Episode(WindowSnapshot Window, int Instance, WindowSnapshot Peer, int PeerInstance, RectI Home,
         string MainType, string PeerType, long Start);
     private sealed record Example(Episode Move, long Confirmed);
     private readonly List<Example> _examples = [];
     private Episode? _adjusted, _departed;
     private long _departure;
+    private (string Request, Episode Move)? _undo;
     internal int Opportunities { get; private set; }
     internal int Confirmations { get; private set; }
     internal int Proposals { get; private set; }
@@ -26,8 +27,29 @@ internal sealed class CompanionReturn
     internal void Clear()
     {
         _adjusted = _departed = null;
+        _undo = null;
         _examples.Clear();
         Opportunities = Confirmations = Proposals = Applied = Ambiguous = 0;
+    }
+
+    // 离场当轮没有权限回摆就到此为止。不能把早已离开的搭档归因给下一次无关的关窗。
+    internal void FinishRequest(IReadOnlyList<WindowSnapshot> desktop, Func<WindowSnapshot, int> identity)
+    {
+        if (_adjusted is not { } e) return;
+        var peer = desktop.FirstOrDefault(w => w.Handle == e.Peer.Handle);
+        if (peer == null || peer.ProcessId != e.Peer.ProcessId || identity(peer) != e.PeerInstance) _adjusted = null;
+    }
+
+    // 工具栏能撤销的始终是最后一次提交。期间手摆别的窗口不应把撤销归到新一轮。
+    internal void Submitted(string? request) =>
+        _undo = request != null && _departed != null ? (request, _departed) : null;
+
+    internal void Undo(string? request)
+    {
+        if (_undo is not { } undo || request != undo.Request) return;
+        _examples.RemoveAll(x => Similar(x.Move, undo.Move));
+        if (_departed == undo.Move) _departed = null;
+        _undo = null;
     }
 
     private static bool Neighbor(WindowSnapshot w, WindowSnapshot current) => w.Handle != current.Handle &&
@@ -96,9 +118,10 @@ internal sealed class CompanionReturn
         if (peer == null || peer.ProcessId == 0) return;
         // 只有应用路径和窗口类都可核实时才跨实例复用，否则退回当前实例。
         string Key(WindowSnapshot item, int id) => type?.Invoke(item) is { Length: > 0 } key ? key : $"instance-{id}";
-        string main = Key(w, instance), other = Key(peer, identity(peer));
+        int peerInstance = identity(peer);
+        string main = Key(w, instance), other = Key(peer, peerInstance);
         if (main == other) return;
-        _adjusted = new(w, instance, peer, from, main, other, tick);
+        _adjusted = new(w, instance, peer, peerInstance, from, main, other, tick);
     }
 
     private static bool Similar(Episode a, Episode b)

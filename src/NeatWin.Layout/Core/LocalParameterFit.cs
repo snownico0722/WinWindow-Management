@@ -43,7 +43,7 @@ internal sealed class LocalParameterFit
     internal bool Observe(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end) =>
         Compare(kind, now, group, edited, end) == FitOutcome.Voted;
 
-    internal FitOutcome Compare(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end)
+    internal FitOutcome Compare(string kind, DateTimeOffset now, PlannedGroup group, int edited, RectI end, RectI? gestureStart = null)
     {
         if (group.Portfolio is not { SuppressFit: false, Ballots.Length: > 1 } p ||
             p.Ballots[0].Components is not { } baseline || p.Selected < 0 || p.Selected >= p.Ballots.Length) return FitOutcome.Excluded;
@@ -53,9 +53,15 @@ internal sealed class LocalParameterFit
         var active = p.Applied ?? Profiles[0];
         if (!Profiles.Contains(active)) return FitOutcome.Excluded;
         var keep = p.Ballots[0];
-        var rows = p.Ballots.Where(b => b.Feasible && b.Components != null && b.Rank != null &&
-            b.Order.AsSpan().SequenceEqual(keep.Order) && b.Frames.Length == group.Ids.Length &&
-            !b.Frames.Where((f, i) => !members.Contains(i) && f != keep.Frames[i]).Any()).Take(257).ToArray();
+        bool Comparable(SolverBallot ballot)
+        {
+            if (!ballot.Feasible || ballot.Components == null || ballot.Rank == null ||
+                !ballot.Order.AsSpan().SequenceEqual(keep.Order) || ballot.Frames.Length != group.Ids.Length) return false;
+            for (int i = 0; i < ballot.Frames.Length; i++)
+                if (ballot.Frames[i] != keep.Frames[i] && !members.AsSpan().Contains(i)) return false;
+            return true;
+        }
+        var rows = p.Ballots.Where(Comparable).Take(257).ToArray();
         if (rows.Length is < 2 or > 256 || !rows.Contains(p.Ballots[p.Selected])) return FitOutcome.Excluded;
 
         // 已有价格先还原到中性尺度。只允许替换在预设表中出现的项，绝不把上轮学习再乘一次。
@@ -83,7 +89,8 @@ internal sealed class LocalParameterFit
         var chosen = p.Ballots[p.Selected];
         if (!Winner(active).Frames.SequenceEqual(chosen.Frames)) return FitOutcome.Excluded;
         RectI Box(SceneWeights w) => SolverFeedbackSession.Box(p, Winner(w), index);
-        var start = SolverFeedbackSession.Box(p, chosen, index);
+        // Windows 回执和拖动起点各自允许几像素舍入差。用户碰了哪一轴只看这次手势本身。
+        var start = gestureStart ?? SolverFeedbackSession.Box(p, chosen, index);
         static bool Changed(int a, int b) => Math.Abs((long)a - b) > 3;
         bool width = Changed(start.Width, end.Width), height = Changed(start.Height, end.Height);
         bool x = !width && Changed(start.X, end.X), y = !height && Changed(start.Y, end.Y);

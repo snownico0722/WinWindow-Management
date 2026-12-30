@@ -589,7 +589,17 @@ internal sealed class NeatWinApplicationContext : IDisposable
         var trigger = request.Trigger == LayoutTrigger.AfterGesture ? "automatic-gesture" : "automatic-workspace";
         bool mayReplan = !_placementRetryPending;
         _placementRetryPending = false;
-        RunTidy(showActivity: false, route.Value, trigger, mayReplan, request.Opening, request.Cause, changeEvents: request.ChangeEvents, omittedChanges: request.OmittedChanges, retryPointer: retryPointer, schedule: request.Schedule, observed: observed, observationMs: request.ObservationMs);
+        try
+        {
+            RunTidy(showActivity: false, route.Value, trigger, mayReplan, request.Opening, request.Cause,
+                changeEvents: request.ChangeEvents, omittedChanges: request.OmittedChanges, retryPointer: retryPointer,
+                schedule: request.Schedule, observed: observed, observationMs: request.ObservationMs);
+        }
+        finally
+        {
+            // 切焦点、混合增减或输入保护都可能提前退出，仍须结束已经离场的那一轮。
+            _companionReturn.FinishRequest(observed, _recorder.Identity.Id);
+        }
     }
 
     private bool AllowsCurrentReturn(TidyMove move) =>
@@ -946,7 +956,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             }
             if (useReference && _behaviorMonitor.Learning && AutomaticLayoutPolicy.WatchesWorkspace(_automaticMode) &&
                 taskContext.Decision.Occasion == LayoutOccasion.Departure && front != null && focus.Main == front.Handle &&
-                _companionReturn.Depart(front, _recorder.Identity.Id(front), snapshot, capturedAt) is { } home &&
+                _companionReturn.Depart(front, _recorder.Identity.Id(front), observed ?? snapshot, capturedAt) is { } home &&
                 taskContext.ReturnAnchors?.GetValueOrDefault(front.Handle) is { } anchor && anchor.Placed == front.VisualRect &&
                 !taskContext.HoldsTextView(front))
             {
@@ -1077,7 +1087,11 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 reclaimed == 0 && taskContext.GeometryOnlyWindow == 0 && !throughCapture && !detailed.IsDividerGesture)
                 _solverFeedback.Submitted(requestId, snapshot, detailed, Environment.TickCount64);
             if (verifyTaskRequest) _taskSession.BindRequest(requestId);
-            if (hasUndo) _undoRequest = requestId;
+            if (hasUndo)
+            {
+                _undoRequest = requestId;
+                _companionReturn.Submitted(detailed.Groups.Any(g => g.Selected == "companion-return") ? requestId : null);
+            }
             if (showActivity)
             {
                 var kinds = string.Join(TextCatalog.Culture.TwoLetterISOLanguageName == "zh" ? "、" : ", ", detailed.Groups.Select(g => KindName(g.Selected)).Distinct());
@@ -1140,6 +1154,8 @@ internal sealed class NeatWinApplicationContext : IDisposable
             foreach (var move in application.Plan.Moves) _videoBlackBarDetector.Forget(move.Window.Handle);
             _taskSession.RejectExplicitly(application.Plan.Moves.Select(m => m.Window.Handle)
                 .Concat(application.Plan.Layers.SelectMany(l => l.FrontToBack.Select(w => w.Handle))));
+            if (application.Plan.Moves.Count == 1 && application.Failures.Count == 0)
+                _companionReturn.Undo(_undoRequest);
             _journal.ObserveFollowup("undo", 0, new { UndoOfRequest = _undoRequest });
             _journal.EndFollowup("undo");
             _journal.Record(current, application, "undo", undoOfRequest: _undoRequest, proposal: reverse, schedule: schedule,

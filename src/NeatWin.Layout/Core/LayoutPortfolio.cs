@@ -165,21 +165,38 @@ internal static partial class IntentLayoutPlanner
             {
                 var leader = _entries[selected].Candidate;
                 var keep = _entries[0].Candidate;
-                var finalists = _entries.Select((e, id) => (e, id)).Where(p =>
-                    p.e.Eligible && p.e.Rank <= bestRank + continuationBudget &&
-                    p.e.Candidate.Order.AsSpan().SequenceEqual(keep.Order) &&
-                    !p.e.Candidate.Rects.Where((r,i) => leader.Rects[i] == keep.Rects[i] && r != keep.Rects[i]).Any())
-                    .Take(33).ToArray();
-                continuationCandidates = finalists.Length;
-                continuationStatus = finalists.Length > 32 ? "multi-budget-exceeded" : "multi-leader-ineligible";
-                if (finalists.Length <= 32 && finalists.Any(p => p.id == selected))
+                // 索引上限固定。没有另一份可比方案时不投影，同一方案至多求一次覆盖。
+                Span<int> finalists = stackalloc int[32];
+                int count = 0;
+                bool included = false;
+                for (int i = 0; i < _entries.Count; i++)
                 {
-                    continuationStatus = "multi-switch";
-                    int current = switchCoverage(leader);
-                    selected = finalists.Select(p => (p.id, p.e.Rank, Mask: switchCoverage(p.e.Candidate)))
-                        .Where(p => p.Mask != current && (p.Mask & current) == current)
-                        .OrderByDescending(p => System.Numerics.BitOperations.PopCount((uint)p.Mask))
-                        .ThenBy(p => p.Rank).Select(p => p.id).DefaultIfEmpty(selected).First();
+                    var e = _entries[i];
+                    if (!e.Eligible || e.Rank is not double rank || rank > bestRank + continuationBudget ||
+                        !e.Candidate.Order.AsSpan().SequenceEqual(keep.Order)) continue;
+                    bool extraMove = false;
+                    for (int w = 0; w < keep.Rects.Length; w++)
+                        if (leader.Rects[w] == keep.Rects[w] && e.Candidate.Rects[w] != keep.Rects[w]) { extraMove = true; break; }
+                    if (extraMove) continue;
+                    if (count == finalists.Length) { count++; break; }
+                    included |= i == selected;
+                    finalists[count++] = i;
+                }
+                continuationCandidates = count;
+                continuationStatus = count > finalists.Length ? "multi-budget-exceeded" : !included ? "multi-leader-ineligible" : "multi-switch";
+                if (included && count > 1 && count <= finalists.Length)
+                {
+                    int current = switchCoverage(leader), bestCoverage = 0, winner = selected;
+                    foreach (int i in finalists[..count])
+                    {
+                        if (i == selected) continue;
+                        int mask = switchCoverage(_entries[i].Candidate);
+                        if (mask == current || (mask & current) != current) continue;
+                        int bits = System.Numerics.BitOperations.PopCount((uint)mask);
+                        if (bits > bestCoverage || bits == bestCoverage && _entries[i].Rank < _entries[winner].Rank)
+                            (winner, bestCoverage) = (i, bits);
+                    }
+                    selected = winner;
                 }
             }
 

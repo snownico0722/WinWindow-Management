@@ -47,6 +47,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
         {
             string[] names = info.Type == typeof(WindowSnapshot)
                 ? ["LocalRoot", "IsTransientMenu", "IsPassiveBrowserTool", "NativeUtility", "HasCaption", "IndependentFrame"]
+                : info.Type == typeof(LayoutScene) ? ["SessionSize"]
                 : info.Type == typeof(TaskLayoutContext)
                     ? ["InstanceUses", "AppKeys", "SolverRatings", "ShadowAxes", "ShadowTime", "AllowGestureAssist",
                         "VideoFits", "OriginSide", "IsWorkspaceObservation", "VerifiedTaskRepeat", "VerifiedTaskMembers",
@@ -60,6 +61,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                 var json = info.CreateJsonPropertyInfo(property.PropertyType, name);
                 json.Get = property.GetValue;
                 json.Set = property.SetValue;
+                if (name == "SessionSize") json.ShouldSerialize = (_, value) => value is int size && size > 0;
                 if (name == "HandoffScorePeer") json.ShouldSerialize = (_, value) => value is nint peer && peer != 0;
                 if (name.StartsWith("Mouse", StringComparison.Ordinal) || name is "BehaviorHints" or "ReturnAnchors") json.ShouldSerialize = (_, value) => value != null;
                 info.Properties.Add(json);

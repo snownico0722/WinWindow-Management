@@ -228,14 +228,20 @@ internal sealed class WindowBehaviorDiscovery
                     ? tick - edge.Tick >= 1000 ? 's' : 'r' : '?');
                 return null;
             }
+            // 交接后短暂出现第二个源窗也会让离场归因失效。与执行路径一样，本次不再恢复。
+            if (!SameApp(edge.Source, edge.Target) &&
+                windows.Any(w => SameApp(w, edge.Source) && (w.Id != edge.Source.Id || !w.Independent)))
+            {
+                Count(edge, '?');
+                return null;
+            }
             if (Present(edge.Source))
             {
                 if (tick - edge.Tick < 30_000) return edge;
                 Count(edge, 'k');
             }
             else if (tick - edge.Tick <= 30_000 && !automaticDepartures.Contains(edge.Source.Id) &&
-                departures.TryGetValue(edge.Source.Id, out var departure) && departure != BehaviorDeparture.Hidden &&
-                (SameApp(edge.Source, edge.Target) || !windows.Any(w => SameApp(w, edge.Source))))
+                departures.TryGetValue(edge.Source.Id, out var departure) && departure != BehaviorDeparture.Hidden)
                 _pending.Add(new(edge, departure == BehaviorDeparture.Closed ? WindowBehaviorAction.Close : WindowBehaviorAction.Minimize, tick));
             else Count(edge, '?');
             return null;

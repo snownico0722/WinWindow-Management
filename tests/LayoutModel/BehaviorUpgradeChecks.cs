@@ -26,6 +26,13 @@ internal static class BehaviorUpgradeChecks
         var ab = new WindowBehaviorRule("learned-ab", "forward", a.App, [b.App]);
         var ba = new WindowBehaviorRule("learned-ba", "return", b.App, [a.App]);
         Start(b);
+        Tick(2100, [back, back with { Id = 31 }, b]);
+        Tick(2600, [back, b]);
+        Tick(3200, [b], BehaviorDeparture.Minimized);
+        check(Tick(13300, [b]).Count == 0 && observed.Evidence(ab) is { Unknown: 1, Recent: "" },
+            "a second source during the handoff invalidates the entire dismissal sample");
+        observed.History.Clear();
+        Start(b);
         Tick(3200, [b], BehaviorDeparture.Minimized, auto: true);
         check(Tick(13300, [b]).Count == 0 && observed.Evidence(ab) is { Unknown: 1, Recent: "" },
             "automatic cleanup cannot teach itself or consume a valid opportunity");

@@ -31,7 +31,8 @@ internal static partial class IntentLayoutPlanner
     {
         if (context.DisableContinuation || group.Length is < 3 or > 4 || goals == null ||
             context.Decision.Occasion != LayoutOccasion.Switch || context.GeometryOnlyWindow != 0 ||
-            context.Scene?.Settings != null || context.Scene?.References.Length > 0 ||
+            // 本机画像只调整权重。学成画像后仍要检查切回，用户导入的场景继续优先。
+            context.Scene?.Settings is { SessionSize: 0 } || context.Scene?.References.Length > 0 ||
             context.Focus is not { Evidence: "recent-switch-pair", Switches: >= 2 } focus ||
             !group[0].Window.IsForeground || group[0].Window.Handle != focus.Main ||
             group.Any(w => w.Window.Owner != 0 || w.Window.IsTopmost || MeasuredContent(w.Window, context) != null) ||

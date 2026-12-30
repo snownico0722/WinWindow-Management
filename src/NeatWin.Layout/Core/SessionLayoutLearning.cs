@@ -84,11 +84,14 @@ internal sealed class SessionLayoutLearning
             members.Any(id => !desktop.TryGetValue(id, out var w) || w.Topmost || w.OwnerId != 0 || w.WorkArea != front.WorkArea)) return;
 
         // 整组核对，不能只看被纠正的那扇窗。漏提、应用拒绝、视频后处理改写、层序和局外变化一律放弃。
-        foreach (var old in run.Before.Windows)
+        // 两帧都按层序采集。依次核对即可，不必为每扇窗再搜索整个桌面。
+        for (int i = 0; i < actual.Windows.Length; i++)
         {
-            var now = actual.Windows.FirstOrDefault(w => w.Id == old.Id);
-            if (now == null || now.WorkArea != old.WorkArea || now.Dpi != old.Dpi || now.ZOrder != old.ZOrder ||
-                now.Topmost != old.Topmost || now.Manageable != old.Manageable || now.LocalSurface != old.LocalSurface) return;
+            var old = run.Before.Windows[i];
+            var now = actual.Windows[i];
+            if (now.Id != old.Id || now.WorkArea != old.WorkArea || now.Dpi != old.Dpi || now.ZOrder != old.ZOrder ||
+                now.OwnerId != old.OwnerId || now.Topmost != old.Topmost || now.Manageable != old.Manageable ||
+                now.LocalSurface != old.LocalSurface) return;
             var submitted = run.Targets.FirstOrDefault(t => t.Id == old.Id);
             if (submitted == null ? old.Rect != now.Rect :
                 !WindowStateRules.Near(submitted.Target, now.Rect) || WindowStateRules.Near(old.Rect, now.Rect)) return;
@@ -148,14 +151,15 @@ internal sealed class SessionLayoutLearning
     internal void Learn(Trial? trial, WindowAdjustmentObservation edit, HabitAxes eligible)
     {
         if (trial == null || trial.Epoch != _epoch || trial.Main != edit.WindowId) return;
+        // 过期后才开始的拖动和原地松手都不属于对本轮结果的纠正。
+        if (edit.StartContext is not { } start || (start.Time - trial.Verified).TotalSeconds is < 0 or > 30 ||
+            WindowStateRules.Near(edit.Start, edit.End)) return;
         Corrections++;
-        if (edit.Outcome != "stable" ||
-            edit.StartContext is not { Truncated: false } start || edit.SettledContext is not { Truncated: false } settled ||
-            (start.Time - trial.Verified).TotalSeconds is < 0 or > 30 || edit.StartWorkArea != trial.Area ||
+        if (edit.Outcome != "stable" || start.Truncated || edit.SettledContext is not { Truncated: false } settled ||
+            edit.StartWorkArea != trial.Area ||
             edit.WorkArea != trial.Area || edit.Dpi != trial.Dpi || !WindowStateRules.Near(edit.Start, trial.Applied) ||
             !start.Windows.Any(w => w.Id == trial.Main && w.Foreground && w.Rect == edit.Start) ||
-            !settled.Windows.Any(w => w.Id == trial.Main && WindowStateRules.Near(w.Rect, edit.End)) ||
-            WindowStateRules.Near(edit.Start, edit.End)) return;
+            !settled.Windows.Any(w => w.Id == trial.Main && WindowStateRules.Near(w.Rect, edit.End))) return;
         // 期间另开或移动了独立窗口，补摆就可能是在解决新问题。主窗位置相同仍不足以归因。
         bool SameDesktop(WorkspaceFrame frame)
         {
@@ -164,7 +168,7 @@ internal sealed class SessionLayoutLearning
             {
                 if (!w.Manageable || w.LocalSurface) continue;
                 if (!trial.Desktop.TryGetValue(w.Id, out var prior) || w.Dpi != prior.Dpi || w.WorkArea != prior.WorkArea ||
-                    w.Topmost != prior.Topmost || w.Id != trial.Main && !WindowStateRules.Near(prior.Rect, w.Rect)) return false;
+                    w.OwnerId != prior.OwnerId || w.Topmost != prior.Topmost || w.Id != trial.Main && !WindowStateRules.Near(prior.Rect, w.Rect)) return false;
                 visible++;
             }
             // 手动接手搭档允许把它带到前台，其他窗口的相对次序仍应一致。
@@ -209,7 +213,7 @@ internal sealed class SessionLayoutLearning
             }
         }
 
-        var result = trial.FitGroup is { } fitGroup ? _fit.Compare(trial.Event, settled.Time, fitGroup, trial.Main, edit.End) : FitOutcome.Excluded;
+        var result = trial.FitGroup is { } fitGroup ? _fit.Compare(trial.Event, settled.Time, fitGroup, trial.Main, edit.End, edit.Start) : FitOutcome.Excluded;
         if (result != FitOutcome.Excluded) Comparable++;
         if (result == FitOutcome.SameChoice) SameChoice++;
         if (result == FitOutcome.Unmatched) Unmatched++;

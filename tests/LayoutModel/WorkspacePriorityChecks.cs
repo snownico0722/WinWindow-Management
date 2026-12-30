@@ -50,6 +50,17 @@ internal static class WorkspacePriorityChecks
         check(coverage(new("clear",spaced,[0,1,2])) == 0x77 && coverage(new("crowded",crowded,[0,1,2])) != 0x77 &&
             IntentLayoutPlanner.SwitchCoverage(three,goals,area,[], switchContext with { DisableContinuation = true }) == null,
             "multi-window tie comparison checks continuous reading before and after the learned switch");
+        var pricing = new LayoutScene("session-ongoing-3", "workspace", Weights:new(Intervention:1.2),
+            WorkspaceEvent:"ongoing") { SessionSize = 3 };
+        var captured = RecordedLayoutInput.Capture(LayoutRoute.Smart, new(), null, three.Select(v => v.Window).ToArray(),
+            three, switchContext with { Rules = new(Version:9, Scenes:[pricing]) });
+        var replayed = System.Text.Json.JsonSerializer.Deserialize<RecordedLayoutInput>(
+            System.Text.Json.JsonSerializer.Serialize(captured))!.Context!;
+        var local = replayed.Rules!.Scenes!.Single();
+        check(local.SessionSize == 3 &&
+            IntentLayoutPlanner.SwitchCoverage(three,goals,area,[], replayed with { Scene = new(local,1,[]) }) != null &&
+            IntentLayoutPlanner.SwitchCoverage(three,goals,area,[], switchContext with { Scene = new(pricing with { SessionSize = 0 },1,[]) }) == null,
+            "locally priced switches still check the peer during replay while imported scenes retain priority");
         var habit = new CompanionReturn();
         var home = Window(1, new(460, 60, 1020, 850));
         var adjusted = Window(1, new(80, 60, 1020, 850));
@@ -101,6 +112,14 @@ internal static class WorkspacePriorityChecks
             check(LayoutDispatch.Create(LayoutRoute.Smart, [Visible(adjusted),Visible(block)], new(), null,
                 [adjusted,block], request).Moves.Count == 0, "a new occupant vetoes the return at solve time");
         }
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_470_000, _ => 30, TypeOf);
+        habit.FinishRequest([adjusted with { IsForeground = false },spare with { IsForeground = true }], _ => 30);
+        check(habit.Depart(adjusted, 10, [adjusted], 1_478_000) == null,
+            "an ineligible departure cannot be replayed on a later unrelated removal");
+        habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_480_000, _ => 30, TypeOf);
+        habit.FinishRequest([adjusted,peer], _ => 31);
+        check(habit.Depart(adjusted, 10, [adjusted], 1_488_000) == null,
+            "reusing the tool handle cannot transfer a pending episode to a different instance");
         habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_500_000, _ => 30, TypeOf);
         check(habit.Depart(adjusted, 11, [adjusted], 1_506_000) == null, "a replaced foreground cannot inherit the current episode");
         habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], 1_520_000, _ => 30, w => w.Handle == 1 ? "reader" : "different");
@@ -112,21 +131,30 @@ internal static class WorkspacePriorityChecks
         check(habit.Depart(adjusted, 10, [adjusted], 7_206_000) == null, "old evidence decays before eviction");
         check(CompanionReturn.Safe(adjusted, usableEdge, [adjusted]) &&
             !CompanionReturn.Safe(adjusted, usableEdge with { X = -1190 }, [adjusted]), "only usable outer edges can be homes");
-        // 重建近期证据，刚确认执行就被手动撤回，后续同类操作必须重新积累。
-        habit.Clear();
-        for (int i = 0; i < 4; i++)
+        // 上面最后一轮依靠衰减拒绝执行。下一组仍用同一搭配，分别验证手动回拖和工具栏撤销。
+        foreach (bool explicitUndo in new[] { false, true })
         {
-            int tick = 20_000 * i;
-            habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], tick, _ => 20, TypeOf);
-            var restore = habit.Depart(adjusted, 10, [adjusted], tick+6000);
-            if (i < 2)
-                habit.Manual(home, 10, adjusted.VisualRect, [home], tick+7000, _ => 20, TypeOf);
-            else if (i == 2)
+            habit.Clear();
+            for (int i = 0; i < 4; i++)
             {
-                check(restore == home.VisualRect, "the third opportunity can return");
-                habit.Manual(adjusted, 10, home.VisualRect, [adjusted], tick+7500, _ => 20, TypeOf);
+                int tick = 20_000 * i;
+                habit.Manual(adjusted, 10, home.VisualRect, [adjusted,peer], tick, _ => 20, TypeOf);
+                var restore = habit.Depart(adjusted, 10, [adjusted], tick+6000);
+                if (i < 2)
+                    habit.Manual(home, 10, adjusted.VisualRect, [home], tick+7000, _ => 20, TypeOf);
+                else if (i == 2)
+                {
+                    check(restore == home.VisualRect, "the third opportunity can return");
+                    if (explicitUndo)
+                    {
+                        habit.Submitted("return");
+                        habit.Manual(unrelated with { IsForeground = true }, 25, new(500,940,500,130), [unrelated], tick+7000, _ => 25);
+                        habit.Undo("return");
+                    }
+                    else habit.Manual(adjusted, 10, home.VisualRect, [adjusted], tick+7500, _ => 20, TypeOf);
+                }
+                else check(restore == null, "immediately undoing an automatic return retires only the matching habit");
             }
-            else check(restore == null, "immediately undoing an automatic return retires only the matching habit");
         }
         var edgeHome = adjusted.VisualRect with { X = -48 };
         var edgeRequest = restoreContext with { Profile = new(AdaptiveEdges:true), Displays = [new(1,area,area)],
