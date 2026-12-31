@@ -349,7 +349,8 @@ internal sealed class AutoTidyManager : IDisposable
                     }
                     else if (input.Kind != "left-up") ResetPointerApproach();
                 }
-                if (source.Restore && _restorePointer && !queued.Injected && input.Kind == "left-down") RestorePointer?.Invoke(input);
+                if (source.Restore && _restorePointer && !queued.Injected && input.Kind is "left-down" or "left-up")
+                    RestorePointer?.Invoke(input);
                 // 观察期间切换开关时，已排队的输入不能进入新开的记录或学习链。
                 bool attention = source.Attention && _trackTaskInput;
                 if (!attention && !(source.Trace && _tracePointer)) return 0;

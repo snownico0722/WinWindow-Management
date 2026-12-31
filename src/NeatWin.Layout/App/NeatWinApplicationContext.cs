@@ -234,13 +234,15 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 if (_verticalFillManager.Complete(gesture) is { } restored)
                 {
                     // 原生拖动期间改变的高度属于系统。不要把它教成用户偏好，也不要用同一笔松手再次排版。
-                    _journal.ObserveFollowup("vertical-restore", gesture.WindowHandle, new { gesture.StartRect, gesture.EndRect, Target = restored }, gesture.ReleasedTick);
+                    _journal.ObserveFollowup("vertical-restore", gesture.WindowHandle,
+                        new { gesture.StartRect, gesture.EndRect, restored.Target, restored.Cause }, gesture.ReleasedTick);
+                    _taskSession.ConsumeGesture(gesture.WindowHandle);
                     _videoBlackBarDetector.Forget(gesture.WindowHandle);
                     _gesturePreview.Clear();
                     _solverFeedback.Clear();
                     _workspaceMonitor.CancelLocalGesture();
                     if (releasedDesktop.FirstOrDefault(w => w.Handle == gesture.WindowHandle && w.ProcessId == gesture.ProcessId) is { } source)
-                        _workspaceMonitor.ApplicationRequested(releasedDesktop, new([new(source, restored)], [], []));
+                        _workspaceMonitor.ApplicationRequested(releasedDesktop, new([new(source, restored.Target)], [], []));
                     return;
                 }
                 _journal.ObserveFollowup("manual-release", gesture.WindowHandle, new { gesture.Kind, gesture.ProcessId,
@@ -1052,7 +1054,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             if (videoHint != null && plan.FirstOrDefault(m => m.Window.Handle == videoHint.WindowHandle &&
                 (m.TargetVisualRect.Width != m.Window.VisualRect.Width || m.TargetVisualRect.Height != m.Window.VisualRect.Height)) is { } videoMove)
                 _videoBlackBarDetector.RecordApplied(videoMove);
-            _verticalFillManager.Track(plan, _smartBehaviorOptions.PreferReversibleVerticalFill);
+            _verticalFillManager.Track(plan, _smartBehaviorOptions.PreferReversibleVerticalFill, trigger);
             var layerOrders = detailed.Layers;
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;

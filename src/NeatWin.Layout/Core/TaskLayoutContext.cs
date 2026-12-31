@@ -427,9 +427,17 @@ public sealed class TaskLayoutSession
 
     public void Gesture(ManualWindowGesture gesture, DateTimeOffset now)
     {
-        _gesture = gesture; _gestureTime = now; _assistedGestureFrame = null; _verified = null;
+        ConsumeGesture(gesture.WindowHandle);
+        _gesture = gesture;
+        _gestureTime = now;
+    }
+
+    // 系统已在拖动中恢复高度时也要结束上一笔手势，但不再生成一次松手辅助。
+    internal void ConsumeGesture(nint handle)
+    {
+        _gesture = null; _assistedGestureFrame = null; _verified = null;
         CancelVerification();
-        _settledTasks.RemoveAll(task => task.Members.Any(p => p.Window.Handle == gesture.WindowHandle));
+        _settledTasks.RemoveAll(task => task.Members.Any(p => p.Window.Handle == handle));
         // A follow-up may be a task change, not rejection.
         _pendingGroups = [];
     }

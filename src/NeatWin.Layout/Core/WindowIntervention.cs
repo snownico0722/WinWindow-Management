@@ -1,37 +1,39 @@
 namespace NeatWin.Core;
 
 // 每个轴只保留本轮连续干预的起点和最近一次提交值。回到起点或被人接管就结束这一轴。
-internal readonly record struct InterventionAxis(int Before, int Applied)
+internal readonly record struct InterventionAxis(int Before, int Applied, string? Cause = null)
 {
-    internal static InterventionAxis? Follow(InterventionAxis? previous, int from, int to, bool manual)
+    internal static InterventionAxis? Follow(InterventionAxis? previous, int from, int to, bool manual, string? cause)
     {
         // 应用自行改动或拒绝上次提交时，旧起点失效。未碰的轴继续沿用。
         if (previous?.Applied != from) previous = null;
         if (from == to) return previous;
         if (manual) return null;
         int origin = previous?.Before ?? from;
-        return origin == to ? null : new(origin, to);
+        return origin == to ? null : new(origin, to, cause);
     }
 }
 
 internal readonly record struct WindowIntervention(InterventionAxis? X, InterventionAxis? Y,
     InterventionAxis? Width, InterventionAxis? Height)
 {
-    internal WindowIntervention Follow(RectI from, RectI to, bool manual = false) => new(
-        InterventionAxis.Follow(X, from.X, to.X, manual),
-        InterventionAxis.Follow(Y, from.Y, to.Y, manual),
-        InterventionAxis.Follow(Width, from.Width, to.Width, manual),
-        InterventionAxis.Follow(Height, from.Height, to.Height, manual));
+    internal WindowIntervention Follow(RectI from, RectI to, bool manual = false, string? cause = null) => new(
+        InterventionAxis.Follow(X, from.X, to.X, manual, cause),
+        InterventionAxis.Follow(Y, from.Y, to.Y, manual, cause),
+        InterventionAxis.Follow(Width, from.Width, to.Width, manual, cause),
+        InterventionAxis.Follow(Height, from.Height, to.Height, manual, cause));
 
     internal static bool FullHeight(RectI rect, RectI area) =>
         Math.Abs(rect.Top - area.Top) <= 1 && Math.Abs(rect.Bottom - area.Bottom) <= 1;
 
-    internal bool CanDetach(RectI rect, RectI area) => Height is { } h && h.Applied == rect.Height &&
-        h.Before > 0 && h.Before < area.Height - 1 && FullHeight(rect, area);
+    // 授权时必须真的填满。已确认过的全高窗可以带着横移留下的少量纵向偏差继续移动。
+    internal bool CanDetach(RectI rect, RectI area, uint dpi) => Height is { } h && h.Applied == rect.Height &&
+        h.Before > 0 && h.Before < area.Height - 1 && Math.Abs(rect.Height - area.Height) <= 2 &&
+        Math.Abs(rect.Top - area.Top) <= 44 * dpi / 96d;
 
     internal RectI? Detach(RectI start, RectI current, RectI area, uint dpi, PointI press, PointI pointer)
     {
-        if (Height is not { } h || start.IsEmpty || area.IsEmpty || !CanDetach(start, area) ||
+        if (Height is not { } h || start.IsEmpty || area.IsEmpty || !CanDetach(start, area, dpi) ||
             current.Width != start.Width || current.Height != start.Height) return null;
 
         // 横移时容忍手腕下沉。斜向拖动只要明显脱离顶边也能恢复，长距离横移不无限抬高门槛。

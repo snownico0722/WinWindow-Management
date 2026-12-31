@@ -64,12 +64,16 @@ public sealed class ReviewFixTests
         axes = axes.Follow(full, manual, manual:true);
         Assert.Null(axes.X);
         Assert.Null(axes.Width);
-        Assert.True(axes.CanDetach(manual, Area));
+        Assert.True(axes.CanDetach(manual, Area, 120));
+        var drifted = manual with { Y = 5 };
+        var afterMove = axes.Follow(manual, drifted, manual:true);
+        Assert.True(afterMove.CanDetach(drifted, Area, 120));
+        Assert.False(afterMove.CanDetach(drifted with { Y = 200 }, Area, 120));
         var resized = manual with { Height = 1330 };
         Assert.Null(axes.Follow(manual, resized, manual:true).Height);
         Assert.Null(axes.Follow(resized, resized).Height);
         Assert.Null(axes.Follow(manual, home).Height);
-        Assert.False(default(WindowIntervention).Follow(full, manual).CanDetach(manual, Area));
+        Assert.False(default(WindowIntervention).Follow(full, manual).CanDetach(manual, Area, 120));
     }
 
     [Theory]
@@ -109,6 +113,13 @@ public sealed class ReviewFixTests
         Assert.Equal(w.VisualRect, Target(w, Plan(replay, w)));
         Assert.Equal(full, Target(w, Plan(replay with { ExplicitArrange = true }, w)));
         Assert.Equal(full, Target(w, Plan(replay with { DetachedHeights = [2] }, w)));
+
+        var session = new TaskLayoutSession();
+        var now = DateTimeOffset.UtcNow;
+        session.Gesture(new(w.Handle, full, w.VisualRect, Area, ManualGestureKind.Move, [], 110, 0), now);
+        Assert.Equal(w.Handle, session.Capture([w], new(), [], null, now).GestureAnchor);
+        session.ConsumeGesture(w.Handle);
+        Assert.Null(session.Capture([w], new(), [], null, now).RecentGesture);
     }
 
     [Fact]

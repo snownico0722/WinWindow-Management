@@ -15,7 +15,7 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
     private readonly Func<nint, bool> _preserveTextView;
     private readonly Dictionary<nint, Entry> _entries = [];
     private Press? _press;
-    private RectI? _submitted;
+    private bool _submitted;
     private long _lastDeadline;
 
     internal ReversibleVerticalFillManager(AutoTidyManager input, Func<nint, bool> preserveTextView, Func<bool>? leftHeld = null)
@@ -27,7 +27,7 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
         input.GestureProgress += Progress;
     }
 
-    internal void Track(IReadOnlyList<TidyMove> plan, bool enabled)
+    internal void Track(IReadOnlyList<TidyMove> plan, bool enabled, string? cause = null)
     {
         if (!enabled) { Clear(); return; }
         if (plan.Count == 0) return;
@@ -37,10 +37,11 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
             var target = move.TargetVisualRect;
             var old = _entries.GetValueOrDefault(w.Handle);
             if (old != null && !WindowStateRules.Matches(old.Window, w, w.VisualRect)) old = null;
-            var axes = (old?.Axes ?? default).Follow(w.VisualRect, target);
+            var axes = (old?.Axes ?? default).Follow(w.VisualRect, target, cause: cause);
             // 后续只调宽或横移时，保留第一次填满之前的高度。用户自己铺满的窗口没有恢复许可。
             var identity = w.IsResizable && w.IsManageable && !w.IsTopmost && w.Owner == 0 &&
-                axes.CanDetach(target, w.WorkArea)
+                (old?.Identity != null || WindowIntervention.FullHeight(target, w.WorkArea)) &&
+                axes.CanDetach(target, w.WorkArea, w.Dpi)
                 ? old?.Identity ?? WindowManager.RestoreIdentity(w.Handle, w.ProcessId) : null;
             if (old == null && _entries.Count >= 128) _entries.Remove(_entries.Keys.First());
             _entries[w.Handle] = new(w, target, axes, identity,
@@ -51,7 +52,7 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
 
     internal void Retire(nint handle)
     {
-        if (_press?.Entry.Window.Handle == handle) { _press = null; _submitted = null; }
+        if (_press?.Entry.Window.Handle == handle) { _press = null; _submitted = false; }
         if (_entries.Remove(handle)) UpdatePointer();
     }
 
@@ -59,7 +60,7 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
     {
         _entries.Clear();
         _press = null;
-        _submitted = null;
+        _submitted = false;
         _lastDeadline = 0;
         _input.SetRestorePointer(false);
     }
@@ -85,12 +86,16 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
         return held?.ToArray();
     }
 
-    private void OnPress(PointerObservation input) => _ = PointerChangedAsync(input);
+    private void OnPress(PointerObservation input)
+    {
+        // 普通单击没有移动结束事件。松开就作废，不能让随后的键盘移动借用旧鼠标按下。
+        if (input.Kind != "left-up" || !_input.IsGestureInProgress) _ = PointerChangedAsync(input);
+    }
 
     internal Task PointerChangedAsync(PointerObservation input)
     {
         _press = null;
-        _submitted = null;
+        _submitted = false;
         if (input.Kind != "left-down" || !_entries.TryGetValue(input.Target, out var entry) ||
             entry.Identity == null || input.TargetPid != entry.Window.ProcessId) return Task.CompletedTask;
         // 只预查标题栏。迟到的跨进程结果没有回调，不能在点击、双击或松手之后自行搬窗。
@@ -102,19 +107,19 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
 
     internal void Progress(ManualWindowGesture gesture)
     {
-        if (_submitted == null && _press != null && _leftHeld())
-            _submitted = TryRestore(gesture, moving: true);
+        if (!_submitted && _press != null && _leftHeld())
+            _submitted = TryRestore(gesture, moving: true).HasValue;
     }
 
     // 快拖可能没有中间采样。某些应用还会在原生移动循环结束时重新写回全高，只在真实松手落点补一次。
-    internal RectI? Complete(ManualWindowGesture gesture)
+    internal (RectI Target, string? Cause)? Complete(ManualWindowGesture gesture)
     {
         var hwnd = gesture.WindowHandle;
-        bool assisted = _submitted != null && _press?.Entry.Window.Handle == hwnd;
+        bool assisted = _submitted && _press?.Entry.Window.Handle == hwnd;
         var restored = !assisted || gesture.EndRect.Height == gesture.StartRect.Height
             ? TryRestore(gesture, moving: false) : null;
         _press = null;
-        _submitted = null;
+        _submitted = false;
         if (!_entries.TryGetValue(hwnd, out var entry)) return null;
         if (entry.Window.ProcessId != gesture.ProcessId || entry.Window.WorkArea != gesture.WorkArea)
         {
@@ -128,9 +133,9 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
         if (entry.Identity != null && end.Height != gesture.StartRect.Height && !WindowIntervention.FullHeight(end, gesture.WorkArea))
             _lastDeadline = until = Environment.TickCount64 + TaskLayoutSession.GestureLifetimeMilliseconds;
         _entries[hwnd] = entry with { Axes = axes, Last = end, DetachedUntil = until,
-            Identity = axes.CanDetach(end, gesture.WorkArea) ? entry.Identity : null };
+            Identity = axes.CanDetach(end, gesture.WorkArea, entry.Window.Dpi) ? entry.Identity : null };
         UpdatePointer();
-        return assisted ? end : restored;
+        return assisted || restored.HasValue ? (end, entry.Axes.Height?.Cause) : null;
     }
 
     private RectI? TryRestore(ManualWindowGesture gesture, bool moving)
@@ -150,16 +155,17 @@ internal sealed class ReversibleVerticalFillManager : IDisposable
                 gesture.PointerSamples[^1].Point) is not { } target || _preserveTextView(hwnd)) return null;
 
         // 阻止跨实例、跨工作区及改变窗口样式后的旧许可。提交只改高度，连水平出屏的位置也原样保留。
-        if (entry.Identity == null || WindowManager.RestoreIdentity(hwnd, w.ProcessId) != entry.Identity ||
+        if (!WindowManager.TryGetVisualRect(hwnd, out var current) || current != gesture.EndRect ||
             NativeMethods.GetDpiForWindow(hwnd) != w.Dpi || AutoTidyManager.GetWorkArea(hwnd) != w.WorkArea ||
             NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MonitorDefaultToNearest) != w.MonitorHandle ||
-            NativeMethods.GetWindow(hwnd, NativeMethods.GwOwner) != 0 || WindowManager.IsMaximized(hwnd) ||
+            WindowManager.VisibleOwner(hwnd) != 0 || WindowManager.IsMaximized(hwnd) ||
             NativeMethods.IsIconic(hwnd) || !NativeMethods.IsWindowVisible(hwnd) ||
             (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlStyle).ToInt64() & NativeMethods.WsThickFrame) == 0 ||
             (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlExStyle).ToInt64() &
                 (NativeMethods.WsExTopmost | NativeMethods.WsExTransparent)) != 0 ||
-            !WindowManager.TryGetRect(hwnd, out var outer) || !WindowManager.TryGetVisualRect(hwnd, out var current) ||
-            current != gesture.EndRect || NativeMethods.GetForegroundWindow() != hwnd || _leftHeld() != moving) return null;
+            !NativeMethods.IsWindowEnabled(hwnd) || !WindowManager.TryGetRect(hwnd, out var outer) ||
+            entry.Identity == null || WindowManager.RestoreIdentity(hwnd, w.ProcessId) != entry.Identity ||
+            NativeMethods.GetForegroundWindow() != hwnd || _leftHeld() != moving) return null;
         AutomationGuard.Mark(hwnd);
         return NativeMethods.SetWindowPos(hwnd, nint.Zero, 0, 0, outer.Width, outer.Height - current.Height + target.Height,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoZOrder | NativeMethods.SwpNoActivate |

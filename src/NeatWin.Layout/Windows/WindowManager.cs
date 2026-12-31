@@ -469,7 +469,7 @@ public sealed partial class WindowManager
         return WindowClassification.IsSystemSurface(className.ToString());
     }
 
-    private static nint VisibleOwner(nint hwnd)
+    internal static nint VisibleOwner(nint hwnd)
     {
         var owner = NativeMethods.GetWindow(hwnd, NativeMethods.GwOwner);
         return owner != 0 && NativeMethods.IsWindowVisible(owner) &&

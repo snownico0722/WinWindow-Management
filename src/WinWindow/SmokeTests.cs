@@ -123,7 +123,7 @@ internal static class SmokeTests
         await WaitAsync("native restore fixture fills the work area", () => At(full));
         Native.SetForegroundWindow(fixture.Handle);
         await WaitAsync("title restore fixture has real foreground", () => Native.GetForegroundWindow() == fixture.Handle);
-        restore.Track([move], true);
+        restore.Track([move], true, "fill");
         var title = new PointI(full.Left + full.Width / 2, full.Top + (int)Math.Round(15 * fixture.Dpi / 96d));
         var press = new PointerObservation("left-down", fixture.Handle, fixture.ProcessId, fixture.Handle, fixture.Handle,
             title, null, Environment.TickCount64);
@@ -131,6 +131,7 @@ internal static class SmokeTests
         held = true;
         await restore.PointerChangedAsync(press);
         Assert(At(full), "holding the title alone does not restore");
+        await restore.PointerChangedAsync(press with { Kind = "left-up" });
         async Task MoveTo(RectI rect)
         {
             var before = windows.Capture().Single(w => w.Handle == fixture.Handle);
@@ -145,14 +146,23 @@ internal static class SmokeTests
                 [new(grip, 0), new(cursor, 100)], 100, 0, released ? now : null) { ProcessId = fixture.ProcessId };
         }
 
-        var side = full with { X = full.X + 28 };
+        var unarmed = full with { Y = full.Y + 46 };
+        await MoveTo(unarmed);
+        held = false;
+        Assert(restore.Complete(Drag(full, unarmed, title, true)) == null && At(unarmed),
+            "a released title click cannot authorize a later unrelated movement");
+        await MoveTo(full);
+        restore.Track([move], true, "fill");
+        held = true;
+        await restore.PointerChangedAsync(press with { Tick = Environment.TickCount64 - 100 });
+        var side = full with { X = full.X + 28, Y = full.Y + 4 };
         await MoveTo(side);
         held = false;
         Assert(restore.Complete(Drag(full, side, title, true)) == null && At(side), "horizontal move keeps full height");
         var wider = side with { Width = side.Width + 36 };
         var resize = new TidyMove(windows.Capture().Single(w => w.Handle == fixture.Handle), wider);
         windows.Apply([resize]);
-        restore.Track([resize], true);
+        restore.Track([resize], true, "width");
         await WaitAsync("filled window gets a new width", () => At(wider));
 
         var down = wider with { Y = wider.Y + 64 };
@@ -164,6 +174,7 @@ internal static class SmokeTests
             if (!duringMove)
             {
                 var before = windows.Capture().Single(w => w.Handle == fixture.Handle);
+                wider = wider with { Y = full.Y };
                 await MoveTo(wider);
                 restore.Track([new(before, wider)], true);
             }
@@ -178,7 +189,8 @@ internal static class SmokeTests
             }
             held = false;
             var result = restore.Complete(Drag(wider, duringMove ? expected : down, title, true));
-            Assert(result == expected, "a downward move restores only height, including fast release");
+            Assert(result?.Target == expected && result?.Cause == (duringMove ? "fill" : null),
+                "a downward move restores only height, including fast release");
             await WaitAsync("downward move restored", () => At(expected));
             Assert(restore.Detached(windows.Capture(), Environment.TickCount64)?.Contains(fixture.Handle) == true,
                 "a verified detached window resists immediate refill");
