@@ -135,6 +135,9 @@ public sealed record TaskLayoutContext(TaskLayoutProfile? Profile = null, TaskDi
     internal IReadOnlyDictionary<nint, double[]>? InteractionCells { get; init; }
     internal IReadOnlyDictionary<nint, WindowBehaviorHint>? BehaviorHints { get; init; }
     internal IReadOnlyDictionary<nint, ReturnAnchor>? ReturnAnchors { get; init; }
+    internal nint[]? DetachedHeights { get; init; }
+    internal bool HoldsDetachedHeight(nint handle) => !ExplicitArrange && DetachedHeights?.Contains(handle) == true;
+
     // 在自动分组前冻结。候选和遮挡旁观者不得重新分走阅读预算。
     internal nint[]? LearningMembers { get; init; }
     internal HashSet<nint>? PriorityMembers { get; init; }

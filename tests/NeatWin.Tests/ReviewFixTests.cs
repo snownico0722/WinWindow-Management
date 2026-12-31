@@ -52,6 +52,66 @@ public sealed class ReviewFixTests
     }
 
     [Fact]
+    public void InterventionsKeepIndependentOriginsAndRespectManualTakeover()
+    {
+        var home = new RectI(360,180,1040,870);
+        var joint = new RectI(170,130,950,1020);
+        var full = new RectI(170,0,950,1380);
+        var axes = default(WindowIntervention).Follow(home, joint).Follow(joint, full);
+        Assert.Equal(new InterventionAxis(home.Height, full.Height), axes.Height);
+        Assert.Equal(new InterventionAxis(home.Y, 0), axes.Y);
+        var manual = full with { X = -80, Width = 1080 };
+        axes = axes.Follow(full, manual, manual:true);
+        Assert.Null(axes.X);
+        Assert.Null(axes.Width);
+        Assert.True(axes.CanDetach(manual, Area));
+        var resized = manual with { Height = 1330 };
+        Assert.Null(axes.Follow(manual, resized, manual:true).Height);
+        Assert.Null(axes.Follow(resized, resized).Height);
+        Assert.Null(axes.Follow(manual, home).Height);
+        Assert.False(default(WindowIntervention).Follow(full, manual).CanDetach(manual, Area));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 96, false)]
+    [InlineData(500, 17, 96, false)]
+    [InlineData(0, 15, 144, false)]
+    [InlineData(0, 32, 144, true)]
+    [InlineData(85, 52, 96, true)]
+    [InlineData(680, 92, 192, true)]
+    public void OnlyDeliberateDownwardDetachmentChangesHeight(int dx, int dy, int dpi, bool detach)
+    {
+        var home = new RectI(-60,90,1160,830);
+        var full = new RectI(-120,0,970,Area.Height);
+        var current = full with { X = full.X + dx, Y = dy };
+        var axes = default(WindowIntervention).Follow(home, full);
+        var grip = new PointI(425,20);
+        var pointer = new PointI(425 + dx, 20 + dy);
+        var restored = axes.Detach(full, current, Area, (uint)dpi, grip, pointer);
+        Assert.Equal(detach ? current with { Height = home.Height } : (RectI?)null, restored);
+        Assert.Null(axes.Detach(full, current with { Width = 940 }, Area, (uint)dpi, grip, pointer));
+        Assert.Null(axes.Detach(full, current, Area, (uint)dpi, grip, grip));
+    }
+
+    [Fact]
+    public void NearlyFullOriginsLeaveBoundedRoomAndReplayPreservesReleaseProtection()
+    {
+        var w = W(1, new(450,20,1000,1340));
+        var full = w.VisualRect with { Y = 0, Height = Area.Height };
+        var axes = default(WindowIntervention).Follow(w.VisualRect, full);
+        RectI Drop(int y) => axes.Detach(full, full with { Y = y }, Area, w.Dpi, new(600,25), new(600,y+25))!.Value;
+        Assert.True(Drop(86).Bottom < Area.Bottom);
+        Assert.True(Drop(780).Height >= Area.Height * .8);
+        var protectedContext = new TaskLayoutContext(PreferReversibleVerticalFill:true) { DetachedHeights = [w.Handle] };
+        var record = RecordedLayoutInput.Capture(LayoutRoute.Smart, new(), null, [w], [V(w)], protectedContext);
+        var replay = System.Text.Json.JsonSerializer.Deserialize<RecordedLayoutInput>(
+            System.Text.Json.JsonSerializer.Serialize(record))!.Context!;
+        Assert.Equal(w.VisualRect, Target(w, Plan(replay, w)));
+        Assert.Equal(full, Target(w, Plan(replay with { ExplicitArrange = true }, w)));
+        Assert.Equal(full, Target(w, Plan(replay with { DetachedHeights = [2] }, w)));
+    }
+
+    [Fact]
     public void DisabledFillDoesNotTurnNearFullHeightIntoAMandate()
     {
         var w = W(1, new(450, 20, 1000, 1340));

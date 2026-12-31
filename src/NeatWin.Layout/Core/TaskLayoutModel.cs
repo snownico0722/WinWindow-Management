@@ -217,6 +217,9 @@ internal static partial class IntentLayoutPlanner
             var window = windows[i].Window; var a = original[i]; var b = candidate.Rects[i];
             // 松手后的快照已经包含用户亲自改出的大小。普通自动候选不能再把铺满工作区的外框改成分栏。
             if (a != b && context.HoldsWorkAreaFrame(window)) return false;
+            // 其他候选也可能恰好给出全高。只保护刚脱离的高度，不封锁横移、改宽或显式整理。
+            if (a.Height != b.Height && context.HoldsDetachedHeight(window.Handle) &&
+                WindowIntervention.FullHeight(b, area)) return false;
             // 桌面还有第三扇窗时，搭档可能重新配对。没有入选搭档也不能让刚摆好的窗替另一组让路。
             if (GesturePlacement.FollowsPeerEdit(context, window.Handle) &&
                 (a != b || Array.IndexOf(candidate.Order, i) != i)) return false;

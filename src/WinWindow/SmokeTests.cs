@@ -127,15 +127,62 @@ internal static class SmokeTests
         var title = new PointI(full.Left + full.Width / 2, full.Top + (int)Math.Round(15 * fixture.Dpi / 96d));
         var press = new PointerObservation("left-down", fixture.Handle, fixture.ProcessId, fixture.Handle, fixture.Handle,
             title, null, Environment.TickCount64);
-        // 固定按键状态以免无人值守的测试移动真鼠标；命中测试、窗口线程、焦点与放置均走真实 Windows。
-        await restore.PointerChangedAsync(press);
-        Assert(At(full), "a released title press cannot apply its late restore");
+        // 只模拟按键和手势采样。焦点、标题命中、外框变化、异步提交和结果复核均走真实 Windows。
         held = true;
-        await restore.PointerChangedAsync(press with { Point = title with { Y = full.Top + full.Height / 2 } });
-        Assert(At(full), "client-area press leaves the native window filled");
         await restore.PointerChangedAsync(press);
-        await WaitAsync("held native title press restores the original size", () => windows.Capture().Any(w =>
-            w.Handle == fixture.Handle && w.VisualRect.Height == fixture.VisualRect.Height && w.VisualRect.Width == fixture.VisualRect.Width));
+        Assert(At(full), "holding the title alone does not restore");
+        async Task MoveTo(RectI rect)
+        {
+            var before = windows.Capture().Single(w => w.Handle == fixture.Handle);
+            windows.Apply([new(before, rect)]);
+            await WaitAsync("fixture follows simulated drag " + rect, () => At(rect));
+        }
+        ManualWindowGesture Drag(RectI from, RectI to, PointI grip, bool released)
+        {
+            long now = Environment.TickCount64;
+            var cursor = new PointI(grip.X + to.X - from.X, grip.Y + to.Y - from.Y);
+            return new(fixture.Handle, from, to, fixture.WorkArea, ManualGestureKind.Move,
+                [new(grip, 0), new(cursor, 100)], 100, 0, released ? now : null) { ProcessId = fixture.ProcessId };
+        }
+
+        var side = full with { X = full.X + 28 };
+        await MoveTo(side);
+        held = false;
+        Assert(restore.Complete(Drag(full, side, title, true)) == null && At(side), "horizontal move keeps full height");
+        var wider = side with { Width = side.Width + 36 };
+        var resize = new TidyMove(windows.Capture().Single(w => w.Handle == fixture.Handle), wider);
+        windows.Apply([resize]);
+        restore.Track([resize], true);
+        await WaitAsync("filled window gets a new width", () => At(wider));
+
+        var down = wider with { Y = wider.Y + 64 };
+        var body = title with { Y = wider.Top + wider.Height / 2 };
+        await restore.PointerChangedAsync(press with { Point = body, Tick = Environment.TickCount64 - 100 });
+        Assert(restore.Complete(Drag(wider, wider, body, true)) == null && At(wider), "client click leaves window filled");
+        foreach (bool duringMove in new[] { true, false })
+        {
+            if (!duringMove)
+            {
+                var before = windows.Capture().Single(w => w.Handle == fixture.Handle);
+                await MoveTo(wider);
+                restore.Track([new(before, wider)], true);
+            }
+            held = true;
+            await restore.PointerChangedAsync(press with { Tick = Environment.TickCount64 - 100 });
+            await MoveTo(down);
+            var expected = down with { Height = fixture.VisualRect.Height };
+            if (duringMove)
+            {
+                restore.Progress(Drag(wider, down, title, false));
+                await WaitAsync("restore during native movement preserves position and new width", () => At(expected));
+            }
+            held = false;
+            var result = restore.Complete(Drag(wider, duringMove ? expected : down, title, true));
+            Assert(result == expected, "a downward move restores only height, including fast release");
+            await WaitAsync("downward move restored", () => At(expected));
+            Assert(restore.Detached(windows.Capture(), Environment.TickCount64)?.Contains(fixture.Handle) == true,
+                "a verified detached window resists immediate refill");
+        }
         windows.ApplyLayout(new([new(windows.Capture().Single(w => w.Handle == fixture.Handle), fixture.VisualRect)], [], []));
         await WaitAsync("title restore fixture returns to its original bounds", () => At(fixture.VisualRect));
     }

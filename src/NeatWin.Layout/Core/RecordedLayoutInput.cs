@@ -53,7 +53,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                         "VideoFits", "OriginSide", "IsWorkspaceObservation", "VerifiedTaskRepeat", "VerifiedTaskMembers",
                         "FirstPlacementWindow", "LocalPlacementWindow", "StandardWorkspace", "ReadingInput", "WorkspaceCause",
                         "NavigationObservedAt", "ObservedChangeEvents", "OmittedChanges", "InteractionCells", "HandoffScorePeer",
-                        "MouseFeatures", "MousePhase", "MousePoint", "MouseProfile", "BehaviorHints", "ReturnAnchors"]
+                        "MouseFeatures", "MousePhase", "MousePoint", "MouseProfile", "BehaviorHints", "ReturnAnchors", "DetachedHeights"]
                     : [];
             foreach (string name in names)
             {
@@ -63,7 +63,7 @@ public sealed record RecordedLayoutInput(LayoutRoute Route, TidyOptions Options,
                 json.Set = property.SetValue;
                 if (name == "SessionSize") json.ShouldSerialize = (_, value) => value is int size && size > 0;
                 if (name == "HandoffScorePeer") json.ShouldSerialize = (_, value) => value is nint peer && peer != 0;
-                if (name.StartsWith("Mouse", StringComparison.Ordinal) || name is "BehaviorHints" or "ReturnAnchors") json.ShouldSerialize = (_, value) => value != null;
+                if (name.StartsWith("Mouse", StringComparison.Ordinal) || name is "BehaviorHints" or "ReturnAnchors" or "DetachedHeights") json.ShouldSerialize = (_, value) => value != null;
                 info.Properties.Add(json);
             }
         }

@@ -110,7 +110,7 @@ internal sealed class MouseHookThread : IDisposable
         nint target = wheel && !NativeMethods.ScrollsInactiveWindows() ? foreground :
             hit == 0 ? 0 : NativeMethods.GetAncestor(hit, NativeMethods.GaRoot);
         NativeMethods.GetWindowThreadProcessId(target, out uint pid);
-        RectI? outer = !injected && source.Preview && kind == "left-down" && pid != 0 && pid != Environment.ProcessId &&
+        RectI? outer = !injected && (source.Preview || source.Restore) && kind == "left-down" && pid != 0 && pid != Environment.ProcessId &&
             WindowManager.TryGetRect(target, out var rect) && !rect.IsEmpty ? rect : null;
         return new(source, new(kind, target, pid, hit, foreground, point,
             wheel ? unchecked((short)(raw.MouseData >> 16)) : null, tick), injected, outer);
