@@ -4,7 +4,7 @@ internal static partial class IntentLayoutPlanner
 {
     private static bool OffersVerticalFill(WindowSnapshot window, RectI original, TaskLayoutContext context)
     {
-        if (!context.PreferReversibleVerticalFill || !context.Preferences.AllowUsefulResize ||
+        if (!context.PreferReversibleVerticalFill || context.HoldsDetachedHeight(window.Handle) || !context.Preferences.AllowUsefulResize ||
             !window.IsResizable || window.IsTopmost || original.IsEmpty || window.WorkArea.IsEmpty) return false;
         var area = window.WorkArea;
         var radius = 40 * window.Dpi / 96.0;

@@ -105,6 +105,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             _solverFeedback.Retire(handle);
             _placementShadow.Retire(handle);
             _taskSession.Retire(handle);
+            _verticalFillManager.Retire(handle);
         };
         _journal = new LayoutRunJournal(_windowManager.Capture, _referenceStore, _recorder, snapshotObserver, diagnosticObserver);
         _behaviorMonitor = new(_windowManager, _referenceStore, _settingsStore, _recorder,
@@ -128,6 +129,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _workspaceMonitor.DesktopSwitched += ClearPointerApproach;
         _workspaceMonitor.DesktopSwitched += _returnMemory.Clear;
         _workspaceMonitor.DesktopSwitched += _companionReturn.Clear;
+        _workspaceMonitor.DesktopSwitched += _verticalFillManager.Clear;
         _workspaceMonitor.ReadMousePhase = (tick, desk) =>
             ReadMouseMotion(tick, desk)?.Evaluate(_pointerApproach.Profile);
         _workspaceMonitor.ForegroundObserved += (handle, tick) => _journal.ObserveFollowup("focus", handle, tick: tick);
@@ -220,8 +222,6 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _autoTidyManager.GestureObserved += (gesture, receipt) =>
         {
             _journal.MarkGesture(gesture.WindowHandle);
-            _journal.ObserveFollowup("manual-release", gesture.WindowHandle, new { gesture.Kind, gesture.ProcessId,
-                gesture.StartRect, gesture.EndRect, gesture.DurationMilliseconds }, gesture.ReleasedTick);
             if (gesture.StartRect.Width != gesture.EndRect.Width || gesture.StartRect.Height != gesture.EndRect.Height)
                 _videoBlackBarDetector.Forget(gesture.WindowHandle);
             try
@@ -231,6 +231,22 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 long captured = Stopwatch.GetTimestamp();
                 if (releasedDesktop.Any(w => w.Handle == gesture.WindowHandle && _surfaces.IsLocal(w)))
                 { _solverFeedback.Clear(); _workspaceMonitor.CancelLocalGesture(); return; }
+                if (_verticalFillManager.Complete(gesture) is { } restored)
+                {
+                    // 原生拖动期间改变的高度属于系统。不要把它教成用户偏好，也不要用同一笔松手再次排版。
+                    _journal.ObserveFollowup("vertical-restore", gesture.WindowHandle,
+                        new { gesture.StartRect, gesture.EndRect, restored.Target, restored.Cause }, gesture.ReleasedTick);
+                    _taskSession.ConsumeGesture(gesture.WindowHandle);
+                    _videoBlackBarDetector.Forget(gesture.WindowHandle);
+                    _gesturePreview.Clear();
+                    _solverFeedback.Clear();
+                    _workspaceMonitor.CancelLocalGesture();
+                    if (releasedDesktop.FirstOrDefault(w => w.Handle == gesture.WindowHandle && w.ProcessId == gesture.ProcessId) is { } source)
+                        _workspaceMonitor.ApplicationRequested(releasedDesktop, new([new(source, restored.Target)], [], []));
+                    return;
+                }
+                _journal.ObserveFollowup("manual-release", gesture.WindowHandle, new { gesture.Kind, gesture.ProcessId,
+                    gesture.StartRect, gesture.EndRect, gesture.DurationMilliseconds }, gesture.ReleasedTick);
                 if (releasedDesktop.FirstOrDefault(w => w.Handle == gesture.WindowHandle && w.ProcessId == gesture.ProcessId &&
                     w.IsForeground && w.IsManageable && !w.IsTopmost) is { } moved)
                 {
@@ -471,6 +487,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
         _behaviorMonitor.ClearLearning();
         _companionReturn.Clear();
         _returnMemory.Clear();
+        _verticalFillManager.Clear();
         _taskSession.Invalidate();
     }
     private void ClearPlacementShadow()
@@ -911,6 +928,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
                 null, DateTimeOffset.UtcNow, explicitSmart) with
             {
                 PreferReversibleVerticalFill = _smartBehaviorOptions.PreferReversibleVerticalFill,
+                DetachedHeights = explicitSmart ? null : _verticalFillManager.Detached(snapshot, capturedAt),
                 Focus = focus,
                 BehaviorHints = _behaviorMonitor.LayoutHints(snapshot),
                 ReturnAnchors = useReference ? _returnMemory.Bind(snapshot, w => _recorder.Identity.Id(w), capturedAt) : null,
@@ -1036,7 +1054,7 @@ internal sealed class NeatWinApplicationContext : IDisposable
             if (videoHint != null && plan.FirstOrDefault(m => m.Window.Handle == videoHint.WindowHandle &&
                 (m.TargetVisualRect.Width != m.Window.VisualRect.Width || m.TargetVisualRect.Height != m.Window.VisualRect.Height)) is { } videoMove)
                 _videoBlackBarDetector.RecordApplied(videoMove);
-            _verticalFillManager.Track(plan, _smartBehaviorOptions.PreferReversibleVerticalFill);
+            _verticalFillManager.Track(plan, _smartBehaviorOptions.PreferReversibleVerticalFill, trigger);
             var layerOrders = detailed.Layers;
             IReadOnlyList<WindowSnapshot> requestedDesktop = snapshot;
             nint reclaimed = 0;
@@ -1151,7 +1169,11 @@ internal sealed class NeatWinApplicationContext : IDisposable
             var application = _windowManager.ApplyLayout(reverse);
             double submitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             _placementShadow.Submitted(null, application.Plan, Environment.TickCount64);
-            foreach (var move in application.Plan.Moves) _videoBlackBarDetector.Forget(move.Window.Handle);
+            foreach (var move in application.Plan.Moves)
+            {
+                _videoBlackBarDetector.Forget(move.Window.Handle);
+                _verticalFillManager.Retire(move.Window.Handle);
+            }
             _taskSession.RejectExplicitly(application.Plan.Moves.Select(m => m.Window.Handle)
                 .Concat(application.Plan.Layers.SelectMany(l => l.FrontToBack.Select(w => w.Handle))));
             if (application.Plan.Moves.Count == 1 && application.Failures.Count == 0)

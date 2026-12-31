@@ -210,7 +210,7 @@
   <data name="UnpinnedNotice" xml:space="preserve"><value>Unpinned: {0}</value></data>
   <data name="Unset" xml:space="preserve"><value>Unassigned</value></data>
   <data name="UseRecordedHabits" xml:space="preserve"><value>Use recorded habits in smart layout</value></data>
-  <data name="VerticalFill" xml:space="preserve"><value>Fill near-full-height windows and restore on drag</value></data>
+  <data name="VerticalFill" xml:space="preserve"><value>Fill near-full-height windows and restore height on downward drag</value></data>
   <data name="VideoBars" xml:space="preserve"><value>Adjust video windows to reduce black bars</value></data>
   <data name="WaitingForWindow" xml:space="preserve"><value>Waiting for window</value></data>
   <data name="WakeFailed" xml:space="preserve"><value>Could not show the running WinWindow instance.</value></data>

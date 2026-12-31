@@ -164,6 +164,7 @@ internal static class NativeMethods
     internal const int DwmCloakedApp = 0x00000001;
     internal const int DwmCloakedShell = 0x00000002;
     internal const int DwmCloakedInherited = 0x00000004;
+    internal const uint SwpNoMove = 0x0002;
     internal const uint SwpNoZOrder = 0x0004;
     internal const uint SwpNoActivate = 0x0010;
     internal const uint SwpNoOwnerZOrder = 0x0200;

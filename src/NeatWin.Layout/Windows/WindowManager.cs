@@ -469,7 +469,7 @@ public sealed partial class WindowManager
         return WindowClassification.IsSystemSurface(className.ToString());
     }
 
-    private static nint VisibleOwner(nint hwnd)
+    internal static nint VisibleOwner(nint hwnd)
     {
         var owner = NativeMethods.GetWindow(hwnd, NativeMethods.GwOwner);
         return owner != 0 && NativeMethods.IsWindowVisible(owner) &&
@@ -489,7 +489,23 @@ public sealed partial class WindowManager
             className.ToString() is not ("#32770" or "OperationStatusWindow" or "Ghost");
     }
 
-    private static bool IsMaximized(nint hwnd)
+    // 只为可逆的全高调整取一次原生身份，在真正恢复时再核对。窗口销毁另由实例退役事件处理。
+    internal static (long Started, string Class)? RestoreIdentity(nint hwnd, uint pid)
+    {
+        NativeMethods.GetWindowThreadProcessId(hwnd, out var current);
+        if (pid == 0 || current != pid) return null;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            var name = new StringBuilder(256);
+            if (NativeMethods.GetClassName(hwnd, name, name.Capacity) == 0) return null;
+            return (process.StartTime.ToUniversalTime().Ticks, name.ToString());
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        { return null; }
+    }
+
+    internal static bool IsMaximized(nint hwnd)
     {
         var placement = new NativeMethods.WindowPlacement
         {

@@ -329,7 +329,7 @@ internal sealed class AutoTidyManager : IDisposable
                 }
                 if (input.Kind == "left-down")
                 {
-                    _frameAtPress = _previewEnabled && queued.PressOuter is { } outer
+                    _frameAtPress = (_previewEnabled || _restorePointer) && queued.PressOuter is { } outer
                         ? (input.Target, input.TargetPid, outer, input.Point, input.Tick) : null;
                 }
                 bool predict = source.Predict && _predictPointer;
@@ -349,7 +349,8 @@ internal sealed class AutoTidyManager : IDisposable
                     }
                     else if (input.Kind != "left-up") ResetPointerApproach();
                 }
-                if (source.Restore && _restorePointer && input.Kind is "left-down" or "left-up") RestorePointer?.Invoke(input);
+                if (source.Restore && _restorePointer && !queued.Injected && input.Kind is "left-down" or "left-up")
+                    RestorePointer?.Invoke(input);
                 // 观察期间切换开关时，已排队的输入不能进入新开的记录或学习链。
                 bool attention = source.Attention && _trackTaskInput;
                 if (!attention && !(source.Trace && _tracePointer)) return 0;
@@ -587,7 +588,7 @@ internal sealed class AutoTidyManager : IDisposable
         return Math.Sqrt((dx * dx) + (dy * dy)) / dt;
     }
 
-    private static RectI GetWorkArea(nint hwnd)
+    internal static RectI GetWorkArea(nint hwnd)
     {
         var monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MonitorDefaultToNearest);
         var info = new NativeMethods.MonitorInfo();

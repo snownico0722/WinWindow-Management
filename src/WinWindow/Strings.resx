@@ -210,7 +210,7 @@
   <data name="UnpinnedNotice" xml:space="preserve"><value>{0} 已取消置顶</value></data>
   <data name="Unset" xml:space="preserve"><value>未设置</value></data>
   <data name="UseRecordedHabits" xml:space="preserve"><value>智能整理时参考已记录习惯</value></data>
-  <data name="VerticalFill" xml:space="preserve"><value>接近全高时自动填满，拖动后恢复</value></data>
+  <data name="VerticalFill" xml:space="preserve"><value>接近全高时自动填满，下拖时恢复高度</value></data>
   <data name="VideoBars" xml:space="preserve"><value>调整视频窗口比例以减少黑边</value></data>
   <data name="WaitingForWindow" xml:space="preserve"><value>等待窗口出现</value></data>
   <data name="WakeFailed" xml:space="preserve"><value>未能唤醒正在运行的 WinWindow。</value></data>
