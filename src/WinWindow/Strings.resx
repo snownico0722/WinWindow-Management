@@ -325,4 +325,10 @@
   <data name="PlacementNoResults" xml:space="preserve"><value>暂无可显示的本机学习建议。</value></data>
   <data name="PlacementLearningOff" xml:space="preserve"><value>本机摆放习惯学习已关闭。</value></data>
   <data name="BehaviorRuleFiles" xml:space="preserve"><value>规则文件</value></data>
+  <data name="ShowTitleToolbars" xml:space="preserve"><value>显示快捷工具栏</value></data>
+  <data name="ShowTitleToolbarsHint" xml:space="preserve"><value>在受管窗口标题栏显示三个快捷按钮。禁用仅隐藏工具栏，不影响窗口管理或恢复图标。</value></data>
+  <data name="ShowTitleToolbar" xml:space="preserve"><value>显示快捷工具栏</value></data>
+  <data name="CloseTitleToolbarHint" xml:space="preserve"><value>仅关闭当前窗口的工具栏。可在管理列表右键重新显示。</value></data>
+  <data name="CloseTitleToolbarPermanently" xml:space="preserve"><value>永久关闭</value></data>
+  <data name="CloseTitleToolbarPermanentlyHint" xml:space="preserve"><value>关闭所有窗口的快捷工具栏，可在设置 → 窗口管理重新开启。</value></data>
 </root>

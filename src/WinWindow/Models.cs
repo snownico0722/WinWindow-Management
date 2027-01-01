@@ -210,6 +210,7 @@ internal sealed class Preferences
     public bool AggressiveTopmost { get; set; }
     public bool EnablePinSound { get; set; } = true;
     public bool ShowPinNotifications { get; set; }
+    public bool ShowTitleToolbars { get; set; } = true;
     public int QuickOpacity { get; set; } = 50;
     public bool EnhancedBackgroundKeep { get; set; }
     public bool LockBackgroundCursorPos { get; set; }

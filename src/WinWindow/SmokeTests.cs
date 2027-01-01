@@ -348,6 +348,7 @@ internal static class SmokeTests
             Assert(StateStore.RequestAdministratorOnLaunch(data), "settings from earlier builds default to administrator startup");
             var store = new StateStore(data);
             Assert(store.Preferences.Width == 600, "new and missing saved widths default to 600 DIP");
+            Assert(store.Preferences.ShowTitleToolbars, "old configurations default to showing the existing quick toolbars");
             store.Preferences.Width = 500; // A saved pre-redesign window must expand to the new minimum.
             store.Preferences.Language = "zh-CN";
             store.Preferences.Rules.Add(new() { Title = "roundtrip", Opacity = 0, ClickThrough = true }); store.SavePreferences();
@@ -1680,6 +1681,149 @@ internal static class SmokeTests
         }
     }
 
+
+    private static async Task CheckTitleToolbarVisibilityAsync(MainWindow shell, WindowItem chosen, nint secondHwnd, StateStore store)
+    {
+        var box = (CheckBox)shell.FindName("ShowTitleToolbarsBox");
+        var settings = (ToggleButton)shell.FindName("SettingsButton");
+        var nav = (ListBox)shell.FindName("SettingsNav");
+        bool nativeInput = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+
+        async Task<ContextMenu> OpenToolbarMenu(WindowItem item)
+        {
+            Native.SetForegroundWindow(item.Hwnd);
+            await WaitAsync("target is foreground for toolbar context menu", () =>
+                Native.GetForegroundWindow() == item.Hwnd && shell.HasTitleOverlay(item));
+            shell.OnDesktopWindowsChanged(foreground: true);
+            nint handle = shell.GetTitleOverlayHandle(item);
+            var toolbar = (Border)Application.Current.Windows.Cast<Window>()
+                .Single(w => new WindowInteropHelper(w).Handle == handle).Content;
+            var menu = toolbar.ContextMenu;
+            Assert(menu.Items.OfType<MenuItem>().Select(m => m.Header?.ToString()).SequenceEqual(
+                new[] { UiText.Get("Close"), UiText.Get("CloseTitleToolbarPermanently"), UiText.Get("RemoveWindow") }),
+                "toolbar right-click menu exposes distinct local close, global close, and removal actions");
+            if (nativeInput)
+            {
+                // 专用 CI 桌面验证真实右键；普通本地自测只打开 WPF 菜单，不移动用户鼠标。
+                Assert(Native.GetCursorPos(out var previous) && Native.GetWindowRect(handle, out _), "read toolbar bounds and cursor");
+                try
+                {
+                    if (!Native.GetWindowRect(handle, out var bounds)) throw new InvalidOperationException("Toolbar disappeared.");
+                    var point = new Native.Point { X = bounds.Left + (bounds.Right - bounds.Left) / 2, Y = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
+                    Assert(Native.SendClickForTest(point, handle, right: true), "send a real Win32 right click to the quick toolbar");
+                    await WaitAsync("right click opens the actual WPF context menu", () => menu.IsOpen);
+                }
+                finally { Native.SetCursorPos(previous.X, previous.Y); }
+            }
+            else
+            {
+                menu.PlacementTarget = toolbar;
+                menu.IsOpen = true;
+            }
+            return menu;
+        }
+
+        async Task ChooseToolbarAction(WindowItem item, int actionIndex)
+        {
+            var menu = await OpenToolbarMenu(item);
+            menu.Items.OfType<MenuItem>().ElementAt(actionIndex).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+
+        async Task RestoreFromRow(WindowItem item)
+        {
+            shell.ShowShell();
+            var row = await FindRowAsync(shell, item);
+            var card = (Border)row.FindName("CardFrame");
+            var menu = card.ContextMenu;
+            menu.PlacementTarget = card;
+            menu.IsOpen = true;
+            var restore = (MenuItem)row.FindName("RestoreToolbarItem");
+            await WaitAsync("management list context menu offers local toolbar recovery", () => menu.IsOpen && restore.Visibility == Visibility.Visible);
+            restore.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            await WaitAsync("restoring from the managed row shows the toolbar again", () => shell.HasTitleOverlay(item));
+        }
+
+        async Task SetGlobal(bool enabled)
+        {
+            shell.ShowShell();
+            if (settings.IsChecked != true) settings.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "WindowManagementSection"));
+            shell.UpdateLayout();
+            Assert(box.IsVisible, "global toolbar toggle is on the window management page");
+            box.IsChecked = enabled;
+            box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("global toolbar setting persists on disk", () =>
+                store.Preferences.ShowTitleToolbars == enabled &&
+                new StateStore(store.DirectoryPath).Preferences.ShowTitleToolbars == enabled);
+            settings.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        }
+
+        await ChooseToolbarAction(chosen, 0);
+        shell.OnDesktopWindowsChanged(foreground: true);
+        await shell.Manager.RefreshAsync();
+        Native.ShowWindowAsync(chosen.Hwnd, Native.Minimized);
+        await WaitAsync("temporarily dismissed target minimizes", () => Native.IsIconic(chosen.Hwnd));
+        Native.ShowWindowAsync(chosen.Hwnd, Native.Restore);
+        await WaitAsync("temporarily dismissed target restores", () => Native.IsRestoredWindow(chosen.Hwnd, false));
+        await shell.Manager.RefreshAsync();
+        await Task.Delay(500);
+        Assert(!shell.HasTitleOverlay(chosen) && shell.GetTitleOverlayHandle(chosen) == 0 &&
+            store.Preferences.ShowTitleToolbars && chosen.IsManaged && Native.IsWindow(chosen.Hwnd),
+            "local close survives repeated refreshes, does not disable the global setting, and keeps the target managed");
+        await RestoreFromRow(chosen);
+
+        await SetGlobal(false);
+        Assert(!shell.HasTitleOverlay(chosen) && shell.GetTitleOverlayHandle(chosen) == 0,
+            "turning off the global setting immediately removes an existing title toolbar");
+        await shell.AddTargetAsync(secondHwnd, pin: false);
+        var peer = shell.Manager.Items.Single(w => w.Hwnd == secondHwnd);
+        Native.ShowWindowAsync(peer.Hwnd, Native.Restore);
+        await WaitAsync("new target becomes a normal window", () => Native.IsRestoredWindow(peer.Hwnd, false));
+        var work = new Native.MonitorInfo();
+        Assert(Native.GetMonitorInfo(Native.MonitorFromWindow(peer.Hwnd, 2), ref work), "read the second target work area");
+        Assert(Native.SetWindowPos(peer.Hwnd, 0, work.Work.Right - 310, work.Work.Bottom - 230, 300, 200, Native.NoActivate | 4),
+            "place the peer away from the chosen target title bar");
+        await shell.Manager.SetOpacityAsync(peer, 62);
+        await shell.Manager.SetPinAsync(peer, true, updateRule: false);
+        await Task.Delay(500);
+        Assert(!shell.HasTitleOverlay(peer) && shell.GetTitleOverlayHandle(peer) == 0 &&
+            peer.IsManaged && Native.IsTopmost(peer.Hwnd) && peer.Opacity == 62,
+            "new windows have no toolbar while disabled but ordinary window management still works");
+        await shell.ExecuteRowAsync(chosen, "collapseIcon");
+        await WaitAsync("recovery icon still works with global title toolbars disabled", () =>
+            chosen.IsIconCollapsed && shell.HasCollapsedIconOverlay(chosen) && !shell.HasTitleOverlay(chosen));
+        await shell.ExecuteRowAsync(chosen, "expandIcon");
+        await WaitAsync("recovery still opens the target without recreating the disabled toolbar", () =>
+            !chosen.IsIconCollapsed && Native.IsWindowVisible(chosen.Hwnd) &&
+            !shell.HasCollapsedIconOverlay(chosen) && !shell.HasTitleOverlay(chosen));
+
+        await SetGlobal(true);
+        await WaitAsync("re-enabling shows both existing and newly managed window toolbars", () =>
+            shell.HasTitleOverlay(chosen) && shell.HasTitleOverlay(peer));
+        await ChooseToolbarAction(chosen, 0);
+        // 全局开关不覆盖单窗口主动关闭；只有恢复、移出重挂或进程退出才解除这项临时决定。
+        await ChooseToolbarAction(peer, 1);
+        await WaitAsync("permanent toolbar close saves the same global switch and hides all title toolbars", () =>
+            box.IsChecked == false && !new StateStore(store.DirectoryPath).Preferences.ShowTitleToolbars &&
+            shell.GetTitleOverlayHandle(chosen) == 0 && shell.GetTitleOverlayHandle(peer) == 0);
+        Assert(chosen.IsManaged && peer.IsManaged && Native.IsTopmost(peer.Hwnd),
+            "permanent close does not unpin or unmanage any target");
+        await SetGlobal(true);
+        await WaitAsync("re-enabling respects the previously dismissed window", () =>
+            shell.HasTitleOverlay(peer) && !shell.HasTitleOverlay(chosen));
+        await RestoreFromRow(chosen);
+
+        await ChooseToolbarAction(peer, 2);
+        await WaitAsync("toolbar removal restores ordinary managed state without closing the app", () =>
+            !peer.IsManaged && !Native.IsTopmost(peer.Hwnd) && Native.IsWindowVisible(peer.Hwnd) &&
+            Native.IsWindow(peer.Hwnd) && shell.GetTitleOverlayHandle(peer) == 0 &&
+            ((Native.Style(peer.Hwnd) & Native.Layered) == 0 ||
+                Native.GetLayeredWindowAttributes(peer.Hwnd, out _, out byte alpha, out _) && alpha == 255));
+        Assert(shell.HasTitleOverlay(chosen) && store.Preferences.ShowTitleToolbars,
+            "removing one target leaves the other toolbar and global setting enabled");
+    }
+
     private static async Task CheckTitleBarOverlayAndLaunchAsync(MainWindow shell, WindowItem chosen, StateStore store, string output, List<Process> processes)
     {
         if (Native.IsTopmost(chosen.Hwnd)) await shell.Manager.SetPinAsync(chosen, false, updateRule: false);
@@ -1991,6 +2135,8 @@ internal static class SmokeTests
             newBadge.Left < x + 80 && newBadge.Top < y + 80);
         await shell.ExecuteRowAsync(chosen, "activate");
         await WaitAsync("the row opens the collapsed window", () => !chosen.IsIconCollapsed && Native.IsWindowVisible(chosen.Hwnd));
+
+        await CheckTitleToolbarVisibilityAsync(shell, chosen, second.Hwnd, store);
 
         string launchData = Path.Combine(output, "launch-check-" + Guid.NewGuid().ToString("N"));
         var launchStore = new StateStore(launchData);

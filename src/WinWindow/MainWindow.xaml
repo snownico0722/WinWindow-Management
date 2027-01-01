@@ -251,6 +251,7 @@
             <CheckBox x:Name="SoundBox" Content="{DynamicResource Text.PinSound}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
             <CheckBox x:Name="NotificationBox" Content="{DynamicResource Text.PinNotifications}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
             <TextBlock Text="{DynamicResource Text.QuickActionsSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
+            <CheckBox x:Name="ShowTitleToolbarsBox" Content="{DynamicResource Text.ShowTitleToolbars}" Click="ShowTitleToolbars_Click" ToolTip="{DynamicResource Text.ShowTitleToolbarsHint}"/>
             <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320" ToolTip="{DynamicResource Text.DefaultQuickOpacityHint}">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBox x:Name="QuickOpacityBox" Width="64" MinHeight="26" Padding="5,3" TextAlignment="Right"

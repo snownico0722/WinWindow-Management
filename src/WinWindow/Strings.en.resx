@@ -325,4 +325,10 @@ Click to expand · Drag to move</value></data>
   <data name="PlacementNoResults" xml:space="preserve"><value>No local learning suggestions to display yet.</value></data>
   <data name="PlacementLearningOff" xml:space="preserve"><value>Local placement learning is off.</value></data>
   <data name="BehaviorRuleFiles" xml:space="preserve"><value>Rule files</value></data>
+  <data name="ShowTitleToolbars" xml:space="preserve"><value>Show quick toolbars</value></data>
+  <data name="ShowTitleToolbarsHint" xml:space="preserve"><value>Show the three quick buttons on managed window title bars. Turning this off only hides the toolbars; window management and recovery icons still work.</value></data>
+  <data name="ShowTitleToolbar" xml:space="preserve"><value>Show quick toolbar</value></data>
+  <data name="CloseTitleToolbarHint" xml:space="preserve"><value>Hide only this window's toolbar. Right-click its managed list entry to show it again.</value></data>
+  <data name="CloseTitleToolbarPermanently" xml:space="preserve"><value>Turn off all toolbars</value></data>
+  <data name="CloseTitleToolbarPermanentlyHint" xml:space="preserve"><value>Turn off toolbars for all windows. Re-enable them in Settings → Window management.</value></data>
 </root>

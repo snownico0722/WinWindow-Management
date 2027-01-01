@@ -85,6 +85,7 @@ public partial class MainWindow : Window
         AdministratorStartupBox.IsChecked = p.RunAsAdministrator;
         FocusPinBox.IsChecked = p.PinWhenFocused; AbsoluteBox.IsChecked = p.AbsoluteTopmost; AggressiveBox.IsChecked = p.AggressiveTopmost;
         SoundBox.IsChecked = p.EnablePinSound; NotificationBox.IsChecked = p.ShowPinNotifications;
+        ShowTitleToolbarsBox.IsChecked = p.ShowTitleToolbars;
         QuickOpacityBox.Text = p.QuickOpacity.ToString();
         EnhancedBackgroundBox.IsChecked = p.EnhancedBackgroundKeep;
         LockCursorPosBox.IsChecked = p.LockBackgroundCursorPos;
