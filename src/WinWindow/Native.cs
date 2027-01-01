@@ -1709,11 +1709,11 @@ internal static partial class Native
     {
         GetCursorPos(out Point p); nint hwnd = GetAncestor(WindowFromPoint(p), 2); return IsTarget(hwnd) ? hwnd : 0;
     }
-    internal static bool SendClickForTest(Point point, nint expected)
+    internal static bool SendClickForTest(Point point, nint expected, bool right = false)
     {
         if (!SetCursorPos(point.X, point.Y) || GetAncestor(WindowFromPoint(point), 2) != expected) return false;
-        var down = new MouseInputEvent { Mouse = new MouseInput { Flags = 0x0002 } };
-        var up = new MouseInputEvent { Mouse = new MouseInput { Flags = 0x0004 } };
+        var down = new MouseInputEvent { Mouse = new MouseInput { Flags = right ? 0x0008u : 0x0002u } };
+        var up = new MouseInputEvent { Mouse = new MouseInput { Flags = right ? 0x0010u : 0x0004u } };
         int size = Marshal.SizeOf<MouseInputEvent>();
         uint sent = SendInput(2, [down, up], size);
         if (sent == 1) SendInput(1, [up], size);

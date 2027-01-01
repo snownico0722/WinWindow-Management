@@ -5,9 +5,10 @@
   <Border x:Name="CardFrame" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource CardLine}" BorderThickness="1" CornerRadius="10" Padding="10,7"
     ContextMenuOpening="RowMenu_Opening">
     <Border.ContextMenu>
-      <ContextMenu x:Name="RowMenu">
+      <ContextMenu x:Name="RowMenu" Opened="RowMenu_Opened">
         <MenuItem x:Name="RememberItem" Header="{DynamicResource Text.RememberWindow}" IsCheckable="True" Click="Remember_Click"/>
         <MenuItem Header="{DynamicResource Text.ResetWindow}" Click="Reset_Click"/>
+        <MenuItem x:Name="RestoreToolbarItem" Header="{DynamicResource Text.ShowTitleToolbar}" Visibility="Collapsed" Click="RestoreToolbar_Click"/>
         <Separator/>
         <MenuItem Header="{DynamicResource Text.CopyWindowInfo}" Click="Copy_Click"/>
       </ContextMenu>

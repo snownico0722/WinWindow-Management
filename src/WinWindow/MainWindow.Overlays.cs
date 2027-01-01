@@ -23,6 +23,8 @@ public partial class MainWindow
     private const string QuickOpacityGeometry = "M8,2 A6,6 0 1 0 8,14 A6,6 0 1 0 8,2 M8,2.4 L8,13.6 M8,5.2 L12.6,5.2 M8,8 L13.4,8 M8,10.8 L12.6,10.8";
 
     private readonly Dictionary<nint, TitleBarOverlay> _titleOverlays = new();
+    // 临时关闭只跟随这一个受管窗口实例，不写入应用规则或跨进程继承。
+    private readonly HashSet<WindowItem> _dismissedTitleToolbars = new();
     private readonly Dictionary<WindowItem, CollapsedIconOverlay> _collapsedOverlays = new();
     private readonly Dictionary<WindowItem, (int X, int Y)> _collapsedIconPositions = new();
     private readonly HashSet<WindowItem> _collapsingIcons = new();
@@ -39,6 +41,37 @@ public partial class MainWindow
     {
         _overlayTimer.Tick += (_, _) => SyncManagedOverlays();
         _launchAvailabilityTimer.Tick += async (_, _) => await RunAsync(Manager.RefreshLaunchAvailabilityAsync);
+    }
+
+    private void ShowTitleToolbars_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ready && !_quitting) SetTitleToolbarsEnabled(ShowTitleToolbarsBox.IsChecked == true);
+    }
+
+    private void SetTitleToolbarsEnabled(bool enabled)
+    {
+        if (_quitting || _store.Preferences.ShowTitleToolbars == enabled) return;
+        _store.Preferences.ShowTitleToolbars = enabled;
+        ShowTitleToolbarsBox.IsChecked = enabled;
+        _store.SaveSoon();
+        SyncManagedOverlays();
+    }
+
+    private void DismissTitleToolbar(WindowItem item)
+    {
+        if (_quitting || !item.IsManaged || !item.IsAvailable) return;
+        _dismissedTitleToolbars.Add(item);
+        SyncManagedOverlays();
+    }
+
+    internal bool CanRestoreTitleToolbar(WindowItem item) =>
+        _store.Preferences.ShowTitleToolbars && item.IsManaged && item.IsAvailable && _dismissedTitleToolbars.Contains(item);
+
+    internal void RestoreTitleToolbar(WindowItem item)
+    {
+        if (_quitting || !CanRestoreTitleToolbar(item)) return;
+        _dismissedTitleToolbars.Remove(item);
+        SyncManagedOverlays();
     }
 
     private void QuickOpacity_KeyDown(object sender, KeyEventArgs e)
@@ -238,7 +271,10 @@ public partial class MainWindow
             .Where(x => x.IsManaged && x.IsAvailable && x.Identity is not null)
             .ToHashSet();
 
-        foreach (var stale in _titleOverlays.Values.Where(bar => !activeItems.Contains(bar.Target)).ToArray())
+        _dismissedTitleToolbars.RemoveWhere(item => !activeItems.Contains(item));
+        bool showTitleToolbars = _store.Preferences.ShowTitleToolbars;
+        foreach (var stale in _titleOverlays.Values.Where(bar => !showTitleToolbars || !activeItems.Contains(bar.Target) ||
+            _dismissedTitleToolbars.Contains(bar.Target)).ToArray())
         {
             _titleOverlays.Remove(stale.Target.Hwnd);
             stale.Dispose();
@@ -279,6 +315,9 @@ public partial class MainWindow
                 continue;
             }
 
+            // 恢复图标与标题栏浮条是独立功能：关闭工具栏不妨碍已收起窗口的恢复。
+            if (!showTitleToolbars || _dismissedTitleToolbars.Contains(item)) continue;
+
             int currentOpacity = DesiredOpacity(item);
             if (suppressTitleBars || item.IsMinimized || item.IsHidden || item.ClickThrough || currentOpacity == 0 ||
                 item.Identity is not { } identity || !Native.Matches(identity))
@@ -297,7 +336,11 @@ public partial class MainWindow
         }
 
         UpdateTitleWindowHooks(_titleOverlays.Count != 0);
-        if (!_overlayTimer.IsEnabled) _overlayTimer.Start();
+        if (showTitleToolbars || _collapsedOverlays.Count != 0)
+        {
+            if (!_overlayTimer.IsEnabled) _overlayTimer.Start();
+        }
+        else _overlayTimer.Stop();
     }
 
     private void DisposeManagedOverlays()
@@ -307,6 +350,7 @@ public partial class MainWindow
         _launchAvailabilityTimer.Stop();
         foreach (var bar in _titleOverlays.Values) bar.Dispose();
         _titleOverlays.Clear();
+        _dismissedTitleToolbars.Clear();
         foreach (var icon in _collapsedOverlays.Values) icon.Dispose();
         _collapsedOverlays.Clear();
         _collapsedIconPositions.Clear();
@@ -593,6 +637,46 @@ public partial class MainWindow
             };
             _toolbar.SetResourceReference(Border.BackgroundProperty, "Panel");
             _toolbar.SetResourceReference(Border.BorderBrushProperty, "Line");
+
+            var menu = new ContextMenu();
+            var close = new MenuItem();
+            close.SetResourceReference(HeaderedItemsControl.HeaderProperty, "Text.Close");
+            close.SetResourceReference(FrameworkElement.ToolTipProperty, "Text.CloseTitleToolbarHint");
+            close.Click += (_, _) =>
+            {
+                menu.IsOpen = false;
+                if (!_disposed) _owner.DismissTitleToolbar(_item);
+            };
+            var permanent = new MenuItem();
+            permanent.SetResourceReference(HeaderedItemsControl.HeaderProperty, "Text.CloseTitleToolbarPermanently");
+            permanent.SetResourceReference(FrameworkElement.ToolTipProperty, "Text.CloseTitleToolbarPermanentlyHint");
+            permanent.Click += (_, _) =>
+            {
+                menu.IsOpen = false;
+                if (!_disposed) _owner.SetTitleToolbarsEnabled(false);
+            };
+            var remove = new MenuItem();
+            remove.SetResourceReference(HeaderedItemsControl.HeaderProperty, "Text.RemoveWindow");
+            remove.SetResourceReference(FrameworkElement.ToolTipProperty, "Text.RemoveHint");
+            remove.SetBinding(UIElement.IsEnabledProperty, new System.Windows.Data.Binding(nameof(WindowItem.CanOperate)) { Source = _item });
+            remove.Click += async (_, _) =>
+            {
+                menu.IsOpen = false;
+                if (!_disposed && _item.CanOperate) await _owner.ExecuteRowAsync(_item, "remove");
+            };
+            menu.Items.Add(close);
+            menu.Items.Add(permanent);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(remove);
+            _toolbar.ContextMenu = menu;
+            // 浮条 HWND 不激活前台，直接处理右键松手，避免依赖活动窗口的默认菜单触发路径。
+            _toolbar.PreviewMouseRightButtonUp += (_, e) =>
+            {
+                if (_disposed) return;
+                OpenTitleContextMenu();
+                e.Handled = true;
+            };
+
             _toolbar.PreviewMouseLeftButtonDown += OnToolbarMouseDown;
             _toolbar.PreviewMouseMove += OnToolbarMouseMove;
             _toolbar.PreviewMouseLeftButtonUp += OnToolbarMouseUp;
@@ -738,8 +822,25 @@ public partial class MainWindow
             return true;
         }
 
-        private static nint WndProc(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
+        private void OpenTitleContextMenu()
         {
+            if (!IsVisible || _toolbar.ContextMenu is not { IsOpen: false } menu) return;
+            StopDrag();
+            menu.PlacementTarget = _toolbar;
+            menu.Placement = PlacementMode.MousePoint;
+            menu.IsOpen = true;
+        }
+
+        private nint WndProc(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
+        {
+            // 非激活的置顶浮条可能收到 USER32 的上下文菜单消息，却没有对应的 WPF 鼠标松手。
+            // 真实 Windows 回归出现了右键按下/抬起和 WM_CONTEXTMENU 齐全、WPF 松手缺失的情况。
+            if (msg == 0x007B)
+            {
+                OpenTitleContextMenu();
+                handled = true;
+                return 0;
+            }
             // WM_MOUSEACTIVATE -> MA_NOACTIVATE (3)，点击顶栏按钮时不抢走被管理窗口或其他前台应用的键盘焦点。
             if (msg == 0x0021)
             {
@@ -874,6 +975,7 @@ public partial class MainWindow
         public void Hide()
         {
             StopDrag();
+            if (_toolbar.ContextMenu is { IsOpen: true } menu) menu.IsOpen = false;
             if (!_disposed && _window.IsVisible) _window.Hide();
         }
 
@@ -881,6 +983,7 @@ public partial class MainWindow
         {
             if (_disposed) return;
             StopDrag();
+            if (_toolbar.ContextMenu is { IsOpen: true } menu) menu.IsOpen = false;
             _disposed = true;
             _item.PropertyChanged -= OnItemPropertyChanged;
             _source?.RemoveHook(WndProc);

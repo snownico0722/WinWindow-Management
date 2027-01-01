@@ -344,9 +344,15 @@ internal static class SmokeTests
             CheckSmartArrangeScenarios();
             Assert(StateStore.RequestAdministratorOnLaunch(data), "new installations request administrator startup by default");
             Directory.CreateDirectory(data);
-            File.WriteAllText(Path.Combine(data, "settings.json"), "{\"CloseToTray\":true}");
+            File.WriteAllText(Path.Combine(data, "settings.json"), "{\"CloseToTray\":true,\"Hotkeys\":{\"recover\":\"Ctrl+Alt+Shift+F8\",\"opacityUp\":\"Ctrl+Alt+Shift+F12\"}}");
             Assert(StateStore.RequestAdministratorOnLaunch(data), "settings from earlier builds default to administrator startup");
             var store = new StateStore(data);
+            Assert(store.Preferences.Width == 600, "new and missing saved widths default to 600 DIP");
+            Assert(store.Preferences.ShowTitleToolbars, "old configurations default to showing the existing quick toolbars");
+            Assert(!store.Preferences.Hotkeys.ContainsKey("recover") && store.Preferences.Hotkeys["undoLayout"] == "" &&
+                store.Preferences.Hotkeys["opacityUp"] == "Ctrl+Alt+Shift+F12",
+                "legacy restore hotkey is retired without reassigning it or changing other customized shortcuts");
+            store.Preferences.Width = 500; // A saved pre-redesign window must expand to the new minimum.
             store.Preferences.Language = "zh-CN";
             store.Preferences.Rules.Add(new() { Title = "roundtrip", Opacity = 0, ClickThrough = true }); store.SavePreferences();
             Assert(new StateStore(data).Preferences.Rules.Single().Opacity == 0, "settings preserve zero opacity");
@@ -459,6 +465,7 @@ internal static class SmokeTests
             manager.SetRemembered(item, false);
             Native.ShowWindowAsync(item.Hwnd, Native.Normal);
             shell = new MainWindow(store, true); Application.Current.MainWindow = shell;
+            Assert(shell.Width == 600 && shell.MinWidth == 600, "a saved 500 DIP workbench opens at the new 600 DIP minimum");
             shell.Show(); await shell.InitializeAsync(); await Task.Delay(150);
             shell.ShowShell();
             await WaitAsync("foreground before toggling the workbench", () => Native.GetForegroundWindow() == new WindowInteropHelper(shell).Handle);
@@ -682,8 +689,8 @@ internal static class SmokeTests
             ((Button)shell.FindName("BrandArea")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitAsync("expanding uses the moved capsule anchor", () =>
                 Math.Abs(shell.Left - capsuleAnchor.X) < 2 && Math.Abs(shell.Top - capsuleAnchor.Y) < 2);
-            Assert(shell.Width >= 500 && shell.MinWidth == 500 && double.IsPositiveInfinity(shell.MaxWidth), "workbench respects compact minimum and has no maximum width");
-            Palette.Apply(false); shell.Width = 500; shell.Height = 380; shell.UpdateLayout();
+            Assert(shell.Width >= 600 && shell.MinWidth == 600 && double.IsPositiveInfinity(shell.MaxWidth), "expanding restores the 600 DIP minimum and no maximum width");
+            Palette.Apply(false); shell.Width = 600; shell.Height = 380; shell.UpdateLayout();
             Capture(shell, Path.Combine(output, "workbench-minimum.png"));
             await CheckFooterModesAsync(shell, store, output);
             ((ToggleButton)shell.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -693,15 +700,44 @@ internal static class SmokeTests
             Capture(shell, Path.Combine(output, "settings-minimum.png"));
             var nav = (ListBox)shell.FindName("SettingsNav");
             Assert(((ToggleButton)shell.FindName("SettingsButton")).IsChecked == true, "settings icon stays pressed while its page is open");
-            void OpenSection(string name) => nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(item => Equals(item.Tag, name));
+            string[] pages = ["GeneralSection", "WindowManagementSection", "KeysSection", "LayoutSection",
+                "PlacementSection", "BehaviorSection", "DataSection"];
+            Assert(nav.Items.OfType<ListBoxItem>().Where(i => i.IsEnabled).Select(i => i.Tag as string).SequenceEqual(pages),
+                "seven settings categories follow the approved navigation order");
+            var windowManagementNav = nav.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "WindowManagementSection"));
+            SelectLanguage("en");
+            await WaitAsync("the added settings category uses the English resource", () =>
+                windowManagementNav.Content is TextBlock { Text: "Window management" });
+            SelectLanguage("zh-CN");
+            await WaitAsync("the settings category switches back to Chinese", () =>
+                windowManagementNav.Content is TextBlock { Text: "窗口管理" });
+            void OpenSection(string name)
+            {
+                nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(item => Equals(item.Tag, name));
+                shell.UpdateLayout();
+                Assert(pages.All(p => ((ScrollViewer)shell.FindName(p)).IsVisible == (p == name)),
+                    "only the selected settings category is visible: " + name);
+            }
             OpenSection("GeneralSection");
             var administratorStartup = (CheckBox)shell.FindName("AdministratorStartupBox");
-            Assert(administratorStartup.IsVisible && administratorStartup.IsChecked == true, "administrator startup is checked by default in General settings");
+            Assert(administratorStartup.IsVisible && administratorStartup.IsChecked == true, "administrator startup is checked by default in App and startup");
+            var absoluteBox = (CheckBox)shell.FindName("AbsoluteBox");
+            var aggressiveBox = (CheckBox)shell.FindName("AggressiveBox");
+            Assert(absoluteBox.IsVisible && aggressiveBox.IsVisible && InShell(aggressiveBox).Left > InShell(absoluteBox).Left,
+                "aggressive topmost is visibly subordinate to its parent option");
             administratorStartup.IsChecked = false;
             administratorStartup.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Assert(!StateStore.RequestAdministratorOnLaunch(store.DirectoryPath), "disabling administrator startup is persisted for the next launch");
+            OpenSection("WindowManagementSection");
             var quickOpacityBox = (TextBox)shell.FindName("QuickOpacityBox");
-            Assert(store.Preferences.QuickOpacity == 50 && quickOpacityBox.Text == "50", "quick opacity defaults to 50% in General settings");
+            var enhancedSetting = (CheckBox)shell.FindName("EnhancedBackgroundBox");
+            var cursorSetting = (CheckBox)shell.FindName("LockCursorPosBox");
+            Assert(quickOpacityBox.IsVisible && store.Preferences.QuickOpacity == 50 && quickOpacityBox.Text == "50" &&
+                !administratorStartup.IsVisible && ((CheckBox)shell.FindName("NotificationBox")).IsVisible,
+                "window management contains quick opacity and pin feedback, separately from app startup");
+            Assert(enhancedSetting.IsVisible && cursorSetting.IsVisible && !cursorSetting.IsEnabled &&
+                InShell(cursorSetting).Left > InShell(enhancedSetting).Left,
+                "background cursor control is indented and stays disabled without enhanced injection");
             shell.ShowShell();
             Assert(quickOpacityBox.Focus(), "focus the quick opacity editor");
             quickOpacityBox.Text = "25";
@@ -736,6 +772,8 @@ internal static class SmokeTests
                 throw new TimeoutException($"{ex.Message}; selected={strength.IsChecked}, saved={layoutSettings.LoadTidyOptions().SmartStrength}, status={status}", ex);
             }
             shell.UpdateLayout(); Capture(shell, Path.Combine(output, "settings-layout.png"));
+            Assert(((FrameworkElement)shell.FindName("VideoChoices")).Margin.Left > ((CheckBox)shell.FindName("VideoBars")).Margin.Left,
+                "video black-bar choices are grouped under their controlling option");
             Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion &&
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");
             Assert(shell.FindName("ViewingSection") == null && shell.FindName("AllowBleed") == null &&
@@ -754,6 +792,7 @@ internal static class SmokeTests
             var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");
             await WaitAsync("auto-enable starts off until learning is enabled", () =>
                 autoEnable.IsVisible && autoEnable.IsChecked == false && !autoEnable.IsEnabled);
+            Assert(InShell(autoEnable).Left > InShell(learnBehavior).Left, "automatic rule enablement is indented under learning");
             learnBehavior.IsChecked = true;
             learnBehavior.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitAsync("enabling learning makes its auto-enable setting available", () => autoEnable.IsEnabled);
@@ -771,8 +810,16 @@ internal static class SmokeTests
             Assert(shell.FindName("ClearRecordsButton") is Button { IsVisible: true } &&
                 shell.FindName("ClearPersonalizationButton") is Button { IsVisible: true },
                 "software records and personalization have separate clear controls");
+            var cleanupHeading = (TextBlock)shell.FindName("DataCleanupHeading");
+            var openData = (Button)shell.FindName("OpenDataButton");
+            var exportData = (Button)shell.FindName("ExportRecordsButton");
+            Assert(openData.IsVisible && exportData.IsVisible && cleanupHeading.IsVisible &&
+                InShell(cleanupHeading).Top > Math.Max(InShell(openData).Bottom, InShell(exportData).Bottom) &&
+                InShell((Button)shell.FindName("ClearRecordsButton")).Top > InShell(cleanupHeading).Top &&
+                InShell((Button)shell.FindName("ClearPersonalizationButton")).Top > InShell(cleanupHeading).Top,
+                "file actions and the two destructive actions occupy separate ordered groups");
             var lookback = (CheckBox)shell.FindName("SnapshotLookbackSwitch");
-            Assert(lookback.IsVisible && lookback.IsChecked == true, "snapshot lookback defaults to on in Data and records");
+            Assert(lookback.IsVisible && lookback.IsChecked == true, "snapshot lookback defaults to on in Recording and export");
             arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitAsync("snapshot history observes previous layout and actual native window positions", () =>
             {
@@ -787,6 +834,12 @@ internal static class SmokeTests
             OpenSection("PlacementSection");
             await WaitAsync("placement learning has its own settings page",
                 () => ((CheckBox)shell.FindName("ReferenceEnabled")).IsVisible && ((CheckBox)shell.FindName("ImportedPlacementEnabled")).IsVisible);
+            var importPlacement = (Button)shell.FindName("ImportPlacementButton");
+            var placementResults = (TextBlock)shell.FindName("PlacementResultsHeading");
+            await WaitAsync("placement settings and import precede the learning results", () =>
+                importPlacement.IsVisible && placementResults.IsVisible &&
+                InShell(importPlacement).Bottom < InShell(placementResults).Top &&
+                shell.FindName("PlacementEmpty") is TextBlock { IsVisible: true, Text.Length: > 0 });
             OpenSection("BehaviorSection");
             await WaitAsync("continuous behavior learning has an independent settings page",
                 () => ((CheckBox)shell.FindName("LearnBehaviorSwitch")).IsVisible && !((CheckBox)shell.FindName("ReferenceEnabled")).IsVisible);
@@ -856,11 +909,24 @@ internal static class SmokeTests
                 disabledSnapshot.PastSurfaces.Length == 0 && disabledSnapshot.LiveSurfaces.Any(s => s.Session == card.Session),
                 "turning snapshot lookback off clears prior observations while the active capture still receives local surface transitions");
             await WaitAsync("snapshot lookback opt-out survives reload", () => !new StateStore(data).Preferences.SnapshotLookbackEnabled);
+            // Capture all seven real WPF pages at a normal reading size, not mocked-up designs.
+            double previousWidth = shell.Width, previousHeight = shell.Height;
+            shell.Width = 700; shell.Height = 700;
+            foreach (string page in pages)
+            {
+                OpenSection(page);
+                var section = (ScrollViewer)shell.FindName(page);
+                section.ScrollToTop();
+                await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                shell.UpdateLayout();
+                Capture(shell, Path.Combine(output, "settings-" + page + ".png"));
+            }
+            shell.Width = previousWidth; shell.Height = previousHeight;
             ((ToggleButton)shell.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var row = await FindRowAsync(shell, chosen);
             var slider = (Slider)row.FindName("OpacitySlider");
             var label = (TextBlock)row.FindName("BackgroundLabel");
-            Assert(!label.IsVisible, "narrow cards keep the background switch compact");
+            Assert(label.IsVisible == (row.ActualWidth >= 530), "the larger workbench minimum preserves row-width based background labels");
             shell.Width = 820;
             await WaitAsync("wide cards label the background switch", () => label.IsVisible);
             shell.SelectForTest(chosen);
@@ -1049,7 +1115,7 @@ internal static class SmokeTests
         store.Preferences.Hotkeys = new()
         {
             ["show"] = "Ctrl+Alt+Shift+F5", ["pin"] = "Ctrl+Alt+Shift+F6", ["park"] = "Ctrl+Alt+Shift+F7",
-            ["recover"] = "Ctrl+Alt+Shift+F8", ["opacityUp"] = "Ctrl+Alt+Shift+F9", ["opacityDown"] = "Ctrl+Alt+Shift+F10"
+            ["undoLayout"] = "Ctrl+Alt+Shift+F8", ["opacityUp"] = "Ctrl+Alt+Shift+F9", ["opacityDown"] = "Ctrl+Alt+Shift+F10"
         };
         store.SavePreferences(); return store;
     }
@@ -1339,6 +1405,34 @@ internal static class SmokeTests
         undo.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await WaitAsync("footer undo restores both overlapping windows", () => !undo.IsEnabled && before.All(w =>
             Pair().Any(a => a.Handle == w.Handle && WindowStateRules.Near(a.VisualRect, w.VisualRect))), 8000);
+
+        await UseBothFixturesAsync();
+        shell.ShowShell();
+        await WaitAsync("workbench owns input before the second manual arrangement", () =>
+            Native.GetForegroundWindow() == new WindowInteropHelper(shell).Handle);
+        var beforeHotkey = Pair();
+        arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await WaitAsync("a second arrangement creates a real undo operation for the new shortcut", () =>
+            undo.IsEnabled && Pair().Any(w => beforeHotkey.Any(old => old.Handle == w.Handle && !WindowStateRules.Near(old.VisualRect, w.VisualRect))), 8000);
+        using (var shortcutDesktop = new DesktopIntegration(shell, shell.Manager))
+        using (var probe = new HwndSource(new HwndSourceParameters("Shortcut registration probe", 1, 1)
+        {
+            WindowStyle = unchecked((int)0x80000000)
+        }))
+        {
+            shortcutDesktop.ActionRequested += async action => await shell.OnDesktopActionAsync(action);
+            shortcutDesktop.ApplyHotkeys(new() { ["recover"] = "Ctrl+Shift+F22", ["undoLayout"] = "Ctrl+Shift+F24" });
+            bool legacyFree = Native.RegisterHotKey(probe.Handle, 1, 6, 0x85); // F22
+            if (legacyFree) Native.UnregisterHotKey(probe.Handle, 1);
+            Assert(legacyFree, "the previously configured bulk restore hotkey is not registered");
+            bool newFree = Native.RegisterHotKey(probe.Handle, 2, 6, 0x87); // F24
+            if (newFree) Native.UnregisterHotKey(probe.Handle, 2);
+            Assert(!newFree, "Windows actually reserves the configured undo arrangement chord");
+            Assert(Native.PostMessage(new WindowInteropHelper(shell).Handle, 0x0312, 1, (nint)((0x87 << 16) | 6)),
+                "dispatch a registered undo hotkey through WM_HOTKEY");
+            await WaitAsync("the new global hotkey undoes the real arrangement", () => !undo.IsEnabled && beforeHotkey.All(w =>
+                Pair().Any(a => a.Handle == w.Handle && WindowStateRules.Near(a.VisualRect, w.VisualRect))), 8000);
+        }
         var modes = ((Panel)shell.FindName("FooterModes")).Children.OfType<RadioButton>().ToArray();
         RadioButton Mode(AutomaticLayoutMode mode) => modes.Single(b => Equals(b.Tag, mode.ToString()));
         shell.ShowShell();
@@ -1419,6 +1513,9 @@ internal static class SmokeTests
         var apply = (Button)shell.FindName("ApplyKeysButton");
         var originalPin = pin.Text;
         var originalShow = show.Text;
+        var undoKey = (TextBox)shell.FindName("UndoKeyBox");
+        Assert(shell.FindName("RecoverKeyBox") is null && undoKey.IsVisible && string.IsNullOrEmpty(undoKey.Text),
+            "shortcut page removes bulk recovery and exposes unbound undo arrangement");
         using var desktop = new DesktopIntegration(shell, shell.Manager);
         // Use an isolated chord to exercise the same WM_HOTKEY route as a binding already owned by WinWindow.
         const string probe = "Ctrl+Shift+F23";
@@ -1438,6 +1535,21 @@ internal static class SmokeTests
         Assert(saved["show"] == originalPin && saved["pin"] == originalShow, "two shortcuts can be swapped and saved together");
         show.Text = originalShow; pin.Text = originalPin;
         apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+        undoKey.Focus(); shell.CaptureRegisteredHotkey(originalShow);
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(string.IsNullOrEmpty(store.Preferences.Hotkeys["undoLayout"]), "undo shortcut participates in existing duplicate validation");
+        undoKey.Focus(); shell.CaptureRegisteredHotkey("Ctrl+Shift+F24");
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(new StateStore(store.DirectoryPath).Preferences.Hotkeys["undoLayout"] == "Ctrl+Shift+F24",
+            "new undo shortcut can be recorded and persisted");
+        ((Button)shell.FindName("ResetKeysButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(undoKey.Text == "" && store.Preferences.Hotkeys["undoLayout"] == "Ctrl+Shift+F24",
+            "filling defaults clears the undo draft without changing the applied map");
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var defaults = new StateStore(store.DirectoryPath).Preferences.Hotkeys;
+        Assert(!defaults.ContainsKey("recover") && defaults["undoLayout"] == "",
+            "applying defaults removes the new undo binding and never restores the bulk recovery binding");
     }
 
     private static async Task CheckHoverPreviewAsync(MainWindow shell, WindowItem item)
@@ -1616,6 +1728,179 @@ internal static class SmokeTests
             Stop(clicked.Process);
             await Task.WhenAll(other.Process.WaitForExitAsync(), clicked.Process.WaitForExitAsync());
         }
+    }
+
+
+    private static async Task CheckTitleToolbarVisibilityAsync(MainWindow shell, WindowItem chosen, nint secondHwnd, StateStore store)
+    {
+        var box = (CheckBox)shell.FindName("ShowTitleToolbarsBox");
+        var settings = (ToggleButton)shell.FindName("SettingsButton");
+        var nav = (ListBox)shell.FindName("SettingsNav");
+        bool nativeInput = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+
+        async Task<ContextMenu> OpenToolbarMenu(WindowItem item)
+        {
+            Native.SetForegroundWindow(item.Hwnd);
+            await WaitAsync("target is foreground for toolbar context menu", () =>
+                Native.GetForegroundWindow() == item.Hwnd && shell.HasTitleOverlay(item));
+            shell.OnDesktopWindowsChanged(foreground: true);
+            nint handle = shell.GetTitleOverlayHandle(item);
+            var toolbar = (Border)Application.Current.Windows.Cast<Window>()
+                .Single(w => new WindowInteropHelper(w).Handle == handle).Content;
+            var menu = toolbar.ContextMenu;
+            Assert(menu.Items.OfType<MenuItem>().Select(m => m.Header?.ToString()).SequenceEqual(
+                new[] { UiText.Get("Close"), UiText.Get("CloseTitleToolbarPermanently"), UiText.Get("RemoveWindow") }),
+                "toolbar right-click menu exposes distinct local close, global close, and removal actions");
+            if (nativeInput)
+            {
+                // 专用 CI 桌面验证真实右键；普通本地自测只打开 WPF 菜单，不移动用户鼠标。
+                Assert(Native.GetCursorPos(out var previous) && Native.GetWindowRect(handle, out _), "read toolbar bounds and cursor");
+                try
+                {
+                    if (!Native.GetWindowRect(handle, out var bounds)) throw new InvalidOperationException("Toolbar disappeared.");
+                    var point = new Native.Point { X = bounds.Left + (bounds.Right - bounds.Left) / 2, Y = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
+                    // 模拟真实用户先移到另一扇浮条、再按鼠标的时序，让 WPF/HWND 完成鼠标进入与命中更新。
+                    Assert(Native.SetCursorPos(point.X, point.Y), "move the pointer onto the target toolbar");
+                    await Task.Delay(180);
+                    await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    bool rightReleased = false;
+                    int downs = 0, ups = 0, contexts = 0;
+                    var source = HwndSource.FromHwnd(handle)!;
+                    HwndSourceHook raw = (nint hwnd, int message, nint wp, nint lp, ref bool handled) =>
+                    {
+                        if (message is 0x0204 or 0x00A4) downs++;
+                        if (message is 0x0205 or 0x00A5) ups++;
+                        if (message == 0x007B) contexts++;
+                        return 0;
+                    };
+                    MouseButtonEventHandler observed = (_, e) => rightReleased |= e.ChangedButton == MouseButton.Right;
+                    source.AddHook(raw);
+                    toolbar.AddHandler(Mouse.PreviewMouseUpEvent, observed, handledEventsToo: true);
+                    try
+                    {
+                        Assert(Native.SendClickForTest(point, handle, right: true), "send a real Win32 right click to the quick toolbar");
+                        await WaitAsync("right click opens the actual context menu", () => (rightReleased || ups > 0) && menu.IsOpen);
+                        if (!rightReleased)
+                            Report("PASS: the native context-menu path opens the toolbar menu when WPF does not route the right release");
+                    }
+                    catch (TimeoutException ex)
+                    {
+                        throw new TimeoutException($"{ex.Message}; native down/up/context={downs}/{ups}/{contexts}, right release={rightReleased}, menu open={menu.IsOpen}, capture={Mouse.Captured}, directly over={Mouse.DirectlyOver}, bar={handle}, target={item.Hwnd}, foreground={Native.GetForegroundWindow()}", ex);
+                    }
+                    finally { source.RemoveHook(raw); toolbar.RemoveHandler(Mouse.PreviewMouseUpEvent, observed); }
+                }
+                finally { Native.SetCursorPos(previous.X, previous.Y); }
+            }
+            else
+            {
+                menu.PlacementTarget = toolbar;
+                menu.IsOpen = true;
+            }
+            return menu;
+        }
+
+        async Task ChooseToolbarAction(WindowItem item, int actionIndex)
+        {
+            var menu = await OpenToolbarMenu(item);
+            menu.Items.OfType<MenuItem>().ElementAt(actionIndex).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            // 等上一菜单关闭和释放捕获后再进行下一次原生右键，不把弹层的正常退场时间算成新点击。
+            await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            await WaitAsync("the previous toolbar menu releases input", () => !menu.IsOpen && Mouse.Captured is null);
+        }
+
+        async Task RestoreFromRow(WindowItem item)
+        {
+            shell.ShowShell();
+            var row = await FindRowAsync(shell, item);
+            var card = (Border)row.FindName("CardFrame");
+            var menu = card.ContextMenu;
+            menu.PlacementTarget = card;
+            menu.IsOpen = true;
+            var restore = (MenuItem)row.FindName("RestoreToolbarItem");
+            await WaitAsync("management list context menu offers local toolbar recovery", () => menu.IsOpen && restore.Visibility == Visibility.Visible);
+            restore.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            await WaitAsync("restoring from the managed row shows the toolbar again", () => shell.HasTitleOverlay(item));
+        }
+
+        async Task SetGlobal(bool enabled)
+        {
+            shell.ShowShell();
+            if (settings.IsChecked != true) settings.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "WindowManagementSection"));
+            shell.UpdateLayout();
+            Assert(box.IsVisible, "global toolbar toggle is on the window management page");
+            box.IsChecked = enabled;
+            box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await WaitAsync("global toolbar setting persists on disk", () =>
+                store.Preferences.ShowTitleToolbars == enabled &&
+                new StateStore(store.DirectoryPath).Preferences.ShowTitleToolbars == enabled);
+            settings.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        }
+
+        await ChooseToolbarAction(chosen, 0);
+        shell.OnDesktopWindowsChanged(foreground: true);
+        await shell.Manager.RefreshAsync();
+        Native.ShowWindowAsync(chosen.Hwnd, Native.Minimized);
+        await WaitAsync("temporarily dismissed target minimizes", () => Native.IsIconic(chosen.Hwnd));
+        Native.ShowWindowAsync(chosen.Hwnd, Native.Restore);
+        await WaitAsync("temporarily dismissed target restores", () => Native.IsRestoredWindow(chosen.Hwnd, false));
+        await shell.Manager.RefreshAsync();
+        await Task.Delay(500);
+        Assert(!shell.HasTitleOverlay(chosen) && shell.GetTitleOverlayHandle(chosen) == 0 &&
+            store.Preferences.ShowTitleToolbars && chosen.IsManaged && Native.IsWindow(chosen.Hwnd),
+            "local close survives repeated refreshes, does not disable the global setting, and keeps the target managed");
+        await RestoreFromRow(chosen);
+
+        await SetGlobal(false);
+        Assert(!shell.HasTitleOverlay(chosen) && shell.GetTitleOverlayHandle(chosen) == 0,
+            "turning off the global setting immediately removes an existing title toolbar");
+        await shell.AddTargetAsync(secondHwnd, pin: false);
+        var peer = shell.Manager.Items.Single(w => w.Hwnd == secondHwnd);
+        Native.ShowWindowAsync(peer.Hwnd, Native.Restore);
+        await WaitAsync("new target becomes a normal window", () => Native.IsRestoredWindow(peer.Hwnd, false));
+        var work = new Native.MonitorInfo();
+        Assert(Native.GetMonitorInfo(Native.MonitorFromWindow(peer.Hwnd, 2), ref work), "read the second target work area");
+        Assert(Native.SetWindowPos(peer.Hwnd, 0, work.Work.Right - 310, work.Work.Bottom - 230, 300, 200, Native.NoActivate | 4),
+            "place the peer away from the chosen target title bar");
+        await shell.Manager.SetOpacityAsync(peer, 62);
+        await shell.Manager.SetPinAsync(peer, true, updateRule: false);
+        await Task.Delay(500);
+        Assert(!shell.HasTitleOverlay(peer) && shell.GetTitleOverlayHandle(peer) == 0 &&
+            peer.IsManaged && Native.IsTopmost(peer.Hwnd) && peer.Opacity == 62,
+            "new windows have no toolbar while disabled but ordinary window management still works");
+        await shell.ExecuteRowAsync(chosen, "collapseIcon");
+        await WaitAsync("recovery icon still works with global title toolbars disabled", () =>
+            chosen.IsIconCollapsed && shell.HasCollapsedIconOverlay(chosen) && !shell.HasTitleOverlay(chosen));
+        await shell.ExecuteRowAsync(chosen, "expandIcon");
+        await WaitAsync("recovery still opens the target without recreating the disabled toolbar", () =>
+            !chosen.IsIconCollapsed && Native.IsWindowVisible(chosen.Hwnd) &&
+            !shell.HasCollapsedIconOverlay(chosen) && !shell.HasTitleOverlay(chosen));
+
+        await SetGlobal(true);
+        await WaitAsync("re-enabling shows both existing and newly managed window toolbars", () =>
+            shell.HasTitleOverlay(chosen) && shell.HasTitleOverlay(peer));
+        await ChooseToolbarAction(chosen, 0);
+        // 全局开关不覆盖单窗口主动关闭；只有恢复、移出重挂或进程退出才解除这项临时决定。
+        await ChooseToolbarAction(peer, 1);
+        await WaitAsync("permanent toolbar close saves the same global switch and hides all title toolbars", () =>
+            box.IsChecked == false && !new StateStore(store.DirectoryPath).Preferences.ShowTitleToolbars &&
+            shell.GetTitleOverlayHandle(chosen) == 0 && shell.GetTitleOverlayHandle(peer) == 0);
+        Assert(chosen.IsManaged && peer.IsManaged && Native.IsTopmost(peer.Hwnd),
+            "permanent close does not unpin or unmanage any target");
+        await SetGlobal(true);
+        await WaitAsync("re-enabling respects the previously dismissed window", () =>
+            shell.HasTitleOverlay(peer) && !shell.HasTitleOverlay(chosen));
+        await RestoreFromRow(chosen);
+
+        await ChooseToolbarAction(peer, 2);
+        await WaitAsync("toolbar removal restores ordinary managed state without closing the app", () =>
+            !peer.IsManaged && !Native.IsTopmost(peer.Hwnd) && Native.IsWindowVisible(peer.Hwnd) &&
+            Native.IsWindow(peer.Hwnd) && shell.GetTitleOverlayHandle(peer) == 0 &&
+            ((Native.Style(peer.Hwnd) & Native.Layered) == 0 ||
+                Native.GetLayeredWindowAttributes(peer.Hwnd, out _, out byte alpha, out _) && alpha == 255));
+        Assert(shell.HasTitleOverlay(chosen) && store.Preferences.ShowTitleToolbars,
+            "removing one target leaves the other toolbar and global setting enabled");
     }
 
     private static async Task CheckTitleBarOverlayAndLaunchAsync(MainWindow shell, WindowItem chosen, StateStore store, string output, List<Process> processes)
@@ -1929,6 +2214,8 @@ internal static class SmokeTests
             newBadge.Left < x + 80 && newBadge.Top < y + 80);
         await shell.ExecuteRowAsync(chosen, "activate");
         await WaitAsync("the row opens the collapsed window", () => !chosen.IsIconCollapsed && Native.IsWindowVisible(chosen.Hwnd));
+
+        await CheckTitleToolbarVisibilityAsync(shell, chosen, second.Hwnd, store);
 
         string launchData = Path.Combine(output, "launch-check-" + Guid.NewGuid().ToString("N"));
         var launchStore = new StateStore(launchData);

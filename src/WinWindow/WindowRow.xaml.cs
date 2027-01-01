@@ -168,6 +168,15 @@ public partial class WindowRow : UserControl
     private void Reset_Click(object sender, RoutedEventArgs e) => Execute("reset");
     private void Copy_Click(object sender, RoutedEventArgs e) => Execute("copy");
 
+    private void RowMenu_Opened(object sender, RoutedEventArgs e) =>
+        RestoreToolbarItem.Visibility = _item is { } item && Owner?.CanRestoreTitleToolbar(item) == true
+            ? Visibility.Visible : Visibility.Collapsed;
+
+    private void RestoreToolbar_Click(object sender, RoutedEventArgs e)
+    {
+        if (_item is { } item) Owner?.RestoreTitleToolbar(item);
+    }
+
     private void RowMenu_Opening(object sender, ContextMenuEventArgs e)
     {
         if (_item is null) { e.Handled = true; return; }

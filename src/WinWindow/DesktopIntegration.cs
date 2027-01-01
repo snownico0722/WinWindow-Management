@@ -241,6 +241,8 @@ internal sealed class DesktopIntegration : IDisposable
             int id = 1;
             foreach (var entry in settings)
             {
+                // 批量还原仍可从托盘菜单调用，但旧版本的快捷键动作不再注册。
+                if (entry.Key == "recover") continue;
                 var key = ParseHotkey(entry.Value);
                 if (key.Key == 0) continue;
                 if (!Native.RegisterHotKey(_hwnd, id, key.Modifiers | 0x4000, key.Key)) throw new Win32Exception(UiText.Format("ShortcutRegistrationFailed", entry.Value));

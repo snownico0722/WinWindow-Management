@@ -210,12 +210,13 @@ internal sealed class Preferences
     public bool AggressiveTopmost { get; set; }
     public bool EnablePinSound { get; set; } = true;
     public bool ShowPinNotifications { get; set; }
+    public bool ShowTitleToolbars { get; set; } = true;
     public int QuickOpacity { get; set; } = 50;
     public bool EnhancedBackgroundKeep { get; set; }
     public bool LockBackgroundCursorPos { get; set; }
     public bool SnapshotLookbackEnabled { get; set; } = true;
     public bool ManualTopmost { get; set; }
-    public double Width { get; set; } = 580;
+    public double Width { get; set; } = 600;
     public double Height { get; set; } = 500;
     public double? Left { get; set; }
     public double? Top { get; set; }
@@ -225,7 +226,7 @@ internal sealed class Preferences
     public static Dictionary<string, string> DefaultHotkeys() => new()
     {
         ["show"] = "Win+Ctrl+Space", ["pin"] = "Win+Ctrl+T", ["park"] = "Win+Ctrl+M",
-        ["arrange"] = "", ["recover"] = "Win+Ctrl+Shift+R", ["opacityUp"] = "Win+Ctrl+OemPlus", ["opacityDown"] = "Win+Ctrl+OemMinus"
+        ["arrange"] = "", ["undoLayout"] = "", ["opacityUp"] = "Win+Ctrl+OemPlus", ["opacityDown"] = "Win+Ctrl+OemMinus"
     };
 }
 internal static class OwnWindowPolicy

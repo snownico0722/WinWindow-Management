@@ -97,6 +97,14 @@ jobs:
         if: env.SKIP_RELEASE_TESTS != 'true'
         shell: pwsh
         run: ./scripts/test-packaged.ps1
+      - name: Upload settings review screenshots
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: settings-review-screenshots
+          path: TestResults/standard/settings-*Section.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Attach standalone executables to GitHub Release
         if: env.CREATE_RELEASE == 'true' || github.event_name == 'release' || steps.existing.outputs.tag != ''
         uses: actions/github-script@v9

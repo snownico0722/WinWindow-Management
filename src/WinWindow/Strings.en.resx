@@ -70,7 +70,7 @@
   <data name="ExportFile" xml:space="preserve"><value>WinWindow-layout-{0:yyyyMMdd}.zip</value></data>
   <data name="ExportRecords" xml:space="preserve"><value>Export records…</value></data>
   <data name="Exported" xml:space="preserve"><value>Records exported.</value></data>
-  <data name="Feedback" xml:space="preserve"><value>Feedback</value></data>
+  <data name="Feedback" xml:space="preserve"><value>Pin feedback</value></data>
   <data name="FillDefaults" xml:space="preserve"><value>Fill in default shortcuts</value></data>
   <data name="FilterEscape" xml:space="preserve"><value>Filter windows (Esc to close)</value></data>
   <data name="FilterShortcut" xml:space="preserve"><value>Filter windows (Ctrl+F)</value></data>
@@ -247,7 +247,7 @@
   <data name="CurrentSnapshot" xml:space="preserve"><value>Save snapshot</value></data>
   <data name="CurrentSnapshotHint" xml:space="preserve"><value>Save a ZIP on the desktop with about 10 seconds of window changes, titles, and layout records after clicking. If recent activity is enabled, include up to five minutes of history. Review window titles, app paths, and interaction details before sharing.</value></data>
   <data name="SnapshotLookback" xml:space="preserve"><value>Include recent activity in snapshots</value></data>
-  <data name="SnapshotLookbackHint" xml:space="preserve"><value>This option keeps up to five minutes of window states, pointer events, popup transitions, and layout decisions in memory and includes them when you save a snapshot. Turning it off clears the in-memory history; continuous recording has a separate switch.</value></data>
+  <data name="SnapshotLookbackHint" xml:space="preserve"><value>Save Snapshot exports about ten seconds of activity after the click to your desktop. This option includes up to five preceding minutes of window states, pointer events, popup transitions and layout decisions kept only in memory. Turning it off clears the in-memory history. Continuous recording is separate. Check titles, app paths and interaction details before sharing.</value></data>
   <data name="SnapshotCapturing" xml:space="preserve"><value>Capturing 10 seconds of window activity…</value></data>
   <data name="SnapshotSaved" xml:space="preserve"><value>Saved to desktop · {0}</value></data>
   <data name="SnapshotDesktopMissing" xml:space="preserve"><value>The Windows desktop folder is unavailable.</value></data>
@@ -295,7 +295,7 @@ Click to expand · Drag to move</value></data>
   <data name="VerticalFillHint" xml:space="preserve"><value>Only consider filling windows whose top and bottom are already near the work area edges. Drag down to restore heights filled by WinWindow, not heights you set manually.</value></data>
   <data name="ClearPersonalization" xml:space="preserve"><value>Clear personalization</value></data>
   <data name="ClearPersonalizationEllipsis" xml:space="preserve"><value>Clear personalization…</value></data>
-  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>Clear locally learned placement, switching habits, and arrangement timing? Raw records, imported rules, and app settings stay unchanged. Local learned rules and their execution permissions are removed.</value></data>
+  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>Clear locally learned placement, switching habits, and arrangement timing? Raw records, imported rules, the local identity key, app settings, and previous exports stay unchanged. Local learned rules and their execution permissions are removed.</value></data>
   <data name="PersonalizationCleared" xml:space="preserve"><value>Local personalization cleared. Software records preserved.</value></data>
   <data name="BehaviorLearningSettings" xml:space="preserve"><value>Learning settings</value></data>
   <data name="BehaviorExecution" xml:space="preserve"><value>Rule execution</value></data>
@@ -310,4 +310,25 @@ Click to expand · Drag to move</value></data>
   <data name="BehaviorExportFile" xml:space="preserve"><value>WinWindow-window-switching-rules.json</value></data>
   <data name="ExportSelection" xml:space="preserve"><value>Export selected</value></data>
   <data name="Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="WindowManagement" xml:space="preserve"><value>Window management</value></data>
+  <data name="AppearanceLanguage" xml:space="preserve"><value>Appearance &amp; language</value></data>
+  <data name="StartupExit" xml:space="preserve"><value>Startup &amp; exit</value></data>
+  <data name="SpecializedLayout" xml:space="preserve"><value>Specialized arrangement</value></data>
+  <data name="SnapshotSection" xml:space="preserve"><value>Snapshots</value></data>
+  <data name="ContinuousRecording" xml:space="preserve"><value>Continuous recording</value></data>
+  <data name="RecordFiles" xml:space="preserve"><value>Files</value></data>
+  <data name="DataCleanup" xml:space="preserve"><value>Clear data</value></data>
+  <data name="RecordExportHint" xml:space="preserve"><value>The exported ZIP is for analysis and includes original records, rules, and some learned profiles. It is not a restorable personalization backup. Check for private information before sharing.</value></data>
+  <data name="DataCleanupHint" xml:space="preserve"><value>Records and personalization are cleared separately. Imported rules, the local identity key, app settings, and previously exported files are preserved.</value></data>
+  <data name="PlacementLearningSettings" xml:space="preserve"><value>Learning settings</value></data>
+  <data name="PlacementResults" xml:space="preserve"><value>Learning results</value></data>
+  <data name="PlacementNoResults" xml:space="preserve"><value>No local learning suggestions to display yet.</value></data>
+  <data name="PlacementLearningOff" xml:space="preserve"><value>Local placement learning is off.</value></data>
+  <data name="BehaviorRuleFiles" xml:space="preserve"><value>Rule files</value></data>
+  <data name="ShowTitleToolbars" xml:space="preserve"><value>Show quick toolbars</value></data>
+  <data name="ShowTitleToolbarsHint" xml:space="preserve"><value>Show the three quick buttons on managed window title bars. Turning this off only hides the toolbars; window management and recovery icons still work.</value></data>
+  <data name="ShowTitleToolbar" xml:space="preserve"><value>Show quick toolbar</value></data>
+  <data name="CloseTitleToolbarHint" xml:space="preserve"><value>Hide only this window's toolbar. Right-click its managed list entry to show it again.</value></data>
+  <data name="CloseTitleToolbarPermanently" xml:space="preserve"><value>Turn off all toolbars</value></data>
+  <data name="CloseTitleToolbarPermanentlyHint" xml:space="preserve"><value>Turn off toolbars for all windows. Re-enable them in Settings → Window management.</value></data>
 </root>

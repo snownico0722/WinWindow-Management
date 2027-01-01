@@ -6,11 +6,20 @@
 
 ## Unreleased
 
-[与最新正式版比较](https://github.com/snownico0722/WinWindow-Management/compare/v3.5.0...main)
+[与最新正式版比较](https://github.com/snownico0722/WinWindow-Management/compare/v3.6.0...main)
+
+## v3.6.0 · 2027-01-01
+
+[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.6.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.5.0...v3.6.0)
+
+- 将设置重新分为七页，默认 600×500 DIP、最小 600×380 DIP；已有较窄设置自动调整，悬浮胶囊不变。按选项依赖和学习/执行、记录/文件/清理分组。
+- 窗口快捷工具栏默认开启，可在设置中全局关闭。右键提供关闭当前浮条、永久关闭、移出管理；单窗临时关闭可从管理列表右键恢复。修复置顶且非激活的浮条遗漏 WPF 右键事件时的原生菜单入口。
+- 移除批量还原已管理窗口的全局快捷键，原菜单操作保留；新增撤销上次整理的快捷键，默认未绑定，不继承旧还原键。
+- 保留原有窗口管理、自动整理权限、Smart v3.17 与学习引擎、个性化及规则授权逻辑。
 
 ## v3.5.0 · 2027-01-01
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.5.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.4.0...v3.5.0)
+[历史发行说明](docs/releases/v3.5.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.4.0...v3.5.0)
 
 - 简化主界面、设置、操作反馈及习惯学习的中英文名称和说明，不改变整理引擎及执行权限。
 - 「记录与导出」分别清空软件记录与个性化，保留另一类数据、明确导入的规则及应用设置。
@@ -18,7 +27,7 @@
 
 ## v3.4.0 · 2027-01-01
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.4.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.3.0...v3.4.0)
+[历史发行说明](docs/releases/v3.4.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.3.0...v3.4.0)
 
 ### Smart v3.17
 
@@ -32,7 +41,7 @@
 
 ## v3.3.0 · 2026-12-29
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.3.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.2.0...v3.3.0)
+[历史发行说明](docs/releases/v3.3.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.2.0...v3.3.0)
 
 ### Smart v3.16
 
@@ -46,7 +55,7 @@
 
 ## v3.2.0 · 2026-12-27
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.2.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.1.0...v3.2.0)
+[历史发行说明](docs/releases/v3.2.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.1.0...v3.2.0)
 
 本版包含 Smart v3.13 至 v3.15 和个人规则格式 v9。旧版个人规则仍可读取。
 
@@ -76,7 +85,7 @@
 
 ## v3.1.0 · 2026-12-02
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.1.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.0.0...v3.1.0)
+[历史发行说明](docs/releases/v3.1.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.0.0...v3.1.0)
 
 ### 桌面整理与行为学习
 
@@ -93,7 +102,7 @@
 
 ## v3.0.0 · 2026-12-02
 
-[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.0.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v2.0.0...v3.0.0)
+[历史发行说明](docs/releases/v3.0.0.md) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v2.0.0...v3.0.0)
 
 核心场景明确为单屏 16:9。本版覆盖 Smart v3.7–v3.12、摆放学习 v2.9–v2.10 和个人规则 v8。正式版在初次发布后重新构建并替换标准版发行附件。
 

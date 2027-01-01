@@ -70,7 +70,7 @@
   <data name="ExportFile" xml:space="preserve"><value>WinWindow-布局记录-{0:yyyyMMdd}.zip</value></data>
   <data name="ExportRecords" xml:space="preserve"><value>导出记录…</value></data>
   <data name="Exported" xml:space="preserve"><value>记录已导出。</value></data>
-  <data name="Feedback" xml:space="preserve"><value>操作反馈</value></data>
+  <data name="Feedback" xml:space="preserve"><value>置顶反馈</value></data>
   <data name="FillDefaults" xml:space="preserve"><value>填入默认快捷键</value></data>
   <data name="FilterEscape" xml:space="preserve"><value>筛选已管理窗口 (Esc 收起)</value></data>
   <data name="FilterShortcut" xml:space="preserve"><value>筛选已管理窗口 (Ctrl+F)</value></data>
@@ -247,7 +247,7 @@
   <data name="CurrentSnapshot" xml:space="preserve"><value>保存快照</value></data>
   <data name="CurrentSnapshotHint" xml:space="preserve"><value>在桌面保存 ZIP，包含点击后约 10 秒的窗口变化、标题和整理记录。开启最近活动记录后，还会附上过去最多 5 分钟。分享前请检查其中的窗口标题、应用路径和操作信息。</value></data>
   <data name="SnapshotLookback" xml:space="preserve"><value>快照附带最近活动记录</value></data>
-  <data name="SnapshotLookbackHint" xml:space="preserve"><value>此选项只在内存中滚动保留最近最多 5 分钟的窗口状态、鼠标操作、弹层变化和整理决策，点击「保存快照」才一并导出。关闭后清空内存中的历史；长期录制另有开关。</value></data>
+  <data name="SnapshotLookbackHint" xml:space="preserve"><value>「保存快照」在桌面导出点击后约 10 秒的记录。此选项只在内存中滚动保留点击前最多 5 分钟的窗口状态、鼠标操作、弹层变化和整理决策，并在保存时附上。关闭选项会清空内存历史，长期录制另有开关。分享前请检查窗口标题、应用路径和操作信息。</value></data>
   <data name="SnapshotCapturing" xml:space="preserve"><value>正在采集 10 秒窗口快照…</value></data>
   <data name="SnapshotSaved" xml:space="preserve"><value>已保存到桌面 · {0}</value></data>
   <data name="SnapshotDesktopMissing" xml:space="preserve"><value>找不到 Windows 桌面文件夹。</value></data>
@@ -295,7 +295,7 @@
   <data name="VerticalFillHint" xml:space="preserve"><value>窗口上下边缘已接近工作区时才考虑自动拉满。只有系统拉满的高度可以下拖还原，自己拉满的窗口不受影响。</value></data>
   <data name="ClearPersonalization" xml:space="preserve"><value>清空个性化</value></data>
   <data name="ClearPersonalizationEllipsis" xml:space="preserve"><value>清空个性化…</value></data>
-  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>清空本机学习的摆放习惯、窗口切换习惯和整理时机？原始记录、导入的规则和应用设置保留；旧的本机学习规则及其执行授权一并清除。</value></data>
+  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>清空本机学习的摆放习惯、窗口切换习惯和整理时机？原始记录、导入的规则、本机身份密钥、应用设置和已导出的文件保留；旧的本机学习规则及其执行授权一并清除。</value></data>
   <data name="PersonalizationCleared" xml:space="preserve"><value>本机个性化已清空，软件记录保留。</value></data>
   <data name="BehaviorLearningSettings" xml:space="preserve"><value>学习设置</value></data>
   <data name="BehaviorExecution" xml:space="preserve"><value>规则执行</value></data>
@@ -310,4 +310,25 @@
   <data name="BehaviorExportFile" xml:space="preserve"><value>WinWindow-窗口切换规则.json</value></data>
   <data name="ExportSelection" xml:space="preserve"><value>导出所选</value></data>
   <data name="Cancel" xml:space="preserve"><value>取消</value></data>
+  <data name="WindowManagement" xml:space="preserve"><value>窗口管理</value></data>
+  <data name="AppearanceLanguage" xml:space="preserve"><value>外观与语言</value></data>
+  <data name="StartupExit" xml:space="preserve"><value>启动与退出</value></data>
+  <data name="SpecializedLayout" xml:space="preserve"><value>专项整理</value></data>
+  <data name="SnapshotSection" xml:space="preserve"><value>快照</value></data>
+  <data name="ContinuousRecording" xml:space="preserve"><value>长期录制</value></data>
+  <data name="RecordFiles" xml:space="preserve"><value>文件</value></data>
+  <data name="DataCleanup" xml:space="preserve"><value>清理数据</value></data>
+  <data name="RecordExportHint" xml:space="preserve"><value>导出的 ZIP 用于分析，含原始记录、规则和部分学习档案，并非可一键恢复的个性化备份。分享前请检查隐私信息。</value></data>
+  <data name="DataCleanupHint" xml:space="preserve"><value>软件记录和个性化各自清理，不互相删除。导入的规则、本机身份密钥、应用设置和已导出的文件均保留。</value></data>
+  <data name="PlacementLearningSettings" xml:space="preserve"><value>学习设置</value></data>
+  <data name="PlacementResults" xml:space="preserve"><value>学习结果</value></data>
+  <data name="PlacementNoResults" xml:space="preserve"><value>暂无可显示的本机学习建议。</value></data>
+  <data name="PlacementLearningOff" xml:space="preserve"><value>本机摆放习惯学习已关闭。</value></data>
+  <data name="BehaviorRuleFiles" xml:space="preserve"><value>规则文件</value></data>
+  <data name="ShowTitleToolbars" xml:space="preserve"><value>显示快捷工具栏</value></data>
+  <data name="ShowTitleToolbarsHint" xml:space="preserve"><value>在受管窗口标题栏显示三个快捷按钮。禁用仅隐藏工具栏，不影响窗口管理或恢复图标。</value></data>
+  <data name="ShowTitleToolbar" xml:space="preserve"><value>显示快捷工具栏</value></data>
+  <data name="CloseTitleToolbarHint" xml:space="preserve"><value>仅关闭当前窗口的工具栏。可在管理列表右键重新显示。</value></data>
+  <data name="CloseTitleToolbarPermanently" xml:space="preserve"><value>永久关闭</value></data>
+  <data name="CloseTitleToolbarPermanentlyHint" xml:space="preserve"><value>关闭所有窗口的快捷工具栏，可在设置 → 窗口管理重新开启。</value></data>
 </root>
