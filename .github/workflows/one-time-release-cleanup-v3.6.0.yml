@@ -1,0 +1,85 @@
+name: One-time cleanup of historical v3.6.0 releases
+on:
+  push:
+    branches: ["ops/release-cleanup-v3.6.0"]
+permissions:
+  contents: write
+concurrency:
+  group: release-cleanup-v3.6.0
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify latest release and delete exactly the authorized historical releases
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            if (owner + '/' + repo !== 'snownico0722/WinWindow-Management') throw new Error('Unexpected repository');
+            const keep = {"id":506960895,"tag":"v3.6.0","commit":"8859faa56a39d57b67565b56f5bff9200c533aa3","published":"2027-01-01T22:13:10Z","assets":[{"id":986170008,"name":"WinWindow-win-x64-self-contained.exe","size":72500893,"digest":"sha256:6192e7d481e39a7a349aa67c22f8a4b4d8a2a681220cdecbd77452adfb1fda42"},{"id":986169922,"name":"WinWindow-win-x64.exe","size":10655832,"digest":"sha256:e03a37383ef68d64c3e17e91b73086f776eff2f1cf00622b05c544983357976f"}]};
+            const expected = [{"id":506841235,"tag":"v3.5.0","ref":"4477dd7b88d373a3df67f20862560e679619ba84","assets":[{"id":985569242,"name":"WinWindow-win-x64-self-contained.exe"},{"id":985569118,"name":"WinWindow-win-x64.exe"}]},{"id":506743349,"tag":"v3.4.0","ref":"6738f618f11265bcdc3d74052ad6afc29a4f243a","assets":[{"id":985093764,"name":"WinWindow-win-x64-self-contained.exe"},{"id":985093638,"name":"WinWindow-win-x64.exe"}]},{"id":502736887,"tag":"v3.3.0","ref":"95c8809d6a11de8b306d0e743b9ed96c9ddb31fb","assets":[{"id":966381619,"name":"WinWindow-win-x64-self-contained.exe"},{"id":966381466,"name":"WinWindow-win-x64.exe"}]},{"id":499224675,"tag":"v3.2.0","ref":"60ae6516c72e28021f3b0ba4cb816e2e35bf0004","assets":[{"id":950574882,"name":"WinWindow-win-x64-self-contained.exe"},{"id":950574784,"name":"WinWindow-win-x64.exe"}]},{"id":466957792,"tag":"v3.1.0","ref":"9365282cd27fa467326783f33d30b2536874fed3","assets":[{"id":824311535,"name":"WinWindow-win-x64-self-contained.exe"},{"id":824311416,"name":"WinWindow-win-x64.exe"}]},{"id":466816604,"tag":"v3.0.0","ref":"80e220790194de0ce90944815bb0a115401c3b36","assets":[{"id":823849147,"name":"WinWindow-win-x64-self-contained.exe"},{"id":823849063,"name":"WinWindow-win-x64.exe"}]}];
+            const exact = new Map(expected.map(r => [r.id, r]));
+            const compareAssets = (left, right) => JSON.stringify(left.sort((a,b) => a.id-b.id)) === JSON.stringify(right.sort((a,b) => a.id-b.id));
+            async function verifyKeep() {
+              const { data: current } = await github.rest.repos.getLatestRelease({ owner, repo });
+              if (current.id !== keep.id || current.tag_name !== keep.tag || current.draft || current.prerelease)
+                throw new Error('Expected published v3.6.0 is not latest; no cleanup');
+              const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: keep.tag });
+              const { data: main } = await github.rest.git.getRef({ owner, repo, ref: 'heads/main' });
+              if (commit.sha !== keep.commit || main.object.sha !== keep.commit)
+                throw new Error('Latest tag or main has moved; no cleanup');
+              if (current.assets.some(a => a.state !== 'uploaded') ||
+                  !compareAssets(current.assets.map(a => ({id:a.id,name:a.name,size:a.size,digest:a.digest})), keep.assets))
+                throw new Error('Expected new release assets are not intact; no cleanup');
+            }
+            async function verifyTag(old) {
+              const { data: tag } = await github.rest.git.getRef({ owner, repo, ref: 'tags/' + old.tag });
+              if (tag.object.sha !== old.ref) throw new Error('Historical tag changed: ' + old.tag);
+            }
+            async function confirmGone(method, params, description) {
+              try { await method(params); }
+              catch (e) { if (e.status === 404) return; throw e; }
+              throw new Error('Still present: ' + description);
+            }
+            await verifyKeep();
+            let current = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            if (current.filter(r => r.id === keep.id).length !== 1)
+              throw new Error('The verified new release is missing from the list');
+            const targets = current.filter(r => r.id !== keep.id);
+            for (const release of targets) {
+              const old = exact.get(release.id);
+              if (!old || old.tag !== release.tag_name ||
+                  !compareAssets(release.assets.map(a => ({id:a.id,name:a.name})), old.assets) ||
+                  !release.published_at || Date.parse(release.published_at) >= Date.parse(keep.published))
+                throw new Error('Unexpected release or assets: ' + release.tag_name + '; no deletion attempted');
+            }
+            for (const old of expected) await verifyTag(old);
+            core.info('Verified latest ' + keep.tag + ', both uploaded assets, main/tag commit, and ' + targets.length + ' exact historical releases.');
+            let deleted = 0, deletedAssets = 0;
+            for (const release of targets) {
+              const old = exact.get(release.id);
+              await verifyKeep();
+              await github.rest.repos.deleteRelease({ owner, repo, release_id: old.id });
+              await confirmGone(p => github.rest.repos.getRelease(p), { owner, repo, release_id: old.id }, old.tag);
+              for (const asset of old.assets) {
+                await confirmGone(p => github.rest.repos.getReleaseAsset(p), { owner, repo, asset_id: asset.id }, asset.name + ' (' + old.tag + ')');
+                deletedAssets++;
+              }
+              await verifyTag(old);
+              deleted++;
+              core.info('Deleted release ' + old.tag + ' (id ' + old.id + '), confirmed ' + old.assets.length + ' uploaded attachments are gone; tag unchanged.');
+            }
+            await verifyKeep();
+            for (const old of expected) {
+              await verifyTag(old);
+              await confirmGone(p => github.rest.repos.getRelease(p), { owner, repo, release_id: old.id }, old.tag);
+              for (const asset of old.assets)
+                await confirmGone(p => github.rest.repos.getReleaseAsset(p), { owner, repo, asset_id: asset.id }, asset.name + ' (' + old.tag + ')');
+            }
+            current = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page:100 });
+            if (current.length !== 1 || current[0].id !== keep.id)
+              throw new Error('Unexpected surviving release(s); no unrecognized release was deleted');
+            core.info('Cleanup completed: deleted ' + deleted + ' Release records and ' + deletedAssets + ' attached files during this run. Exactly one Release remains: ' + keep.tag + '. All six old tags unchanged.');
+            core.notice('Release cleanup verified: ' + keep.tag + ' remains, ' + deleted + ' releases / ' + deletedAssets + ' uploaded files removed.');
