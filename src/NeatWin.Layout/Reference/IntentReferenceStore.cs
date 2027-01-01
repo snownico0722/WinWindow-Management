@@ -203,6 +203,16 @@ public sealed class IntentReferenceStore
         WriteCandidate(Path.Combine(_directory, WindowBehaviorRules.FileName), rules, WindowBehaviorRules.Json);
     }
 
+    internal void ExportBehaviorRules(string destination, WindowBehaviorRules rules)
+    {
+        if (!rules.IsValid()) throw new JsonException("Invalid behavior rules.");
+        // 导出是副本，不能绕过导入路径改写运行时正在使用的规则。
+        if (StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(destination),
+            Path.GetFullPath(Path.Combine(_directory, WindowBehaviorRules.FileName))))
+            throw new IOException(NeatWin.App.LayoutStrings.LayoutText.Get("ExportLiveRulesRejected"));
+        WriteCandidate(destination, rules, WindowBehaviorRules.Json);
+    }
+
     internal void ImportPlacementRules(string source)
     {
         var rules = ReadCandidate<CompiledLayoutRules>(source, LayoutRuleFile.Json);
@@ -231,17 +241,33 @@ public sealed class IntentReferenceStore
 
     public void Clear()
     {
-        Placement.Clear();
+        ClearRecords();
+        ClearPersonalization(preserveIdentity: false);
+    }
+
+    internal void ClearRecords()
+    {
+        // 原始记录单独清理，不能误删本机画像、规则文件或配置。
+        lock (_diagnosticFiles)
+        {
+            if (Directory.Exists(_directory))
+                foreach (var path in LogFiles()) File.Delete(path);
+            Interlocked.Exchange(ref _prunedLogs, 0);
+        }
+    }
+
+    internal void ClearPersonalization(bool preserveIdentity = true)
+    {
+        // 等后台学习档案写入结束；保留日志、用户导入的规则、设置及开关状态。
+        Placement.Clear(preserveIdentity);
         _preparedReference = null;
         if (Placement.Writes != null) _liveReference = IntentReferenceDocument.Empty;
         if (!Directory.Exists(_directory)) return;
-        foreach (var path in LogFiles()) File.Delete(path);
-        File.Delete(ProfilePath);
-        File.Delete(ProfilePath + ".tmp");
-        File.Delete(BehaviorFitsPath);
-        File.Delete(TimingPath);
-        File.Delete(FitPath);
-        Interlocked.Exchange(ref _prunedLogs, 0);
+        foreach (var path in new[] { ProfilePath, BehaviorFitsPath, TimingPath, FitPath })
+        {
+            File.Delete(path);
+            File.Delete(path + ".tmp");
+        }
     }
 
     public void ExportRecords(string destination) => ExportRecords(destination, null);

@@ -232,12 +232,12 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="LanguageChoices" Tag="en" Content="English" Click="Language_Changed"/>
             </WrapPanel>
             <CheckBox x:Name="DarkBox" Content="{DynamicResource Text.DarkTheme}" Click="Settings_Click"/>
-            <CheckBox x:Name="TrayBox" Content="{DynamicResource Text.ExitOnClose}" Click="Settings_Click"/>
+            <CheckBox x:Name="TrayBox" Content="{DynamicResource Text.ExitOnClose}" Click="Settings_Click" ToolTip="{DynamicResource Text.ExitOnCloseHint}"/>
             <CheckBox x:Name="StartupBox" Content="{DynamicResource Text.StartWithWindows}" Click="Startup_Click"/>
             <CheckBox x:Name="AdministratorStartupBox" Content="{DynamicResource Text.RunAsAdministrator}" Click="AdministratorStartup_Click" ToolTip="{DynamicResource Text.RunAsAdministratorHint}"/>
             <TextBlock Text="{DynamicResource Text.Feedback}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
-            <CheckBox x:Name="SoundBox" Content="{DynamicResource Text.PinSound}" Click="Settings_Click"/>
-            <CheckBox x:Name="NotificationBox" Content="{DynamicResource Text.PinNotifications}" Click="Settings_Click"/>
+            <CheckBox x:Name="SoundBox" Content="{DynamicResource Text.PinSound}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
+            <CheckBox x:Name="NotificationBox" Content="{DynamicResource Text.PinNotifications}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
             <TextBlock Text="{DynamicResource Text.QuickActionsSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <DockPanel Margin="0,3" MaxWidth="360" HorizontalAlignment="Left" Width="320" ToolTip="{DynamicResource Text.DefaultQuickOpacityHint}">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -254,6 +254,7 @@
             <CheckBox x:Name="AggressiveBox" Content="{DynamicResource Text.AggressiveCheck}" Click="Settings_Click" ToolTip="{DynamicResource Text.AggressiveHint}"/>
             <TextBlock Text="{DynamicResource Text.BackgroundSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <CheckBox x:Name="EnhancedBackgroundBox" Content="{DynamicResource Text.EnhancedBackground}" Click="Settings_Click" ToolTip="{DynamicResource Text.EnhancedBackgroundHint}"/>
+            <TextBlock Text="{DynamicResource Text.EnhancedBackgroundSummary}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,6"/>
             <CheckBox x:Name="LockCursorPosBox" Content="{DynamicResource Text.LockBackgroundCursor}" Click="Settings_Click" ToolTip="{DynamicResource Text.LockBackgroundCursorHint}"/>
           </StackPanel>
         </ScrollViewer>
@@ -275,7 +276,7 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Balanced}" Tag="Balanced" Checked="LayoutChoice_Checked"/>
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Assertive}" Tag="Assertive" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
-            <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click"/>
+            <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click" ToolTip="{DynamicResource Text.VerticalFillHint}"/>
             <CheckBox x:Name="VideoBars" Content="{DynamicResource Text.VideoBars}" Click="LayoutPreference_Click"/>
             <WrapPanel x:Name="VideoChoices" Margin="0,0,0,6">
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Checked="LayoutChoice_Checked"/>
@@ -336,7 +337,8 @@
               <WrapPanel Margin="0,12,0,0">
                 <Button Content="{DynamicResource Text.OpenDataFolder}" Click="OpenData_Click" Margin="0,0,8,0"/>
                 <Button Content="{DynamicResource Text.ExportRecords}" Click="ExportData_Click" Margin="0,0,8,0"/>
-                <Button Content="{DynamicResource Text.ClearRecordsEllipsis}" Click="ClearData_Click" Style="{StaticResource QuietButton}"/>
+                <Button x:Name="ClearRecordsButton" Content="{DynamicResource Text.ClearRecordsEllipsis}" Click="ClearData_Click" Style="{StaticResource QuietButton}" Margin="0,0,8,0"/>
+                <Button x:Name="ClearPersonalizationButton" Content="{DynamicResource Text.ClearPersonalizationEllipsis}" Click="ClearPersonalization_Click" Style="{StaticResource QuietButton}"/>
               </WrapPanel>
             </StackPanel>
           </StackPanel>
@@ -355,13 +357,20 @@
         </ScrollViewer>
         <ScrollViewer x:Name="BehaviorSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
           <StackPanel Margin="18,0,10,14">
-            <TextBlock Text="{DynamicResource Text.BehaviorLearning}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
+            <TextBlock Text="{DynamicResource Text.BehaviorLearningSettings}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <CheckBox x:Name="LearnBehaviorSwitch" Content="{DynamicResource Text.LearnBehaviorTiming}" Click="LearnBehavior_Click"/>
             <TextBlock Text="{DynamicResource Text.BehaviorLearningHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,10"/>
             <CheckBox x:Name="AutoEnableBehaviorSwitch" Content="{DynamicResource Text.AutoEnableBehavior}" Click="AutoEnableBehavior_Click"/>
             <TextBlock Text="{DynamicResource Text.AutoEnableBehaviorHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+            <WrapPanel Margin="0,0,0,4">
+              <Button x:Name="ImportBehaviorButton" Content="{DynamicResource Text.ImportBehaviorRules}" Click="ImportBehavior_Click" Margin="0,0,8,4"/>
+              <Button x:Name="ExportBehaviorButton" Content="{DynamicResource Text.ExportBehaviorRules}" Click="ExportBehavior_Click" Margin="0,0,0,4"/>
+            </WrapPanel>
+            <TextBlock Text="{DynamicResource Text.BehaviorExportHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <Border Height="1" Background="{DynamicResource Line}" Margin="0,2,0,10"/>
+            <TextBlock x:Name="BehaviorExecutionHeading" Text="{DynamicResource Text.BehaviorExecution}" Style="{StaticResource SectionTitle}" Margin="0,2,0,6"/>
+            <TextBlock Text="{DynamicResource Text.BehaviorExecutionHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
             <StackPanel x:Name="BehaviorRulesPanel"/>
-            <Button Content="{DynamicResource Text.ImportBehaviorRules}" HorizontalAlignment="Left" Click="ImportBehavior_Click" Margin="0,12,0,0"/>
           </StackPanel>
         </ScrollViewer>
       </Grid>

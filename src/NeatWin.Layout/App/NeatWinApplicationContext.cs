@@ -379,6 +379,9 @@ internal sealed class NeatWinApplicationContext : IDisposable
     internal void SetAutoEnableBehavior(bool enabled) => _behaviorMonitor.SetAutoEnableNewRules(enabled);
     internal void SetBehaviorEnabled(string id, bool enabled) => _behaviorMonitor.SetEnabled(id, enabled);
     internal void ImportBehaviorRules(string path) => _behaviorMonitor.ImportRules(path);
+    internal (WindowBehaviorRule[] Rules, int Skipped) BehaviorExport => _behaviorMonitor.ExportableRules();
+    internal void ExportBehaviorRules(string path, WindowBehaviorRule[] rules) =>
+        _referenceStore.ExportBehaviorRules(path, new(Rules: rules));
     internal void ImportPlacementRules(string path)
     {
         _referenceStore.ImportPlacementRules(path);
@@ -478,16 +481,27 @@ internal sealed class NeatWinApplicationContext : IDisposable
     }
     internal void ClearRecorderData()
     {
-        _journal.EndFollowup("clear");
+        _recorder.RequireOwner();
+        _journal.EndFollowup("clear-records");
         _journal.ResetDiagnostics();
-        _recorder.Clear();
+        _recorder.ClearRecords();
+        _behaviorMonitor.RecordingChanged();
+    }
+
+    internal void ClearPersonalizationData()
+    {
+        _recorder.RequireOwner();
+        // 旧的后台拟合任务不得在清空后发布结果；已提交窗口的位置及恢复许可不属于学习档案。
+        ClearPlacementShadow();
+        // 时机画像与原始诊断共用后台写入者。先把待写内容落盘，再删除时机画像，
+        // 不能为了重置学习把待写日志也丢掉，也不能让旧时机画像在清空后复活。
+        _ = _journal.FlushDiagnostics();
+        _recorder.ClearPersonalization();
         _workspaceMonitor.Timing.Restore(null);
         _savedTimingRevision = _workspaceMonitor.Timing.Revision;
-        ClearPlacementShadow();
         _behaviorMonitor.ClearLearning();
         _companionReturn.Clear();
         _returnMemory.Clear();
-        _verticalFillManager.Clear();
         _taskSession.Invalidate();
     }
     private void ClearPlacementShadow()

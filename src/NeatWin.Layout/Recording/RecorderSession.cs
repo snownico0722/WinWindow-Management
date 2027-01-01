@@ -254,10 +254,15 @@ internal sealed partial class RecorderSession : IDisposable
         }
     }
 
-    internal void Clear()
+    internal void RequireOwner()
     {
-        RecordingEpoch++;
         if (!_ownsSingleton) throw new InvalidOperationException(LayoutText.Get("RecorderInUse"));
+    }
+
+    internal void ClearRecords()
+    {
+        RequireOwner();
+        RecordingEpoch++;
         // 清除返回后，任何上一个录制周期的异步批次都不能重新生成文件。
         FinishInputWrites();
         _inputWrites.Clear();
@@ -265,10 +270,8 @@ internal sealed partial class RecorderSession : IDisposable
         _droppedGestureEvents = 0;
         _interactionBatch.Clear(); _droppedInteractions = 0; InputHistory.Clear();
         _pointerBatch.Clear(); _droppedPointerStrokes = 0; _pointerWindows = null;
-        _store.Clear();
-        SessionLearning.Reset();
-        SizeMemory.Clear();
-        _instanceHabits = [];
+        _store.ClearRecords();
+        // 清理录制并不清理已经学到的摆放偏好、尺寸记忆或当次会话的学习结果。
         ResetActivity();
         _pending.Clear();
         _active = null;
@@ -279,6 +282,19 @@ internal sealed partial class RecorderSession : IDisposable
         _error = null;
         _contextDirty = !_paused;
         PublishStatus();
+    }
+
+    internal void ClearPersonalization()
+    {
+        RequireOwner();
+        // 原始记录及已排队的记录写入保留；未结算的旧学习手势不能为清空后的画像投票。
+        _store.ClearPersonalization();
+        SessionLearning.Reset();
+        SizeMemory.Clear();
+        _instanceHabits = [];
+        _pending.Clear();
+        _active = null;
+        _lastPlan.Clear();
     }
 
     private void OnTimerTick(object? sender, EventArgs e)

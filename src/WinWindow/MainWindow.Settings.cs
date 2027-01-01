@@ -356,6 +356,80 @@ public partial class MainWindow
         });
     }
 
+    private WindowBehaviorRule[]? PickBehaviorExportRules(WindowBehaviorRule[] rules)
+    {
+        if (rules.Length <= WindowBehaviorRules.MaxRules) return rules;
+        // 现有规则文件仍最多 32 条。只在超过上限时让用户选择，本次导出不修改规则列表或任何勾选。
+        var dialog = new Window
+        {
+            Owner = this, Title = UiText.Get("ExportBehaviorRules"), Width = 480, Height = 480,
+            MinWidth = 320, MinHeight = 260, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false
+        };
+        if (TryFindResource("Surface") is Brush background) dialog.Background = background;
+        if (TryFindResource("Ink") is Brush foreground) dialog.Foreground = foreground;
+        var panel = new DockPanel { Margin = new Thickness(14) };
+        dialog.Content = panel;
+        var hint = new TextBlock
+        {
+            Text = UiText.Format("BehaviorExportChooseHint", rules.Length, WindowBehaviorRules.MaxRules),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
+        };
+        DockPanel.SetDock(hint, Dock.Top); panel.Children.Add(hint);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0) };
+        var export = new Button { Content = UiText.Get("ExportSelection"), IsDefault = true, Padding = new Thickness(12, 5, 12, 5) };
+        var cancel = new Button { Content = UiText.Get("Cancel"), IsCancel = true, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
+        buttons.Children.Add(export); buttons.Children.Add(cancel);
+        DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons);
+        var list = new ListBox { SelectionMode = SelectionMode.Multiple };
+        panel.Children.Add(list);
+        foreach (var rule in rules)
+        {
+            string action = UiText.Get(rule.Action == WindowBehaviorAction.Close ? "BehaviorClose" : "BehaviorMinimize");
+            string target = rule.NextApps is { Length: > 0 } ? string.Join(", ", rule.NextApps) : UiText.Get("BehaviorNextApp");
+            list.Items.Add(new ListBoxItem
+            {
+                Tag = rule,
+                Content = new TextBlock { Text = UiText.Format(rule.RequireNewProcess ? "BehaviorNewProcessHint" : "BehaviorImportedHint",
+                    rule.SourceApp, target, action), TextWrapping = TextWrapping.Wrap }
+            });
+        }
+        WindowBehaviorRule[]? selected = null;
+        export.Click += (_, _) =>
+        {
+            if (list.SelectedItems.Count is < 1 or > WindowBehaviorRules.MaxRules)
+            {
+                MessageBox.Show(dialog, UiText.Format("BehaviorExportLimit", WindowBehaviorRules.MaxRules), dialog.Title,
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            selected = list.SelectedItems.Cast<ListBoxItem>().Select(item => (WindowBehaviorRule)item.Tag).ToArray();
+            dialog.DialogResult = true;
+        };
+        return dialog.ShowDialog() == true ? selected : null;
+    }
+
+    private async void ExportBehavior_Click(object sender, RoutedEventArgs e)
+    {
+        await ApplyBehaviorAsync(async () =>
+        {
+            try
+            {
+                var available = await EnsureLayout().ReadBehaviorExportAsync();
+                if (available.Rules.Length == 0) { ShowStatus(UiText.Get("BehaviorExportNone")); return; }
+                if (PickBehaviorExportRules(available.Rules) is not { } selected) return;
+                var dialog = new Microsoft.Win32.SaveFileDialog { Filter = UiText.Get("JsonFilter"),
+                    FileName = UiText.Get("BehaviorExportFile") };
+                if (dialog.ShowDialog(this) != true) return;
+                await EnsureLayout().ExportBehaviorRulesAsync(dialog.FileName, selected);
+                ShowStatus(UiText.Format("BehaviorRulesExported", selected.Length) +
+                    (available.Skipped > 0 ? UiText.Format("BehaviorExportSkipped", available.Skipped) : ""));
+            }
+            catch (Exception ex) { ShowStatus(ex.Message); }
+        });
+    }
+
     private RecorderStatus? _lastRecorderStatus;
 
     private void DisplayRecorder(RecorderStatus status)
@@ -396,6 +470,17 @@ public partial class MainWindow
     private async void ClearData_Click(object sender, RoutedEventArgs e)
     {
         if (MessageBox.Show(this, UiText.Get("ClearQuestion"), UiText.Get("ClearRecords"), MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
-            await RunAsync(async () => { SnapshotHistory.Clear(); await EnsureLayout().ClearAsync(); ShowStatus(UiText.Get("RecordsCleared")); });
+            await RunAsync(async () => { await EnsureLayout().ClearRecordsAsync(); SnapshotHistory.Clear(); ShowStatus(UiText.Get("RecordsCleared")); });
+    }
+    private async void ClearPersonalization_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, UiText.Get("ClearPersonalizationQuestion"), UiText.Get("ClearPersonalization"),
+            MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
+            await RunAsync(async () =>
+            {
+                await EnsureLayout().ClearPersonalizationAsync();
+                await ReadBehaviorsAsync();
+                ShowStatus(UiText.Get("PersonalizationCleared"));
+            });
     }
 }

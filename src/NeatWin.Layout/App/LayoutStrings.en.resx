@@ -8,14 +8,14 @@
   <data name="CaptureFailed" xml:space="preserve"><value>Could not capture window state. {0}</value></data>
   <data name="Columns" xml:space="preserve"><value>Columns</value></data>
   <data name="ConfirmationFailed" xml:space="preserve"><value>Could not verify the window state. {0}</value></data>
-  <data name="ContentFit" xml:space="preserve"><value>Fit to content</value></data>
+  <data name="ContentFit" xml:space="preserve"><value>Resize windows to fit content</value></data>
   <data name="DesktopChanged" xml:space="preserve"><value>The desktop changed after planning. No changes were made.</value></data>
   <data name="DesktopLayout" xml:space="preserve"><value>Desktop layout</value></data>
   <data name="DisplayReflow" xml:space="preserve"><value>Rearrange display</value></data>
   <data name="WindowAccess" xml:space="preserve"><value>Expose window controls</value></data>
   <data name="NoLayoutImprovement" xml:space="preserve"><value>Checked the desktop. No better arrangement at the current strength.</value></data>
-  <data name="EdgeBleed" xml:space="preserve"><value>Edge overflow adjustment</value></data>
-  <data name="EdgeRow" xml:space="preserve"><value>Side by side</value></data>
+  <data name="EdgeBleed" xml:space="preserve"><value>Allow part of a window offscreen</value></data>
+  <data name="EdgeRow" xml:space="preserve"><value>Side by side with edge overlap</value></data>
   <data name="Grid" xml:space="preserve"><value>Grid</value></data>
   <data name="KeepColumns" xml:space="preserve"><value>Preserve columns</value></data>
   <data name="LayerIncomplete" xml:space="preserve"><value>Stacking was incomplete. The original order was restored where possible.</value></data>
@@ -44,10 +44,10 @@
   <data name="RecorderUnavailable" xml:space="preserve"><value>Recorder unavailable.</value></data>
   <data name="Recording" xml:space="preserve"><value>Recording</value></data>
   <data name="RescueArea" xml:space="preserve"><value>Restore accessible area</value></data>
-  <data name="Restack" xml:space="preserve"><value>Adjust stacking order</value></data>
-  <data name="ReversibleFill" xml:space="preserve"><value>Reversible vertical fill</value></data>
+  <data name="Restack" xml:space="preserve"><value>Adjust front-to-back window order</value></data>
+  <data name="ReversibleFill" xml:space="preserve"><value>Fill window height</value></data>
   <data name="Rows" xml:space="preserve"><value>Rows</value></data>
-  <data name="SharedEdge" xml:space="preserve"><value>Shared viewing edge</value></data>
+  <data name="SharedEdge" xml:space="preserve"><value>Align windows for shared reading</value></data>
   <data name="Stack" xml:space="preserve"><value>Group stack</value></data>
   <data name="Unavailable" xml:space="preserve"><value>Unavailable</value></data>
   <data name="UndoFailed" xml:space="preserve"><value>Undo failed. {0}</value></data>
@@ -56,10 +56,11 @@
   <data name="AttentionLayout" xml:space="preserve"><value>Fit windows to the current task</value></data>
   <data name="WorkingPair" xml:space="preserve"><value>Main and companion side by side</value></data>
   <data name="WatchedRegion" xml:space="preserve"><value>Expose preferred region</value></data>
-  <data name="LayeredWorkspace" xml:space="preserve"><value>Layered working windows</value></data>
+  <data name="LayeredWorkspace" xml:space="preserve"><value>Overlap while keeping window sizes</value></data>
   <data name="WorkingOverlap" xml:space="preserve"><value>Partially overlapping pair</value></data>
   <data name="IdleMinimizeRequested" xml:space="preserve"><value>Requested minimization of one idle window.</value></data>
   <data name="IdleMinimizeVerified" xml:space="preserve"><value>Minimized one idle window.</value></data>
   <data name="IdleMinimizeUnconfirmed" xml:space="preserve"><value>The idle window was not observed minimized.</value></data>
   <data name="VideoAspectLayout" xml:space="preserve"><value>Adjust video aspect ratio</value></data>
+  <data name="ExportLiveRulesRejected" xml:space="preserve"><value>The export cannot overwrite the live rule file. Choose another destination.</value></data>
 </root>

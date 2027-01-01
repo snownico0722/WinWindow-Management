@@ -210,16 +210,19 @@ internal sealed class PlacementHistoryStore(string directory)
         _samples = next;
     }
 
-    internal void Clear()
+    internal void Clear(bool preserveIdentity = false)
     {
         // 清空是一个明确边界。等只读句柄释放和旧写入完成，再清缓存和删文件。
         _warmup?.GetAwaiter().GetResult();
         _warmup = null;
         Writes?.Clear();
         _legacyKeys.Clear();
-        _key = null; _samples = null; _durableFeedback = null; _ratings = null; _feedbackDirty = false; _sessionFeedback.Clear();
+        if (!preserveIdentity) _key = null;
+        _samples = null; _durableFeedback = null; _ratings = null; _feedbackDirty = false; _sessionFeedback.Clear();
         if (!Directory.Exists(directory)) return;
-        foreach (var p in new[] { HistoryPath, KeyPath, FeedbackPath }) { File.Delete(p); File.Delete(p + ".tmp"); }
+        foreach (var p in new[] { HistoryPath, FeedbackPath }) { File.Delete(p); File.Delete(p + ".tmp"); }
+        // 本机密钥并非学习结果。保留导入的规则时必须保留身份映射，否则规则文件虽在却不再命中。
+        if (!preserveIdentity) { File.Delete(KeyPath); File.Delete(KeyPath + ".tmp"); }
     }
 }
 

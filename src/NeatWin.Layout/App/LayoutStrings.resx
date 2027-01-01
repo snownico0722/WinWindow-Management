@@ -8,14 +8,14 @@
   <data name="CaptureFailed" xml:space="preserve"><value>捕获失败：{0}</value></data>
   <data name="Columns" xml:space="preserve"><value>左右排布</value></data>
   <data name="ConfirmationFailed" xml:space="preserve"><value>确认窗口状态失败：{0}</value></data>
-  <data name="ContentFit" xml:space="preserve"><value>内容尺度调整</value></data>
+  <data name="ContentFit" xml:space="preserve"><value>按内容调整窗口大小</value></data>
   <data name="DesktopChanged" xml:space="preserve"><value>桌面在规划后发生变化，本次未执行。</value></data>
   <data name="DesktopLayout" xml:space="preserve"><value>桌面整理</value></data>
   <data name="DisplayReflow" xml:space="preserve"><value>重排显示器窗口</value></data>
   <data name="WindowAccess" xml:space="preserve"><value>露出窗口操作区</value></data>
   <data name="NoLayoutImprovement" xml:space="preserve"><value>已分析桌面，当前整理强度下没有更合适的摆法。</value></data>
-  <data name="EdgeBleed" xml:space="preserve"><value>边缘空间交换</value></data>
-  <data name="EdgeRow" xml:space="preserve"><value>叠边并排</value></data>
+  <data name="EdgeBleed" xml:space="preserve"><value>窗口部分伸出屏幕</value></data>
+  <data name="EdgeRow" xml:space="preserve"><value>并排并保留边缘重叠</value></data>
   <data name="Grid" xml:space="preserve"><value>多行排布</value></data>
   <data name="KeepColumns" xml:space="preserve"><value>保留列关系重排</value></data>
   <data name="LayerIncomplete" xml:space="preserve"><value>层级调用未全部成功，已在安全条件允许时恢复原顺序。</value></data>
@@ -26,7 +26,7 @@
   <data name="LayoutStopped" xml:space="preserve"><value>桌面整理已停止：{0}</value></data>
   <data name="LocalAdjust" xml:space="preserve"><value>局部微调</value></data>
   <data name="ManualMoveDetected" xml:space="preserve"><value>检测到新的手动调整，未覆盖窗口位置。</value></data>
-  <data name="MonitorFailed" xml:space="preserve"><value>窗口事件监听失败，未开始记录。请重新启动 NeatWin。</value></data>
+  <data name="MonitorFailed" xml:space="preserve"><value>窗口事件监听失败，未开始记录。请重新启动 WinWindow。</value></data>
   <data name="MonitorPartial" xml:space="preserve"><value>层级／前台监听不可用，仍可记录拖动；请重启检查。</value></data>
   <data name="MonitorUnavailable" xml:space="preserve"><value>无法启用自动整理监听。</value></data>
   <data name="NoWindows" xml:space="preserve"><value>当前没有可整理的普通窗口。置顶、最大化和全屏窗口会保留位置。</value></data>
@@ -44,10 +44,10 @@
   <data name="RecorderUnavailable" xml:space="preserve"><value>记录器不可用。</value></data>
   <data name="Recording" xml:space="preserve"><value>正在记录</value></data>
   <data name="RescueArea" xml:space="preserve"><value>恢复可操作区域</value></data>
-  <data name="Restack" xml:space="preserve"><value>调整前后层级</value></data>
-  <data name="ReversibleFill" xml:space="preserve"><value>可逆纵向填满</value></data>
+  <data name="Restack" xml:space="preserve"><value>调整窗口前后顺序</value></data>
+  <data name="ReversibleFill" xml:space="preserve"><value>自动拉满窗口高度</value></data>
   <data name="Rows" xml:space="preserve"><value>上下排布</value></data>
-  <data name="SharedEdge" xml:space="preserve"><value>共同观看贴边</value></data>
+  <data name="SharedEdge" xml:space="preserve"><value>共同阅读窗口贴边</value></data>
   <data name="Stack" xml:space="preserve"><value>成组叠放</value></data>
   <data name="Unavailable" xml:space="preserve"><value>不可用</value></data>
   <data name="UndoFailed" xml:space="preserve"><value>撤销失败：{0}</value></data>
@@ -56,10 +56,11 @@
   <data name="AttentionLayout" xml:space="preserve"><value>按当前任务分配空间</value></data>
   <data name="WorkingPair" xml:space="preserve"><value>主副窗口并排</value></data>
   <data name="WatchedRegion" xml:space="preserve"><value>露出常用区域</value></data>
-  <data name="LayeredWorkspace" xml:space="preserve"><value>保留工作尺寸叠放</value></data>
+  <data name="LayeredWorkspace" xml:space="preserve"><value>保留窗口大小并重叠摆放</value></data>
   <data name="WorkingOverlap" xml:space="preserve"><value>主副窗边缘重叠</value></data>
   <data name="IdleMinimizeRequested" xml:space="preserve"><value>已请求收起一个静置窗口。</value></data>
   <data name="IdleMinimizeVerified" xml:space="preserve"><value>已收起一个静置窗口。</value></data>
   <data name="IdleMinimizeUnconfirmed" xml:space="preserve"><value>未观察到静置窗口进入最小化状态。</value></data>
   <data name="VideoAspectLayout" xml:space="preserve"><value>调整视频比例</value></data>
+  <data name="ExportLiveRulesRejected" xml:space="preserve"><value>不能将导出文件覆盖正在使用的规则。请选择其他保存位置。</value></data>
 </root>
