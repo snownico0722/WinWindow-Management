@@ -1414,14 +1414,14 @@ internal static class SmokeTests
         arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await WaitAsync("a second arrangement creates a real undo operation for the new shortcut", () =>
             undo.IsEnabled && Pair().Any(w => beforeHotkey.Any(old => old.Handle == w.Handle && !WindowStateRules.Near(old.VisualRect, w.VisualRect))), 8000);
-        using (var desktop = new DesktopIntegration(shell, shell.Manager))
+        using (var shortcutDesktop = new DesktopIntegration(shell, shell.Manager))
         using (var probe = new HwndSource(new HwndSourceParameters("Shortcut registration probe", 1, 1)
         {
             WindowStyle = unchecked((int)0x80000000)
         }))
         {
-            desktop.ActionRequested += async action => await shell.OnDesktopActionAsync(action);
-            desktop.ApplyHotkeys(new() { ["recover"] = "Ctrl+Shift+F22", ["undoLayout"] = "Ctrl+Shift+F24" });
+            shortcutDesktop.ActionRequested += async action => await shell.OnDesktopActionAsync(action);
+            shortcutDesktop.ApplyHotkeys(new() { ["recover"] = "Ctrl+Shift+F22", ["undoLayout"] = "Ctrl+Shift+F24" });
             bool legacyFree = Native.RegisterHotKey(probe.Handle, 1, 6, 0x85); // F22
             if (legacyFree) Native.UnregisterHotKey(probe.Handle, 1);
             Assert(legacyFree, "the previously configured bulk restore hotkey is not registered");
