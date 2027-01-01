@@ -1759,8 +1759,22 @@ internal static class SmokeTests
                 {
                     if (!Native.GetWindowRect(handle, out var bounds)) throw new InvalidOperationException("Toolbar disappeared.");
                     var point = new Native.Point { X = bounds.Left + (bounds.Right - bounds.Left) / 2, Y = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
+                    // 模拟真实用户先移到另一扇浮条、再按鼠标的时序，让 WPF/HWND 完成鼠标进入与命中更新。
+                    Assert(Native.SetCursorPos(point.X, point.Y), "move the pointer onto the target toolbar");
+                    await Task.Delay(180);
+                    await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                     bool rightReleased = false;
+                    int downs = 0, ups = 0, contexts = 0;
+                    var source = HwndSource.FromHwnd(handle)!;
+                    HwndSourceHook raw = (nint hwnd, int message, nint wp, nint lp, ref bool handled) =>
+                    {
+                        if (message is 0x0204 or 0x00A4) downs++;
+                        if (message is 0x0205 or 0x00A5) ups++;
+                        if (message == 0x007B) contexts++;
+                        return 0;
+                    };
                     MouseButtonEventHandler observed = (_, e) => rightReleased |= e.ChangedButton == MouseButton.Right;
+                    source.AddHook(raw);
                     toolbar.AddHandler(Mouse.PreviewMouseUpEvent, observed, handledEventsToo: true);
                     try
                     {
@@ -1769,9 +1783,9 @@ internal static class SmokeTests
                     }
                     catch (TimeoutException ex)
                     {
-                        throw new TimeoutException($"{ex.Message}; right release={rightReleased}, menu open={menu.IsOpen}, capture={Mouse.Captured}, foreground={Native.GetForegroundWindow()}", ex);
+                        throw new TimeoutException($"{ex.Message}; native down/up/context={downs}/{ups}/{contexts}, right release={rightReleased}, menu open={menu.IsOpen}, capture={Mouse.Captured}, directly over={Mouse.DirectlyOver}, bar={handle}, target={item.Hwnd}, foreground={Native.GetForegroundWindow()}", ex);
                     }
-                    finally { toolbar.RemoveHandler(Mouse.PreviewMouseUpEvent, observed); }
+                    finally { source.RemoveHook(raw); toolbar.RemoveHandler(Mouse.PreviewMouseUpEvent, observed); }
                 }
                 finally { Native.SetCursorPos(previous.X, previous.Y); }
             }
