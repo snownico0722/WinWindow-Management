@@ -226,7 +226,7 @@ internal sealed class Preferences
     public static Dictionary<string, string> DefaultHotkeys() => new()
     {
         ["show"] = "Win+Ctrl+Space", ["pin"] = "Win+Ctrl+T", ["park"] = "Win+Ctrl+M",
-        ["arrange"] = "", ["recover"] = "Win+Ctrl+Shift+R", ["opacityUp"] = "Win+Ctrl+OemPlus", ["opacityDown"] = "Win+Ctrl+OemMinus"
+        ["arrange"] = "", ["undoLayout"] = "", ["opacityUp"] = "Win+Ctrl+OemPlus", ["opacityDown"] = "Win+Ctrl+OemMinus"
     };
 }
 internal static class OwnWindowPolicy

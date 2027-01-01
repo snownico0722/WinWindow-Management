@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         _keyEditors = new()
         {
             ["arrange"] = ArrangeKeyBox, ["show"] = ShowKeyBox, ["pin"] = PinKeyBox,
-            ["park"] = ParkKeyBox, ["recover"] = RecoverKeyBox,
+            ["park"] = ParkKeyBox, ["undoLayout"] = UndoKeyBox,
             ["opacityUp"] = UpKeyBox, ["opacityDown"] = DownKeyBox
         };
         var p = store.Preferences;

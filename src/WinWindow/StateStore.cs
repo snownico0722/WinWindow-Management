@@ -31,6 +31,8 @@ internal sealed class StateStore
         Preferences.QuickOpacity = Math.Clamp(Preferences.QuickOpacity, 1, 99);
         Preferences.Rules ??= new();
         Preferences.Hotkeys ??= WinWindow.Preferences.DefaultHotkeys();
+        // 旧键还原的是全部受管窗口，不是撤销最近整理。升级不把旧组合键解释成新动作。
+        Preferences.Hotkeys.Remove("recover");
         foreach (var pair in WinWindow.Preferences.DefaultHotkeys()) Preferences.Hotkeys.TryAdd(pair.Key, pair.Value);
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); SavePreferences(); };

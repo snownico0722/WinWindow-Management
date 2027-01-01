@@ -319,17 +319,17 @@
               <TextBox x:Name="PinKeyBox" Grid.Row="1" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
               <TextBlock Grid.Row="2" Text="{DynamicResource Text.ForceMinimize}" VerticalAlignment="Center"/>
               <TextBox x:Name="ParkKeyBox" Grid.Row="2" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
-              <TextBlock Grid.Row="3" Text="{DynamicResource Text.RestoreAll}" VerticalAlignment="Center"/>
-              <TextBox x:Name="RecoverKeyBox" Grid.Row="3" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
-              <TextBlock Grid.Row="4" Text="{DynamicResource Text.IncreaseOpacity}" VerticalAlignment="Center"/>
-              <TextBox x:Name="UpKeyBox" Grid.Row="4" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
-              <TextBlock Grid.Row="5" Text="{DynamicResource Text.DecreaseOpacity}" VerticalAlignment="Center"/>
-              <TextBox x:Name="DownKeyBox" Grid.Row="5" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
-              <TextBlock Grid.Row="6" Text="{DynamicResource Text.Arrange}" VerticalAlignment="Center"/>
-              <TextBox x:Name="ArrangeKeyBox" Grid.Row="6" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
+              <TextBlock Grid.Row="3" Text="{DynamicResource Text.IncreaseOpacity}" VerticalAlignment="Center"/>
+              <TextBox x:Name="UpKeyBox" Grid.Row="3" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
+              <TextBlock Grid.Row="4" Text="{DynamicResource Text.DecreaseOpacity}" VerticalAlignment="Center"/>
+              <TextBox x:Name="DownKeyBox" Grid.Row="4" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
+              <TextBlock Grid.Row="5" Text="{DynamicResource Text.Arrange}" VerticalAlignment="Center"/>
+              <TextBox x:Name="ArrangeKeyBox" Grid.Row="5" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
+              <TextBlock Grid.Row="6" Text="{DynamicResource Text.UndoLast}" VerticalAlignment="Center"/>
+              <TextBox x:Name="UndoKeyBox" Grid.Row="6" Grid.Column="1" Margin="0,4" IsReadOnly="True" Tag="{DynamicResource Text.Unset}" PreviewKeyDown="Hotkey_KeyDown"/>
             </Grid>
             <DockPanel Margin="0,12,0,0">
-              <Button Content="{DynamicResource Text.FillDefaults}" Style="{StaticResource QuietButton}" Click="ResetHotkeys_Click" DockPanel.Dock="Left"/>
+              <Button x:Name="ResetKeysButton" Content="{DynamicResource Text.FillDefaults}" Style="{StaticResource QuietButton}" Click="ResetHotkeys_Click" DockPanel.Dock="Left"/>
               <Button x:Name="ApplyKeysButton" Content="{DynamicResource Text.Apply}" HorizontalAlignment="Right" Click="ApplyHotkeys_Click" DockPanel.Dock="Right"/>
             </DockPanel>
           </StackPanel>

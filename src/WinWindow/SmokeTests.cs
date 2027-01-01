@@ -344,11 +344,14 @@ internal static class SmokeTests
             CheckSmartArrangeScenarios();
             Assert(StateStore.RequestAdministratorOnLaunch(data), "new installations request administrator startup by default");
             Directory.CreateDirectory(data);
-            File.WriteAllText(Path.Combine(data, "settings.json"), "{\"CloseToTray\":true}");
+            File.WriteAllText(Path.Combine(data, "settings.json"), "{\"CloseToTray\":true,\"Hotkeys\":{\"recover\":\"Ctrl+Alt+Shift+F8\",\"opacityUp\":\"Ctrl+Alt+Shift+F12\"}}");
             Assert(StateStore.RequestAdministratorOnLaunch(data), "settings from earlier builds default to administrator startup");
             var store = new StateStore(data);
             Assert(store.Preferences.Width == 600, "new and missing saved widths default to 600 DIP");
             Assert(store.Preferences.ShowTitleToolbars, "old configurations default to showing the existing quick toolbars");
+            Assert(!store.Preferences.Hotkeys.ContainsKey("recover") && store.Preferences.Hotkeys["undoLayout"] == "" &&
+                store.Preferences.Hotkeys["opacityUp"] == "Ctrl+Alt+Shift+F12",
+                "legacy restore hotkey is retired without reassigning it or changing other customized shortcuts");
             store.Preferences.Width = 500; // A saved pre-redesign window must expand to the new minimum.
             store.Preferences.Language = "zh-CN";
             store.Preferences.Rules.Add(new() { Title = "roundtrip", Opacity = 0, ClickThrough = true }); store.SavePreferences();
@@ -1112,7 +1115,7 @@ internal static class SmokeTests
         store.Preferences.Hotkeys = new()
         {
             ["show"] = "Ctrl+Alt+Shift+F5", ["pin"] = "Ctrl+Alt+Shift+F6", ["park"] = "Ctrl+Alt+Shift+F7",
-            ["recover"] = "Ctrl+Alt+Shift+F8", ["opacityUp"] = "Ctrl+Alt+Shift+F9", ["opacityDown"] = "Ctrl+Alt+Shift+F10"
+            ["undoLayout"] = "Ctrl+Alt+Shift+F8", ["opacityUp"] = "Ctrl+Alt+Shift+F9", ["opacityDown"] = "Ctrl+Alt+Shift+F10"
         };
         store.SavePreferences(); return store;
     }
@@ -1402,6 +1405,34 @@ internal static class SmokeTests
         undo.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await WaitAsync("footer undo restores both overlapping windows", () => !undo.IsEnabled && before.All(w =>
             Pair().Any(a => a.Handle == w.Handle && WindowStateRules.Near(a.VisualRect, w.VisualRect))), 8000);
+
+        await UseBothFixturesAsync();
+        shell.ShowShell();
+        await WaitAsync("workbench owns input before the second manual arrangement", () =>
+            Native.GetForegroundWindow() == new WindowInteropHelper(shell).Handle);
+        var beforeHotkey = Pair();
+        arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await WaitAsync("a second arrangement creates a real undo operation for the new shortcut", () =>
+            undo.IsEnabled && Pair().Any(w => beforeHotkey.Any(old => old.Handle == w.Handle && !WindowStateRules.Near(old.VisualRect, w.VisualRect))), 8000);
+        using (var desktop = new DesktopIntegration(shell, shell.Manager))
+        using (var probe = new HwndSource(new HwndSourceParameters("Shortcut registration probe", 1, 1)
+        {
+            WindowStyle = unchecked((int)0x80000000)
+        }))
+        {
+            desktop.ActionRequested += async action => await shell.OnDesktopActionAsync(action);
+            desktop.ApplyHotkeys(new() { ["recover"] = "Ctrl+Shift+F22", ["undoLayout"] = "Ctrl+Shift+F24" });
+            bool legacyFree = Native.RegisterHotKey(probe.Handle, 1, 6, 0x85); // F22
+            if (legacyFree) Native.UnregisterHotKey(probe.Handle, 1);
+            Assert(legacyFree, "the previously configured bulk restore hotkey is not registered");
+            bool newFree = Native.RegisterHotKey(probe.Handle, 2, 6, 0x87); // F24
+            if (newFree) Native.UnregisterHotKey(probe.Handle, 2);
+            Assert(!newFree, "Windows actually reserves the configured undo arrangement chord");
+            Assert(Native.PostMessage(new WindowInteropHelper(shell).Handle, 0x0312, 1, (nint)((0x87 << 16) | 6)),
+                "dispatch a registered undo hotkey through WM_HOTKEY");
+            await WaitAsync("the new global hotkey undoes the real arrangement", () => !undo.IsEnabled && beforeHotkey.All(w =>
+                Pair().Any(a => a.Handle == w.Handle && WindowStateRules.Near(a.VisualRect, w.VisualRect))), 8000);
+        }
         var modes = ((Panel)shell.FindName("FooterModes")).Children.OfType<RadioButton>().ToArray();
         RadioButton Mode(AutomaticLayoutMode mode) => modes.Single(b => Equals(b.Tag, mode.ToString()));
         shell.ShowShell();
@@ -1482,6 +1513,9 @@ internal static class SmokeTests
         var apply = (Button)shell.FindName("ApplyKeysButton");
         var originalPin = pin.Text;
         var originalShow = show.Text;
+        var undoKey = (TextBox)shell.FindName("UndoKeyBox");
+        Assert(shell.FindName("RecoverKeyBox") is null && undoKey.IsVisible && string.IsNullOrEmpty(undoKey.Text),
+            "shortcut page removes bulk recovery and exposes unbound undo arrangement");
         using var desktop = new DesktopIntegration(shell, shell.Manager);
         // Use an isolated chord to exercise the same WM_HOTKEY route as a binding already owned by WinWindow.
         const string probe = "Ctrl+Shift+F23";
@@ -1501,6 +1535,21 @@ internal static class SmokeTests
         Assert(saved["show"] == originalPin && saved["pin"] == originalShow, "two shortcuts can be swapped and saved together");
         show.Text = originalShow; pin.Text = originalPin;
         apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+        undoKey.Focus(); shell.CaptureRegisteredHotkey(originalShow);
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(string.IsNullOrEmpty(store.Preferences.Hotkeys["undoLayout"]), "undo shortcut participates in existing duplicate validation");
+        undoKey.Focus(); shell.CaptureRegisteredHotkey("Ctrl+Shift+F24");
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(new StateStore(store.DirectoryPath).Preferences.Hotkeys["undoLayout"] == "Ctrl+Shift+F24",
+            "new undo shortcut can be recorded and persisted");
+        ((Button)shell.FindName("ResetKeysButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(undoKey.Text == "" && store.Preferences.Hotkeys["undoLayout"] == "Ctrl+Shift+F24",
+            "filling defaults clears the undo draft without changing the applied map");
+        apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var defaults = new StateStore(store.DirectoryPath).Preferences.Hotkeys;
+        Assert(!defaults.ContainsKey("recover") && defaults["undoLayout"] == "",
+            "applying defaults removes the new undo binding and never restores the bulk recovery binding");
     }
 
     private static async Task CheckHoverPreviewAsync(MainWindow shell, WindowItem item)
