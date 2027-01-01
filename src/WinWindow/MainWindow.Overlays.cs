@@ -669,6 +669,16 @@ public partial class MainWindow
             menu.Items.Add(new Separator());
             menu.Items.Add(remove);
             _toolbar.ContextMenu = menu;
+            // 浮条 HWND 不激活前台，直接处理右键松手，避免依赖活动窗口的默认菜单触发路径。
+            _toolbar.PreviewMouseRightButtonUp += (_, e) =>
+            {
+                if (_disposed) return;
+                StopDrag();
+                menu.PlacementTarget = _toolbar;
+                menu.Placement = PlacementMode.MousePoint;
+                menu.IsOpen = true;
+                e.Handled = true;
+            };
 
             _toolbar.PreviewMouseLeftButtonDown += OnToolbarMouseDown;
             _toolbar.PreviewMouseMove += OnToolbarMouseMove;

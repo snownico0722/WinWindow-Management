@@ -1710,8 +1710,19 @@ internal static class SmokeTests
                 {
                     if (!Native.GetWindowRect(handle, out var bounds)) throw new InvalidOperationException("Toolbar disappeared.");
                     var point = new Native.Point { X = bounds.Left + (bounds.Right - bounds.Left) / 2, Y = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
-                    Assert(Native.SendClickForTest(point, handle, right: true), "send a real Win32 right click to the quick toolbar");
-                    await WaitAsync("right click opens the actual WPF context menu", () => menu.IsOpen);
+                    bool rightReleased = false;
+                    MouseButtonEventHandler observed = (_, e) => rightReleased |= e.ChangedButton == MouseButton.Right;
+                    toolbar.AddHandler(Mouse.PreviewMouseUpEvent, observed, handledEventsToo: true);
+                    try
+                    {
+                        Assert(Native.SendClickForTest(point, handle, right: true), "send a real Win32 right click to the quick toolbar");
+                        await WaitAsync("right click opens the actual WPF context menu", () => rightReleased && menu.IsOpen);
+                    }
+                    catch (TimeoutException ex)
+                    {
+                        throw new TimeoutException($"{ex.Message}; right release={rightReleased}, menu open={menu.IsOpen}, capture={Mouse.Captured}, foreground={Native.GetForegroundWindow()}", ex);
+                    }
+                    finally { toolbar.RemoveHandler(Mouse.PreviewMouseUpEvent, observed); }
                 }
                 finally { Native.SetCursorPos(previous.X, previous.Y); }
             }
@@ -1727,6 +1738,9 @@ internal static class SmokeTests
         {
             var menu = await OpenToolbarMenu(item);
             menu.Items.OfType<MenuItem>().ElementAt(actionIndex).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            // 等上一菜单关闭和释放捕获后再进行下一次原生右键，不把弹层的正常退场时间算成新点击。
+            await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            await WaitAsync("the previous toolbar menu releases input", () => !menu.IsOpen && Mouse.Captured is null);
         }
 
         async Task RestoreFromRow(WindowItem item)
