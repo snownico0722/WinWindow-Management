@@ -15,23 +15,27 @@ internal static class OcclusionMetrics
         (double Exposure, double? Reach)? MouseLanding = null)
     {
         // 一块可见矩形可直接按宽高判定。只有碎片会把不同位置的宽和高拼成一个虚假的阅读区。
+        internal RectI? SingleVisible { get; init; }
         internal RectI[]? SplitBy { get; init; }
         // 记录的值语义包括碎片几何。相同遮挡集合不能因枚举次序或数组实例不同而触发重复整理。
         public bool Equals(Exposure? other) => other != null &&
             Visible.Equals(other.Visible) && CenterVisible.Equals(other.CenterVisible) &&
             AccessWidth == other.AccessWidth && UsefulWidth == other.UsefulWidth &&
             EmpiricalVisible == other.EmpiricalVisible && MouseLanding == other.MouseLanding &&
-            SplitBy.AsSpan().SequenceEqual(other.SplitBy);
+            SingleVisible == other.SingleVisible && SplitBy.AsSpan().SequenceEqual(other.SplitBy);
         public override int GetHashCode() =>
-            HashCode.Combine(Visible, CenterVisible, AccessWidth, UsefulWidth, EmpiricalVisible, MouseLanding, SplitBy?.Length);
+            HashCode.Combine(Visible, CenterVisible, AccessWidth, UsefulWidth, EmpiricalVisible, MouseLanding, SingleVisible, SplitBy?.Length);
 
         internal bool Fits(RectI frame, double width, double height) =>
+            SingleVisible is { } piece ? piece.Width >= width && piece.Height >= height :
             SplitBy == null ? UsefulWidth >= width && UsefulHeight(frame) >= height :
             width > 0 && height > 0 && height <= frame.Height && width <= frame.Width &&
             ClearBand(frame, SplitBy, (int)Math.Ceiling(height)) >= width;
 
         internal double ReadableFraction(RectI frame, double width, double height)
         {
+            // 固定 45% 高度的 UsefulWidth 仍用于操作带等评价；实际阅读需求可能更矮。
+            if (SingleVisible is { } piece) return Math.Min(piece.Width / width, piece.Height / height);
             double fraction = Math.Min(UsefulWidth / width, UsefulHeight(frame) / height);
             if (SplitBy == null) return fraction;
             // 只在分裂的视野上验证，二分到阅读比例的 1/128。整块正文能放下时直接结束。
@@ -49,7 +53,7 @@ internal static class OcclusionMetrics
         internal double WeightedVisible => EmpiricalVisible ?? (.65 * CenterVisible + .35 * Visible);
 
         internal double UsefulHeight(RectI frame) =>
-            Math.Min(frame.Height, frame.Area * Visible / Math.Max(1, UsefulWidth));
+            SingleVisible is { } piece ? piece.Height : Math.Min(frame.Height, frame.Area * Visible / Math.Max(1, UsefulWidth));
     }
 
     internal static Exposure Measure(RectI rect, IEnumerable<RectI> occluders, uint dpi, double[]? cellWeights = null,
@@ -110,7 +114,7 @@ internal static class OcclusionMetrics
         return new(visibleArea / (double)rect.Area,
             center.IsEmpty ? 0 : centerVisibleArea / (double)center.Area, access, useful, empirical,
             mouse == null ? null : MouseLandingAccess.MeasureVisible(rect, dpi, pieces, mouse, pointer))
-            { SplitBy = pieces.Count > 1 ? blockers : null };
+            { SingleVisible = pieces.Count == 1 ? pieces[0] : null, SplitBy = pieces.Count > 1 ? blockers : null };
     }
 
     // 一行正文可以跨过计算可见面积时留下的分块边界，因此要单独测量连续可读的宽度。

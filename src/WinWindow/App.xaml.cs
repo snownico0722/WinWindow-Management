@@ -20,6 +20,7 @@ public partial class App : Application
     private const int ElevationCancelled = 1223;
     private const string ElevationHandoff = "--elevation-parent";
     internal const string FixtureControllerArgument = "--fixture-controller";
+    internal const uint RejectFixtureSizeMessage = 0x8016;
     private Mutex? _instance;
     private bool _ownsInstance;
     protected override async void OnStartup(StartupEventArgs e)
@@ -183,6 +184,8 @@ public partial class App : Application
             string title = twins ? "WinWindow duplicate fixture" : "窗口测试 · 文档工作区";
             var stalled = args.Contains("stall") ? new StalledTarget(args[3]) : null;
             var activity = args.Contains("activity") ? new ActivityTarget() : null;
+            bool rejectSize = false;
+            int rejectedSizes = 0;
 
             nint CommonMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
             {
@@ -198,6 +201,24 @@ public partial class App : Application
                     stalled?.Dispose();
                     activity?.Dispose();
                     _ = Dispatcher.BeginInvoke(new Action(Shutdown));
+                }
+                if (message == RejectFixtureSizeMessage)
+                {
+                    if (wParam == 1) { rejectSize = true; rejectedSizes = 0; }
+                    else if (wParam == 0) rejectSize = false;
+                    handled = true;
+                    return rejectedSizes;
+                }
+                if (rejectSize && message == 0x0046) // WM_WINDOWPOSCHANGING
+                {
+                    // WINDOWPOS: two HWNDs, x/y/cx/cy, then flags. Reject sizing but allow the simulated move.
+                    int flagsOffset = 2 * IntPtr.Size + 4 * sizeof(int);
+                    int flags = Marshal.ReadInt32(lParam, flagsOffset);
+                    if ((flags & 1) == 0)
+                    {
+                        Marshal.WriteInt32(lParam, flagsOffset, flags | 1); // SWP_NOSIZE
+                        rejectedSizes++;
+                    }
                 }
                 if (activity != null) activity.Observe(message, wParam);
                 _ = CommonMessage(hwnd, message, wParam, lParam, ref handled);

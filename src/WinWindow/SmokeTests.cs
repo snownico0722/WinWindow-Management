@@ -195,6 +195,44 @@ internal static class SmokeTests
             Assert(restore.Detached(windows.Capture(), Environment.TickCount64)?.Contains(fixture.Handle) == true,
                 "a verified detached window resists immediate refill");
         }
+        // 目标进程可以收到异步请求却在 WM_WINDOWPOSCHANGING 拒绝改高。仍全高不是已恢复。
+        await MoveTo(fixture.VisualRect);
+        restore.Clear();
+        windows.ApplyLayout(new([move], [], []));
+        await WaitAsync("fixture fills again for rejected restore", () => At(full));
+        restore.Track([move], true, "fill");
+        int RejectionControl(int command)
+        {
+            var sent = NeatWin.Windows.NativeMethods.SendMessageTimeout(fixture.Handle, App.RejectFixtureSizeMessage,
+                command, 0, NeatWin.Windows.NativeMethods.SmtoAbortIfHung, 250, out var count);
+            if (sent == 0) throw new TimeoutException("fixture size rejection control");
+            return (int)count;
+        }
+        RejectionControl(1);
+        var firstDrop = full with { Y = full.Y + (int)Math.Ceiling(64 * fixture.Dpi / 96d) };
+        held = true;
+        await restore.PointerChangedAsync(press with { Tick = Environment.TickCount64 - 100 });
+        await MoveTo(firstDrop);
+        int beforeReject = RejectionControl(2);
+        held = false;
+        var rejected = restore.Complete(Drag(full, firstDrop, title, true));
+        Assert(rejected.HasValue && !rejected.Value.Confirmed, "accepted async request is not a confirmed restore");
+        await WaitAsync("target really rejected the size request", () => RejectionControl(2) > beforeReject && At(firstDrop));
+        Assert(restore.Detached(windows.Capture(), Environment.TickCount64)?.Contains(fixture.Handle) != true,
+            "a rejected resize cannot hold a detached height");
+        RejectionControl(0);
+        var secondGrip = title with { Y = title.Y + firstDrop.Y - full.Y };
+        var secondDrop = firstDrop with { Y = firstDrop.Y + (int)Math.Ceiling(32 * fixture.Dpi / 96d) };
+        held = true;
+        await restore.PointerChangedAsync(press with { Point = secondGrip, Tick = Environment.TickCount64 - 100 });
+        await MoveTo(secondDrop);
+        held = false;
+        var retried = restore.Complete(Drag(firstDrop, secondDrop, secondGrip, true));
+        Assert(retried?.Cause == "fill" && retried?.Target.Height == fixture.VisualRect.Height,
+            "another deliberate drag retains the original height even after moving away from the top");
+        await WaitAsync("retry restores the original height", () => At(secondDrop with { Height = fixture.VisualRect.Height }));
+        Assert(restore.Detached(windows.Capture(), Environment.TickCount64)?.Contains(fixture.Handle) == true,
+            "height protection starts only with observed geometry");
         windows.ApplyLayout(new([new(windows.Capture().Single(w => w.Handle == fixture.Handle), fixture.VisualRect)], [], []));
         await WaitAsync("title restore fixture returns to its original bounds", () => At(fixture.VisualRect));
     }

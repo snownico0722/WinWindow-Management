@@ -27,13 +27,20 @@ internal readonly record struct WindowIntervention(InterventionAxis? X, Interven
         Math.Abs(rect.Top - area.Top) <= 1 && Math.Abs(rect.Bottom - area.Bottom) <= 1;
 
     // 授权时必须真的填满。已确认过的全高窗可以带着横移留下的少量纵向偏差继续移动。
-    internal bool CanDetach(RectI rect, RectI area, uint dpi) => Height is { } h && h.Applied == rect.Height &&
-        h.Before > 0 && h.Before < area.Height - 1 && Math.Abs(rect.Height - area.Height) <= 2 &&
-        Math.Abs(rect.Top - area.Top) <= 44 * dpi / 96d;
+    internal bool CanDetach(RectI rect, RectI area, uint dpi, bool retryDisplaced = false) => Height is { } h &&
+        Math.Abs(h.Applied - rect.Height) <= 2 && h.Before > 0 && h.Before < area.Height - 1 &&
+        Math.Abs(rect.Height - area.Height) <= 2 &&
+        (retryDisplaced || Math.Abs(rect.Top - area.Top) <= 44 * dpi / 96d);
 
-    internal RectI? Detach(RectI start, RectI current, RectI area, uint dpi, PointI press, PointI pointer)
+    // 只在既有填满许可仍成立时吸收窗口管理器实际落位的像素偏差，普通手动改高仍会结束该轴。
+    internal WindowIntervention ObserveFullHeight(RectI rect, RectI area, uint dpi, bool retryDisplaced = false) =>
+        CanDetach(rect, area, dpi, retryDisplaced) && Height is { } h
+            ? this with { Height = h with { Applied = rect.Height } }
+            : this;
+
+    internal RectI? Detach(RectI start, RectI current, RectI area, uint dpi, PointI press, PointI pointer, bool retryDisplaced = false)
     {
-        if (Height is not { } h || start.IsEmpty || area.IsEmpty || !CanDetach(start, area, dpi) ||
+        if (Height is not { } h || start.IsEmpty || area.IsEmpty || !CanDetach(start, area, dpi, retryDisplaced) ||
             current.Width != start.Width || current.Height != start.Height) return null;
 
         // 横移时容忍手腕下沉。斜向拖动只要明显脱离顶边也能恢复，长距离横移不无限抬高门槛。
