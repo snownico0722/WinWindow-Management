@@ -119,6 +119,7 @@ public sealed class OcclusionIntentTests
         Assert.True(strip.Fits(frame, 720, 280));
         Assert.False(strip.Fits(frame, 720, 301));
         Assert.True(fragmented.Visible < strip.Visible);
+        Assert.Equal(300, fragmented.UsefulHeight(frame));
         Assert.True(fragmented.ReadableFraction(frame, 720, 280) <= strip.ReadableFraction(frame, 720, 280));
         Assert.True(fragmented.ReadableFraction(frame, 720, 420) <= strip.ReadableFraction(frame, 720, 420));
         Assert.False(fragmented.Fits(frame, 720, 301));
