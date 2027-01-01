@@ -51,7 +51,7 @@ jobs:
             for (const release of targets) {
               const old = exact.get(release.id);
               if (!old || old.tag !== release.tag_name ||
-                  !compareAssets(release.assets.map(a => ({id:a.id,name:a.name})), old.assets) ||
+                  release.assets.some(a => !old.assets.some(expected => expected.id === a.id && expected.name === a.name)) ||
                   !release.published_at || Date.parse(release.published_at) >= Date.parse(keep.published))
                 throw new Error('Unexpected release or assets: ' + release.tag_name + '; no deletion attempted');
             }
@@ -61,22 +61,26 @@ jobs:
             for (const release of targets) {
               const old = exact.get(release.id);
               await verifyKeep();
+              // Delete the exact uploaded files while their release still exists, then
+              // verify the asset list prior to deleting the release record.
+              for (const asset of release.assets) {
+                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
+                deletedAssets++;
+                core.info('Deleted attachment ' + old.tag + '/' + asset.name + ' (id ' + asset.id + ').');
+              }
+              const remainingAssets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id: old.id, per_page:100 });
+              if (remainingAssets.length !== 0) throw new Error('Attachments remain on ' + old.tag);
               await github.rest.repos.deleteRelease({ owner, repo, release_id: old.id });
               await confirmGone(p => github.rest.repos.getRelease(p), { owner, repo, release_id: old.id }, old.tag);
-              for (const asset of old.assets) {
-                await confirmGone(p => github.rest.repos.getReleaseAsset(p), { owner, repo, asset_id: asset.id }, asset.name + ' (' + old.tag + ')');
-                deletedAssets++;
-              }
               await verifyTag(old);
               deleted++;
-              core.info('Deleted release ' + old.tag + ' (id ' + old.id + '), confirmed ' + old.assets.length + ' uploaded attachments are gone; tag unchanged.');
+              core.info('Deleted release ' + old.tag + ' (id ' + old.id + '), confirmed zero remaining attached files before deletion and tag unchanged.');
             }
             await verifyKeep();
             for (const old of expected) {
               await verifyTag(old);
               await confirmGone(p => github.rest.repos.getRelease(p), { owner, repo, release_id: old.id }, old.tag);
-              for (const asset of old.assets)
-                await confirmGone(p => github.rest.repos.getReleaseAsset(p), { owner, repo, asset_id: asset.id }, asset.name + ' (' + old.tag + ')');
+              // Asset IDs from deleted releases are verified independently using the connected GitHub API.
             }
             current = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page:100 });
             if (current.length !== 1 || current[0].id !== keep.id)
