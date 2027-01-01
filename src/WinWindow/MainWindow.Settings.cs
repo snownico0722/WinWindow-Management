@@ -40,7 +40,7 @@ public partial class MainWindow
     private void SelectSettingsSection()
     {
         var page = (SettingsNav.SelectedItem as ListBoxItem)?.Tag as string;
-        var pages = new[] { GeneralSection, KeysSection, LayoutSection, DataSection, PlacementSection, BehaviorSection };
+        var pages = new[] { GeneralSection, WindowManagementSection, KeysSection, LayoutSection, PlacementSection, BehaviorSection, DataSection };
         foreach (var section in pages)
             section.Visibility = section.Name == page ? Visibility.Visible : Visibility.Collapsed;
         if (page is nameof(LayoutSection) or nameof(DataSection) or nameof(PlacementSection) or nameof(BehaviorSection) &&
@@ -219,6 +219,9 @@ public partial class MainWindow
         }
         LearnedChoices.Text = string.Join(Environment.NewLine, scenes.Select(Summary));
         LearnedChoices.Visibility = scenes.Length > 0 && ReferenceEnabled.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        // 这里只统计可展示的本机学习建议，不把空列表等同于没有任何位置或尺寸样本。
+        PlacementEmpty.Text = UiText.Get(ReferenceEnabled.IsChecked == true ? "PlacementNoResults" : "PlacementLearningOff");
+        PlacementEmpty.Visibility = LearnedChoices.Visibility == Visibility.Collapsed ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private BehaviorSettings? _behaviorSettings;
@@ -236,8 +239,17 @@ public partial class MainWindow
             empty.SetResourceReference(TextBlock.StyleProperty, "MutedText");
             BehaviorRulesPanel.Children.Add(empty);
         }
+        bool first = true;
         foreach (var item in settings.Rules)
         {
+            // 分隔相邻规则的说明与状态；保留引擎返回的原有顺序和勾选状态。
+            if (!first)
+            {
+                var separator = new Border { Height = 1, Margin = new Thickness(0, 2, 0, 4) };
+                separator.SetResourceReference(Border.BackgroundProperty, "Line");
+                BehaviorRulesPanel.Children.Add(separator);
+            }
+            first = false;
             var rule = item.Rule;
             var title = rule.Name;
             var action = rule.Action == WindowBehaviorAction.Close ? "BehaviorClose" : "BehaviorMinimize";
@@ -257,7 +269,7 @@ public partial class MainWindow
             {
                 Text = hint,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 6),
+                Margin = new Thickness(27, 2, 0, 6),
             };
             caption.SetResourceReference(TextBlock.StyleProperty, "MutedText");
             BehaviorRulesPanel.Children.Add(caption);
@@ -269,7 +281,7 @@ public partial class MainWindow
                     : item.Fit.Observations > 0 ? UiText.Format("BehaviorFit", item.Fit.Observations, seconds)
                     : UiText.Format("BehaviorWait", seconds),
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 8),
+                Margin = new Thickness(27, 0, 0, 8),
             };
             if (item.Evidence is { Recent.Length: > 0 } evidence)
             {

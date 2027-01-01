@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="clr-namespace:WinWindow"
  xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
- Icon="Assets/WinWindow.ico" Title="WinWindow Management" Width="580" Height="500" MinWidth="500" MinHeight="380"
+ Icon="Assets/WinWindow.ico" Title="WinWindow Management" Width="600" Height="500" MinWidth="600" MinHeight="380"
  WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" PreviewKeyDown="Window_PreviewKeyDown">
  <shell:WindowChrome.WindowChrome>
   <shell:WindowChrome CaptionHeight="44" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="12" UseAeroCaptionButtons="False"/>
@@ -199,6 +199,9 @@
             <ListBoxItem Tag="GeneralSection" AutomationProperties.Name="{DynamicResource Text.General}">
               <TextBlock Text="{DynamicResource Text.General}" TextWrapping="Wrap"/>
             </ListBoxItem>
+            <ListBoxItem Tag="WindowManagementSection" AutomationProperties.Name="{DynamicResource Text.WindowManagement}">
+              <TextBlock Text="{DynamicResource Text.WindowManagement}" TextWrapping="Wrap"/>
+            </ListBoxItem>
             <ListBoxItem Tag="KeysSection" AutomationProperties.Name="{DynamicResource Text.Shortcuts}">
               <TextBlock Text="{DynamicResource Text.Shortcuts}" TextWrapping="Wrap"/>
             </ListBoxItem>
@@ -208,23 +211,23 @@
             <ListBoxItem Tag="LayoutSection" AutomationProperties.Name="{DynamicResource Text.DesktopLayout}">
               <TextBlock Text="{DynamicResource Text.DesktopLayout}" TextWrapping="Wrap"/>
             </ListBoxItem>
-            <ListBoxItem Tag="DataSection" AutomationProperties.Name="{DynamicResource Text.DataAndRecords}">
-              <TextBlock Text="{DynamicResource Text.DataAndRecords}" TextWrapping="Wrap"/>
-            </ListBoxItem>
-            <ListBoxItem Focusable="False" IsEnabled="False" IsHitTestVisible="False" Padding="5,4">
-              <Border Background="{DynamicResource Line}" Height="1" Width="94"/>
-            </ListBoxItem>
             <ListBoxItem Tag="PlacementSection" AutomationProperties.Name="{DynamicResource Text.PlacementLearning}">
               <TextBlock Text="{DynamicResource Text.PlacementLearning}" TextWrapping="Wrap"/>
             </ListBoxItem>
             <ListBoxItem Tag="BehaviorSection" AutomationProperties.Name="{DynamicResource Text.BehaviorLearning}">
               <TextBlock Text="{DynamicResource Text.BehaviorLearning}" TextWrapping="Wrap"/>
             </ListBoxItem>
+            <ListBoxItem Focusable="False" IsEnabled="False" IsHitTestVisible="False" Padding="5,4">
+              <Border Background="{DynamicResource Line}" Height="1" Width="94"/>
+            </ListBoxItem>
+            <ListBoxItem Tag="DataSection" AutomationProperties.Name="{DynamicResource Text.DataAndRecords}">
+              <TextBlock Text="{DynamicResource Text.DataAndRecords}" TextWrapping="Wrap"/>
+            </ListBoxItem>
           </ListBox>
         </Border>
         <ScrollViewer x:Name="GeneralSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
           <StackPanel Margin="18,0,10,14">
-            <TextBlock Text="{DynamicResource Text.AppearanceStartup}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
+            <TextBlock Text="{DynamicResource Text.AppearanceLanguage}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <TextBlock Text="{DynamicResource Text.Language}" Margin="0,4,0,2"/>
             <WrapPanel x:Name="LanguageChoices" Margin="0,0,0,6" AutomationProperties.Name="{DynamicResource Text.Language}">
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="LanguageChoices" Tag="system" Content="{DynamicResource Text.FollowSystem}" Click="Language_Changed"/>
@@ -232,10 +235,19 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="LanguageChoices" Tag="en" Content="English" Click="Language_Changed"/>
             </WrapPanel>
             <CheckBox x:Name="DarkBox" Content="{DynamicResource Text.DarkTheme}" Click="Settings_Click"/>
-            <CheckBox x:Name="TrayBox" Content="{DynamicResource Text.ExitOnClose}" Click="Settings_Click" ToolTip="{DynamicResource Text.ExitOnCloseHint}"/>
+            <TextBlock Text="{DynamicResource Text.StartupExit}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <CheckBox x:Name="StartupBox" Content="{DynamicResource Text.StartWithWindows}" Click="Startup_Click"/>
             <CheckBox x:Name="AdministratorStartupBox" Content="{DynamicResource Text.RunAsAdministrator}" Click="AdministratorStartup_Click" ToolTip="{DynamicResource Text.RunAsAdministratorHint}"/>
-            <TextBlock Text="{DynamicResource Text.Feedback}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
+            <CheckBox x:Name="TrayBox" Content="{DynamicResource Text.ExitOnClose}" Click="Settings_Click" ToolTip="{DynamicResource Text.ExitOnCloseHint}"/>
+            <TextBlock Text="{DynamicResource Text.ManagerZOrder}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
+            <CheckBox x:Name="FocusPinBox" Content="{DynamicResource Text.PinOnFocus}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinOnFocusHint}"/>
+            <CheckBox x:Name="AbsoluteBox" Content="{DynamicResource Text.KeepAbove}" Click="Settings_Click" ToolTip="{DynamicResource Text.KeepAboveHint}"/>
+            <CheckBox x:Name="AggressiveBox" Content="{DynamicResource Text.AggressiveCheck}" Margin="18,6,0,6" Click="Settings_Click" ToolTip="{DynamicResource Text.AggressiveHint}"/>
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="WindowManagementSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+          <StackPanel Margin="18,0,10,14">
+            <TextBlock Text="{DynamicResource Text.Feedback}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <CheckBox x:Name="SoundBox" Content="{DynamicResource Text.PinSound}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
             <CheckBox x:Name="NotificationBox" Content="{DynamicResource Text.PinNotifications}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinFeedbackHint}"/>
             <TextBlock Text="{DynamicResource Text.QuickActionsSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
@@ -248,14 +260,10 @@
               </StackPanel>
               <TextBlock Text="{DynamicResource Text.DefaultQuickOpacity}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0"/>
             </DockPanel>
-            <TextBlock Text="{DynamicResource Text.ManagerZOrder}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
-            <CheckBox x:Name="FocusPinBox" Content="{DynamicResource Text.PinOnFocus}" Click="Settings_Click" ToolTip="{DynamicResource Text.PinOnFocusHint}"/>
-            <CheckBox x:Name="AbsoluteBox" Content="{DynamicResource Text.KeepAbove}" Click="Settings_Click" ToolTip="{DynamicResource Text.KeepAboveHint}"/>
-            <CheckBox x:Name="AggressiveBox" Content="{DynamicResource Text.AggressiveCheck}" Click="Settings_Click" ToolTip="{DynamicResource Text.AggressiveHint}"/>
             <TextBlock Text="{DynamicResource Text.BackgroundSection}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <CheckBox x:Name="EnhancedBackgroundBox" Content="{DynamicResource Text.EnhancedBackground}" Click="Settings_Click" ToolTip="{DynamicResource Text.EnhancedBackgroundHint}"/>
             <TextBlock Text="{DynamicResource Text.EnhancedBackgroundSummary}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,6"/>
-            <CheckBox x:Name="LockCursorPosBox" Content="{DynamicResource Text.LockBackgroundCursor}" Click="Settings_Click" ToolTip="{DynamicResource Text.LockBackgroundCursorHint}"/>
+            <CheckBox x:Name="LockCursorPosBox" Margin="18,6,0,6" Content="{DynamicResource Text.LockBackgroundCursor}" Click="Settings_Click" ToolTip="{DynamicResource Text.LockBackgroundCursorHint}"/>
           </StackPanel>
         </ScrollViewer>
         <ScrollViewer x:Name="LayoutSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
@@ -276,9 +284,10 @@
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Balanced}" Tag="Balanced" Checked="LayoutChoice_Checked"/>
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="StrengthChoices" Content="{DynamicResource Text.Assertive}" Tag="Assertive" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
+            <TextBlock Text="{DynamicResource Text.SpecializedLayout}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <CheckBox x:Name="VerticalFill" Content="{DynamicResource Text.VerticalFill}" Click="LayoutPreference_Click" ToolTip="{DynamicResource Text.VerticalFillHint}"/>
             <CheckBox x:Name="VideoBars" Content="{DynamicResource Text.VideoBars}" Click="LayoutPreference_Click"/>
-            <WrapPanel x:Name="VideoChoices" Margin="0,0,0,6">
+            <WrapPanel x:Name="VideoChoices" Margin="18,0,0,6">
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferShrink}" Tag="Shrink" Checked="LayoutChoice_Checked"/>
               <RadioButton Style="{StaticResource SettingsChoice}" GroupName="VideoChoices" Content="{DynamicResource Text.PreferEnlarge}" Tag="Expand" Checked="LayoutChoice_Checked"/>
             </WrapPanel>
@@ -326,33 +335,43 @@
         </ScrollViewer>
         <ScrollViewer x:Name="DataSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
           <StackPanel Margin="18,0,10,14">
-            <CheckBox x:Name="SnapshotLookbackSwitch" Content="{DynamicResource Text.SnapshotLookback}" Click="SnapshotLookback_Click" Margin="0,8,0,0"/>
+            <TextBlock Text="{DynamicResource Text.SnapshotSection}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
+            <CheckBox x:Name="SnapshotLookbackSwitch" Content="{DynamicResource Text.SnapshotLookback}" Click="SnapshotLookback_Click"/>
             <TextBlock Text="{DynamicResource Text.SnapshotLookbackHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
             <StackPanel x:Name="ActivityRecordSettings">
-              <TextBlock Text="{DynamicResource Text.ActivityRecords}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
+              <TextBlock Text="{DynamicResource Text.ContinuousRecording}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
               <TextBlock Text="{DynamicResource Text.RecordPrivacy}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,10"/>
               <CheckBox x:Name="RecordSwitch" Content="{DynamicResource Text.RecordActivity}" Click="RecordSwitch_Click"/>
               <TextBlock x:Name="RecordStatus" Style="{StaticResource MutedText}" Margin="0,4,0,10" TextWrapping="Wrap"/>
               <CheckBox x:Name="VisualSampling" Content="{DynamicResource Text.VisualSampling}" Click="LayoutPreference_Click"/>
-              <WrapPanel Margin="0,12,0,0">
-                <Button Content="{DynamicResource Text.OpenDataFolder}" Click="OpenData_Click" Margin="0,0,8,0"/>
-                <Button Content="{DynamicResource Text.ExportRecords}" Click="ExportData_Click" Margin="0,0,8,0"/>
-                <Button x:Name="ClearRecordsButton" Content="{DynamicResource Text.ClearRecordsEllipsis}" Click="ClearData_Click" Style="{StaticResource QuietButton}" Margin="0,0,8,0"/>
-                <Button x:Name="ClearPersonalizationButton" Content="{DynamicResource Text.ClearPersonalizationEllipsis}" Click="ClearPersonalization_Click" Style="{StaticResource QuietButton}"/>
+              <TextBlock Text="{DynamicResource Text.RecordFiles}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
+              <WrapPanel Margin="0,0,0,4">
+                <Button x:Name="OpenDataButton" Content="{DynamicResource Text.OpenDataFolder}" Click="OpenData_Click" Margin="0,0,8,4"/>
+                <Button x:Name="ExportRecordsButton" Content="{DynamicResource Text.ExportRecords}" Click="ExportData_Click" Margin="0,0,0,4"/>
               </WrapPanel>
+              <TextBlock Text="{DynamicResource Text.RecordExportHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+              <TextBlock x:Name="DataCleanupHeading" Text="{DynamicResource Text.DataCleanup}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
+              <WrapPanel Margin="0,0,0,4">
+                <Button x:Name="ClearRecordsButton" Content="{DynamicResource Text.ClearRecordsEllipsis}" Click="ClearData_Click" Style="{StaticResource QuietButton}" Margin="0,0,8,4"/>
+                <Button x:Name="ClearPersonalizationButton" Content="{DynamicResource Text.ClearPersonalizationEllipsis}" Click="ClearPersonalization_Click" Style="{StaticResource QuietButton}" Margin="0,0,0,4"/>
+              </WrapPanel>
+              <TextBlock Text="{DynamicResource Text.DataCleanupHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
         <ScrollViewer x:Name="PlacementSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
           <StackPanel Margin="18,0,10,14">
-            <TextBlock Text="{DynamicResource Text.PlacementLearning}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
+            <TextBlock Text="{DynamicResource Text.PlacementLearningSettings}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <CheckBox x:Name="ReferenceEnabled" Content="{DynamicResource Text.UseRecordedHabits}" Click="LayoutPreference_Click"/>
             <TextBlock Text="{DynamicResource Text.LocalPlacementHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
-            <TextBlock x:Name="LearnedChoices" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12"/>
-            <TextBlock x:Name="LearningCounts" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
             <CheckBox x:Name="ImportedPlacementEnabled" Content="{DynamicResource Text.UseImportedPlacement}" Click="LayoutPreference_Click"/>
             <TextBlock Text="{DynamicResource Text.ImportPlacementHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,10"/>
-            <Button Content="{DynamicResource Text.ImportPlacementRules}" HorizontalAlignment="Left" Click="ImportPlacement_Click"/>
+            <Button x:Name="ImportPlacementButton" Content="{DynamicResource Text.ImportPlacementRules}" HorizontalAlignment="Left" Click="ImportPlacement_Click"/>
+            <Border Height="1" Background="{DynamicResource Line}" Margin="0,16,0,10"/>
+            <TextBlock x:Name="PlacementResultsHeading" Text="{DynamicResource Text.PlacementResults}" Style="{StaticResource SectionTitle}" Margin="0,2,0,6"/>
+            <TextBlock x:Name="PlacementEmpty" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+            <TextBlock x:Name="LearnedChoices" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <TextBlock x:Name="LearningCounts" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
           </StackPanel>
         </ScrollViewer>
         <ScrollViewer x:Name="BehaviorSection" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
@@ -360,8 +379,9 @@
             <TextBlock Text="{DynamicResource Text.BehaviorLearningSettings}" Style="{StaticResource SectionTitle}" Margin="0,8,0,6"/>
             <CheckBox x:Name="LearnBehaviorSwitch" Content="{DynamicResource Text.LearnBehaviorTiming}" Click="LearnBehavior_Click"/>
             <TextBlock Text="{DynamicResource Text.BehaviorLearningHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,10"/>
-            <CheckBox x:Name="AutoEnableBehaviorSwitch" Content="{DynamicResource Text.AutoEnableBehavior}" Click="AutoEnableBehavior_Click"/>
-            <TextBlock Text="{DynamicResource Text.AutoEnableBehaviorHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+            <CheckBox x:Name="AutoEnableBehaviorSwitch" Margin="18,6,0,6" Content="{DynamicResource Text.AutoEnableBehavior}" Click="AutoEnableBehavior_Click"/>
+            <TextBlock Text="{DynamicResource Text.AutoEnableBehaviorHint}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="18,4,0,12"/>
+            <TextBlock Text="{DynamicResource Text.BehaviorRuleFiles}" Style="{StaticResource SectionTitle}" Margin="0,14,0,6"/>
             <WrapPanel Margin="0,0,0,4">
               <Button x:Name="ImportBehaviorButton" Content="{DynamicResource Text.ImportBehaviorRules}" Click="ImportBehavior_Click" Margin="0,0,8,4"/>
               <Button x:Name="ExportBehaviorButton" Content="{DynamicResource Text.ExportBehaviorRules}" Click="ExportBehavior_Click" Margin="0,0,0,4"/>

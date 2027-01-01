@@ -701,7 +701,7 @@ public partial class MainWindow : Window
         {
             var bounds = ExpandedBoundsAtCapsule();
             _compact = false; ResizeMode = ResizeMode.CanResize;
-            MinWidth = 500; MinHeight = 380;
+            MinWidth = 600; MinHeight = 380;
             Left = bounds.Left; Top = bounds.Top;
             Width = bounds.Width; Height = bounds.Height;
             Workspace.Visibility = HeaderActions.Visibility = Visibility.Visible;
@@ -719,7 +719,7 @@ public partial class MainWindow : Window
     private Rect ExpandedBoundsAtCapsule()
     {
         // Keep the capsule as the anchor and move only as far as needed to fit the old full size.
-        var bounds = new Rect(Left, Top, Math.Max(500, _expandedBounds.Width), Math.Max(380, _expandedBounds.Height));
+        var bounds = new Rect(Left, Top, Math.Max(600, _expandedBounds.Width), Math.Max(380, _expandedBounds.Height));
         if (Native.GetWindowRect(_hwnd, out var current) && Native.TryGetOverlayWorkArea(_hwnd, out var work, out double scale))
         {
             double x = Math.Clamp(current.Left, work.Left, Math.Max(work.Left, work.Right - bounds.Width * scale));

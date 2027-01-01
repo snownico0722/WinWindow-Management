@@ -215,7 +215,7 @@ internal sealed class Preferences
     public bool LockBackgroundCursorPos { get; set; }
     public bool SnapshotLookbackEnabled { get; set; } = true;
     public bool ManualTopmost { get; set; }
-    public double Width { get; set; } = 580;
+    public double Width { get; set; } = 600;
     public double Height { get; set; } = 500;
     public double? Left { get; set; }
     public double? Top { get; set; }

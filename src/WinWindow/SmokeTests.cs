@@ -347,6 +347,8 @@ internal static class SmokeTests
             File.WriteAllText(Path.Combine(data, "settings.json"), "{\"CloseToTray\":true}");
             Assert(StateStore.RequestAdministratorOnLaunch(data), "settings from earlier builds default to administrator startup");
             var store = new StateStore(data);
+            Assert(store.Preferences.Width == 600, "new and missing saved widths default to 600 DIP");
+            store.Preferences.Width = 500; // A saved pre-redesign window must expand to the new minimum.
             store.Preferences.Language = "zh-CN";
             store.Preferences.Rules.Add(new() { Title = "roundtrip", Opacity = 0, ClickThrough = true }); store.SavePreferences();
             Assert(new StateStore(data).Preferences.Rules.Single().Opacity == 0, "settings preserve zero opacity");
@@ -459,6 +461,7 @@ internal static class SmokeTests
             manager.SetRemembered(item, false);
             Native.ShowWindowAsync(item.Hwnd, Native.Normal);
             shell = new MainWindow(store, true); Application.Current.MainWindow = shell;
+            Assert(shell.Width == 600 && shell.MinWidth == 600, "a saved 500 DIP workbench opens at the new 600 DIP minimum");
             shell.Show(); await shell.InitializeAsync(); await Task.Delay(150);
             shell.ShowShell();
             await WaitAsync("foreground before toggling the workbench", () => Native.GetForegroundWindow() == new WindowInteropHelper(shell).Handle);
@@ -682,8 +685,8 @@ internal static class SmokeTests
             ((Button)shell.FindName("BrandArea")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitAsync("expanding uses the moved capsule anchor", () =>
                 Math.Abs(shell.Left - capsuleAnchor.X) < 2 && Math.Abs(shell.Top - capsuleAnchor.Y) < 2);
-            Assert(shell.Width >= 500 && shell.MinWidth == 500 && double.IsPositiveInfinity(shell.MaxWidth), "workbench respects compact minimum and has no maximum width");
-            Palette.Apply(false); shell.Width = 500; shell.Height = 380; shell.UpdateLayout();
+            Assert(shell.Width >= 600 && shell.MinWidth == 600 && double.IsPositiveInfinity(shell.MaxWidth), "expanding restores the 600 DIP minimum and no maximum width");
+            Palette.Apply(false); shell.Width = 600; shell.Height = 380; shell.UpdateLayout();
             Capture(shell, Path.Combine(output, "workbench-minimum.png"));
             await CheckFooterModesAsync(shell, store, output);
             ((ToggleButton)shell.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -693,15 +696,44 @@ internal static class SmokeTests
             Capture(shell, Path.Combine(output, "settings-minimum.png"));
             var nav = (ListBox)shell.FindName("SettingsNav");
             Assert(((ToggleButton)shell.FindName("SettingsButton")).IsChecked == true, "settings icon stays pressed while its page is open");
-            void OpenSection(string name) => nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(item => Equals(item.Tag, name));
+            string[] pages = ["GeneralSection", "WindowManagementSection", "KeysSection", "LayoutSection",
+                "PlacementSection", "BehaviorSection", "DataSection"];
+            Assert(nav.Items.OfType<ListBoxItem>().Where(i => i.IsEnabled).Select(i => i.Tag as string).SequenceEqual(pages),
+                "seven settings categories follow the approved navigation order");
+            var windowManagementNav = nav.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "WindowManagementSection"));
+            SelectLanguage("en");
+            await WaitAsync("the added settings category uses the English resource", () =>
+                windowManagementNav.Content is TextBlock { Text: "Window management" });
+            SelectLanguage("zh-CN");
+            await WaitAsync("the settings category switches back to Chinese", () =>
+                windowManagementNav.Content is TextBlock { Text: "窗口管理" });
+            void OpenSection(string name)
+            {
+                nav.SelectedItem = nav.Items.OfType<ListBoxItem>().Single(item => Equals(item.Tag, name));
+                shell.UpdateLayout();
+                Assert(pages.All(p => ((ScrollViewer)shell.FindName(p)).IsVisible == (p == name)),
+                    "only the selected settings category is visible: " + name);
+            }
             OpenSection("GeneralSection");
             var administratorStartup = (CheckBox)shell.FindName("AdministratorStartupBox");
-            Assert(administratorStartup.IsVisible && administratorStartup.IsChecked == true, "administrator startup is checked by default in General settings");
+            Assert(administratorStartup.IsVisible && administratorStartup.IsChecked == true, "administrator startup is checked by default in App and startup");
+            var absoluteBox = (CheckBox)shell.FindName("AbsoluteBox");
+            var aggressiveBox = (CheckBox)shell.FindName("AggressiveBox");
+            Assert(absoluteBox.IsVisible && aggressiveBox.IsVisible && InShell(aggressiveBox).Left > InShell(absoluteBox).Left,
+                "aggressive topmost is visibly subordinate to its parent option");
             administratorStartup.IsChecked = false;
             administratorStartup.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Assert(!StateStore.RequestAdministratorOnLaunch(store.DirectoryPath), "disabling administrator startup is persisted for the next launch");
+            OpenSection("WindowManagementSection");
             var quickOpacityBox = (TextBox)shell.FindName("QuickOpacityBox");
-            Assert(store.Preferences.QuickOpacity == 50 && quickOpacityBox.Text == "50", "quick opacity defaults to 50% in General settings");
+            var enhancedSetting = (CheckBox)shell.FindName("EnhancedBackgroundBox");
+            var cursorSetting = (CheckBox)shell.FindName("LockCursorPosBox");
+            Assert(quickOpacityBox.IsVisible && store.Preferences.QuickOpacity == 50 && quickOpacityBox.Text == "50" &&
+                !administratorStartup.IsVisible && ((CheckBox)shell.FindName("NotificationBox")).IsVisible,
+                "window management contains quick opacity and pin feedback, separately from app startup");
+            Assert(enhancedSetting.IsVisible && cursorSetting.IsVisible && !cursorSetting.IsEnabled &&
+                InShell(cursorSetting).Left > InShell(enhancedSetting).Left,
+                "background cursor control is indented and stays disabled without enhanced injection");
             shell.ShowShell();
             Assert(quickOpacityBox.Focus(), "focus the quick opacity editor");
             quickOpacityBox.Text = "25";
@@ -736,6 +768,8 @@ internal static class SmokeTests
                 throw new TimeoutException($"{ex.Message}; selected={strength.IsChecked}, saved={layoutSettings.LoadTidyOptions().SmartStrength}, status={status}", ex);
             }
             shell.UpdateLayout(); Capture(shell, Path.Combine(output, "settings-layout.png"));
+            Assert(((FrameworkElement)shell.FindName("VideoChoices")).Margin.Left > ((CheckBox)shell.FindName("VideoBars")).Margin.Left,
+                "video black-bar choices are grouped under their controlling option");
             Assert(((TextBlock)shell.FindName("LayoutModelNumber")).Text == NeatWin.Core.LayoutDispatch.ModelVersion &&
                 ((TextBlock)shell.FindName("LearningModelNumber")).Text == NeatWin.Core.PlacementPreferences.ModelVersion, "desktop settings show both runtime model versions");
             Assert(shell.FindName("ViewingSection") == null && shell.FindName("AllowBleed") == null &&
@@ -754,6 +788,7 @@ internal static class SmokeTests
             var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");
             await WaitAsync("auto-enable starts off until learning is enabled", () =>
                 autoEnable.IsVisible && autoEnable.IsChecked == false && !autoEnable.IsEnabled);
+            Assert(InShell(autoEnable).Left > InShell(learnBehavior).Left, "automatic rule enablement is indented under learning");
             learnBehavior.IsChecked = true;
             learnBehavior.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitAsync("enabling learning makes its auto-enable setting available", () => autoEnable.IsEnabled);
@@ -771,8 +806,16 @@ internal static class SmokeTests
             Assert(shell.FindName("ClearRecordsButton") is Button { IsVisible: true } &&
                 shell.FindName("ClearPersonalizationButton") is Button { IsVisible: true },
                 "software records and personalization have separate clear controls");
+            var cleanupHeading = (TextBlock)shell.FindName("DataCleanupHeading");
+            var openData = (Button)shell.FindName("OpenDataButton");
+            var exportData = (Button)shell.FindName("ExportRecordsButton");
+            Assert(openData.IsVisible && exportData.IsVisible && cleanupHeading.IsVisible &&
+                InShell(cleanupHeading).Top > Math.Max(InShell(openData).Bottom, InShell(exportData).Bottom) &&
+                InShell((Button)shell.FindName("ClearRecordsButton")).Top > InShell(cleanupHeading).Top &&
+                InShell((Button)shell.FindName("ClearPersonalizationButton")).Top > InShell(cleanupHeading).Top,
+                "file actions and the two destructive actions occupy separate ordered groups");
             var lookback = (CheckBox)shell.FindName("SnapshotLookbackSwitch");
-            Assert(lookback.IsVisible && lookback.IsChecked == true, "snapshot lookback defaults to on in Data and records");
+            Assert(lookback.IsVisible && lookback.IsChecked == true, "snapshot lookback defaults to on in Recording and export");
             arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await WaitAsync("snapshot history observes previous layout and actual native window positions", () =>
             {
@@ -787,6 +830,12 @@ internal static class SmokeTests
             OpenSection("PlacementSection");
             await WaitAsync("placement learning has its own settings page",
                 () => ((CheckBox)shell.FindName("ReferenceEnabled")).IsVisible && ((CheckBox)shell.FindName("ImportedPlacementEnabled")).IsVisible);
+            var importPlacement = (Button)shell.FindName("ImportPlacementButton");
+            var placementResults = (TextBlock)shell.FindName("PlacementResultsHeading");
+            await WaitAsync("placement settings and import precede the learning results", () =>
+                importPlacement.IsVisible && placementResults.IsVisible &&
+                InShell(importPlacement).Bottom < InShell(placementResults).Top &&
+                shell.FindName("PlacementEmpty") is TextBlock { IsVisible: true, Text.Length: > 0 });
             OpenSection("BehaviorSection");
             await WaitAsync("continuous behavior learning has an independent settings page",
                 () => ((CheckBox)shell.FindName("LearnBehaviorSwitch")).IsVisible && !((CheckBox)shell.FindName("ReferenceEnabled")).IsVisible);
@@ -856,11 +905,24 @@ internal static class SmokeTests
                 disabledSnapshot.PastSurfaces.Length == 0 && disabledSnapshot.LiveSurfaces.Any(s => s.Session == card.Session),
                 "turning snapshot lookback off clears prior observations while the active capture still receives local surface transitions");
             await WaitAsync("snapshot lookback opt-out survives reload", () => !new StateStore(data).Preferences.SnapshotLookbackEnabled);
+            // Capture all seven real WPF pages at a normal reading size, not mocked-up designs.
+            double previousWidth = shell.Width, previousHeight = shell.Height;
+            shell.Width = 700; shell.Height = 700;
+            foreach (string page in pages)
+            {
+                OpenSection(page);
+                var section = (ScrollViewer)shell.FindName(page);
+                section.ScrollToTop();
+                await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                shell.UpdateLayout();
+                Capture(shell, Path.Combine(output, "settings-" + page + ".png"));
+            }
+            shell.Width = previousWidth; shell.Height = previousHeight;
             ((ToggleButton)shell.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var row = await FindRowAsync(shell, chosen);
             var slider = (Slider)row.FindName("OpacitySlider");
             var label = (TextBlock)row.FindName("BackgroundLabel");
-            Assert(!label.IsVisible, "narrow cards keep the background switch compact");
+            Assert(label.IsVisible == (row.ActualWidth >= 530), "the larger workbench minimum preserves row-width based background labels");
             shell.Width = 820;
             await WaitAsync("wide cards label the background switch", () => label.IsVisible);
             shell.SelectForTest(chosen);
