@@ -77,6 +77,29 @@ public sealed class ReviewFixTests
     }
 
     [Theory]
+    [InlineData(-2)]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void NearFullNativeHeightKeepsTheOriginalIntervention(int delta)
+    {
+        var home = new RectI(200, 30, 900, Area.Height - 56);
+        var requested = home with { Y = Area.Top, Height = Area.Height };
+        var actual = requested with { Height = requested.Height + delta };
+        var axes = default(WindowIntervention).Follow(home, requested, cause: "fill");
+        Assert.True(axes.CanDetach(actual, Area, 96));
+        var observed = axes.ObserveFullHeight(actual, Area, 96);
+        var side = actual with { X = actual.X + 35 };
+        var moved = observed.Follow(actual, side, manual: true);
+        Assert.Equal(new InterventionAxis(home.Height, actual.Height, "fill"), moved.Height);
+        var down = side with { Y = side.Y + 28 };
+        Assert.NotNull(moved.Detach(side, down, Area, 96, new(500, 15), new(500, 43)));
+        var manuallyResized = actual with { Height = actual.Height - 12 };
+        Assert.Null(observed.Follow(actual, manuallyResized, manual: true).Height);
+        Assert.False(axes.CanDetach(requested with { Height = Area.Height - 5 }, Area, 96));
+    }
+
+    [Theory]
     [InlineData(0, 0, 96, false)]
     [InlineData(500, 17, 96, false)]
     [InlineData(0, 15, 144, false)]

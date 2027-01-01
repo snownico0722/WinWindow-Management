@@ -17,7 +17,7 @@
 | `WinWindow-win-x64-self-contained.exe` | 自包含版（随正式版提供）：内置 .NET 运行环境，受支持的 Windows x64 系统可直接运行。 |
 | `WinWindow-win-x64.exe` | 轻量标准版（约 10 MB）：需要安装 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/10.0)。 |
 
-当前正式版为 **[v3.3.0](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.3.0)**，内置 Smart v3.16。历次更新与主线进展见 [更新日志](CHANGELOG.md)。
+当前正式版为 **[v3.4.0](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.4.0)**，内置 Smart v3.17。历次更新与主线进展见 [更新日志](CHANGELOG.md)。
 
 ## 它能帮你做什么
 
@@ -64,7 +64,7 @@
 
 「接近全高时自动填满」开启后，横移窗口会保留高度。要恢复高度，按住标题栏明显向下拖，窗口会保留当前宽度和落点。原来几乎全高时会适当留白。自己拉到全高的窗口不受这项恢复影响。
 
-开发中的 Smart v3.17 把主窗、参照和辅助窗合计控制在最多四个优先位置。其他窗口仍参与遮挡计算，尽量留在你上次找到它的地方。窗口可以出屏，必要时可以出屏较多。系统同时比较正文、操作区、切回后的代价和移动距离。「尺寸与间距」整页退役，无需设置参考宽高或出屏距离。详见[产品思考](docs/LAYOUT_PRODUCT.md)。
+Smart v3.17 把主窗、参照和辅助窗合计控制在最多四个优先位置。其他窗口仍参与遮挡计算，尽量留在你上次找到它的地方。窗口可以出屏，必要时可以出屏较多。系统同时比较正文、操作区、切回后的代价和移动距离。「尺寸与间距」整页退役，无需设置参考宽高或出屏距离。详见[产品思考](docs/LAYOUT_PRODUCT.md)。
 
 ![智能桌面整理设置](images/Smart-Organizer.png)
 

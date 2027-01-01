@@ -108,6 +108,24 @@ public sealed class OcclusionIntentTests
     }
 
     [Fact]
+    public void ShortContinuousReadingAreaIsNotImprovedByExtraOcclusion()
+    {
+        var frame = new RectI(40, 70, 1200, 900);
+        var bottom = new RectI(40, 370, 1200, 600);
+        var strip = OcclusionMetrics.Measure(frame, [bottom], 96);
+        var fragmented = OcclusionMetrics.Measure(frame, [bottom, new(40, 70, 2, 2)], 96);
+        Assert.Equal(0, strip.UsefulWidth); // 固定高度带放不下，不代表这块较矮的正文不可读。
+        Assert.Equal(300, strip.UsefulHeight(frame));
+        Assert.True(strip.Fits(frame, 720, 280));
+        Assert.False(strip.Fits(frame, 720, 301));
+        Assert.True(fragmented.Visible < strip.Visible);
+        Assert.Equal(300, fragmented.UsefulHeight(frame));
+        Assert.True(fragmented.ReadableFraction(frame, 720, 280) <= strip.ReadableFraction(frame, 720, 280));
+        Assert.True(fragmented.ReadableFraction(frame, 720, 420) <= strip.ReadableFraction(frame, 720, 420));
+        Assert.False(fragmented.Fits(frame, 720, 301));
+    }
+
+    [Fact]
     public void EmptyAndFullyCoveredWindowsHaveNoInventedAccessRegion()
     {
         Assert.Equal(0, OcclusionMetrics.Measure(default, [], 96).Visible);
