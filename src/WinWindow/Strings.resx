@@ -16,8 +16,8 @@
   <data name="AppearanceStartup" xml:space="preserve"><value>外观与启动</value></data>
   <data name="Apply" xml:space="preserve"><value>应用</value></data>
   <data name="Arrange" xml:space="preserve"><value>整理桌面</value></data>
-  <data name="ArrangeHint" xml:space="preserve"><value>按当前整理偏好排布整个桌面的普通可见窗口</value></data>
-  <data name="ArrangeMode" xml:space="preserve"><value>自动整理档位</value></data>
+  <data name="ArrangeHint" xml:space="preserve"><value>根据当前任务和摆放习惯整理普通窗口，置顶、最大化和全屏窗口保留位置。</value></data>
+  <data name="ArrangeMode" xml:space="preserve"><value>自动整理模式</value></data>
   <data name="Assertive" xml:space="preserve"><value>积极</value></data>
   <data name="AwaitLaunch" xml:space="preserve"><value>等待启动</value></data>
   <data name="Back" xml:space="preserve"><value>返回</value></data>
@@ -31,10 +31,10 @@
   <data name="BackgroundCleanupPending" xml:space="preserve"><value>已移出“{0}”。后台保持的恢复仍待确认：{1}</value></data>
   <data name="BackgroundUnloadFailed" xml:space="preserve"><value>未能确认后台保持组件已卸载。</value></data>
   <data name="BackgroundUnsupported" xml:space="preserve"><value>当前目标进程架构不支持后台保持。</value></data>
-  <data name="EnhancedBackground" xml:space="preserve"><value>启用增强注入模式（拦截失焦查询与锁鼠，网游慎用）</value></data>
-  <data name="EnhancedBackgroundHint" xml:space="preserve"><value>统一切换所有已开启「后台保持」的窗口。关闭增强后改用温和模式。</value></data>
-  <data name="LockBackgroundCursor" xml:space="preserve"><value>失焦时锁定窗口内光标坐标（防止贴边滚屏）</value></data>
-  <data name="LockBackgroundCursorHint" xml:space="preserve"><value>增强注入模式下，目标在后台读取光标位置时固定返回窗口内部安全坐标</value></data>
+  <data name="EnhancedBackground" xml:space="preserve"><value>启用增强注入模式（慎用）</value></data>
+  <data name="EnhancedBackgroundHint" xml:space="preserve"><value>对已开启后台保持的窗口使用注入方式，拦截目标程序的失焦查询和锁鼠行为，尽量避免切出后暂停或停止运行。此模式会在目标进程内加载组件，可能与程序或反作弊不兼容；带反作弊的联网游戏请勿使用。关闭后统一恢复默认的温和模式。</value></data>
+  <data name="LockBackgroundCursor" xml:space="preserve"><value>防止后台游戏边缘滚屏</value></data>
+  <data name="LockBackgroundCursorHint" xml:space="preserve"><value>仅增强注入模式下生效。当后台程序读取鼠标坐标时，返回窗口内部的固定安全位置，防止贴边滚屏，不会锁住你的真实鼠标。</value></data>
   <data name="MuteWindow" xml:space="preserve"><value>静音窗口</value></data>
   <data name="UnmuteWindow" xml:space="preserve"><value>取消窗口静音</value></data>
   <data name="WindowMute" xml:space="preserve"><value>窗口静音</value></data>
@@ -45,9 +45,9 @@
   <data name="ChooseOpenWindow" xml:space="preserve"><value>从当前打开的窗口中选择加入管理</value></data>
   <data name="ChooseOther" xml:space="preserve"><value>请选择其他应用的窗口。</value></data>
   <data name="ChooseWindow" xml:space="preserve"><value>选择要管理的窗口</value></data>
-  <data name="ClearQuestion" xml:space="preserve"><value>清空本机布局记录和从中学习的窗口习惯？</value></data>
-  <data name="ClearRecords" xml:space="preserve"><value>清空记录</value></data>
-  <data name="ClearRecordsEllipsis" xml:space="preserve"><value>清空记录…</value></data>
+  <data name="ClearQuestion" xml:space="preserve"><value>清空本机窗口活动、整理诊断记录和内存中的快照历史？已学习的个性化、导入的规则及应用设置保留，之前导出的文件不会删除。</value></data>
+  <data name="ClearRecords" xml:space="preserve"><value>清空软件记录</value></data>
+  <data name="ClearRecordsEllipsis" xml:space="preserve"><value>清空软件记录…</value></data>
   <data name="ClickThrough" xml:space="preserve"><value>鼠标穿透</value></data>
   <data name="Close" xml:space="preserve"><value>关闭</value></data>
   <data name="ClosedDuringOperation" xml:space="preserve"><value>操作期间目标窗口已关闭。</value></data>
@@ -55,9 +55,9 @@
   <data name="CopyWindowInfo" xml:space="preserve"><value>复制窗口信息</value></data>
   <data name="DarkTheme" xml:space="preserve"><value>深色主题</value></data>
   <data name="DataAndRecords" xml:space="preserve"><value>记录与导出</value></data>
-  <data name="DecreaseOpacity" xml:space="preserve"><value>降低不透明度（-）</value></data>
+  <data name="DecreaseOpacity" xml:space="preserve"><value>降低窗口不透明度</value></data>
   <data name="DesktopLayout" xml:space="preserve"><value>智能整理</value></data>
-  <data name="DesktopScope" xml:space="preserve"><value>整个桌面</value></data>
+  <data name="DesktopScope" xml:space="preserve"><value>自动整理</value></data>
   <data name="DragAndRelease" xml:space="preserve"><value>按住并拖到目标窗口松开，立即置顶并加入管理</value></data>
   <data name="DragInstructions" xml:space="preserve"><value>按住「拖拽置顶」并拖向目标窗口后松开即可置顶。</value></data>
   <data name="DragToPin" xml:space="preserve"><value>拖拽置顶</value></data>
@@ -65,21 +65,21 @@
   <data name="EditOpacity" xml:space="preserve"><value>编辑不透明度百分比</value></data>
   <data name="EnableClickThrough" xml:space="preserve"><value>启用鼠标穿透</value></data>
   <data name="ExactOpacity" xml:space="preserve"><value>点击输入精确百分比</value></data>
-  <data name="ExitOnClose" xml:space="preserve"><value>关闭时退出程序（不留驻托盘）</value></data>
+  <data name="ExitOnClose" xml:space="preserve"><value>关闭主窗口时退出程序</value></data>
   <data name="ExpandHint" xml:space="preserve"><value>点击展开主面板，按住拖动胶囊</value></data>
   <data name="ExportFile" xml:space="preserve"><value>WinWindow-布局记录-{0:yyyyMMdd}.zip</value></data>
   <data name="ExportRecords" xml:space="preserve"><value>导出记录…</value></data>
   <data name="Exported" xml:space="preserve"><value>记录已导出。</value></data>
   <data name="Feedback" xml:space="preserve"><value>操作反馈</value></data>
-  <data name="FillDefaults" xml:space="preserve"><value>填入默认值</value></data>
+  <data name="FillDefaults" xml:space="preserve"><value>填入默认快捷键</value></data>
   <data name="FilterEscape" xml:space="preserve"><value>筛选已管理窗口 (Esc 收起)</value></data>
   <data name="FilterShortcut" xml:space="preserve"><value>筛选已管理窗口 (Ctrl+F)</value></data>
   <data name="FindHidden" xml:space="preserve"><value>找回隐藏 / 透明窗口</value></data>
   <data name="FollowSystem" xml:space="preserve"><value>跟随系统</value></data>
   <data name="ForceMinimize" xml:space="preserve"><value>强制最小化</value></data>
   <data name="Full" xml:space="preserve"><value>完整</value></data>
-  <data name="FullAssist" xml:space="preserve"><value>完整辅助</value></data>
-  <data name="FullHint" xml:space="preserve"><value>随窗口或焦点变化整理工作区，并按已授权条件执行收起或关闭</value></data>
+  <data name="FullAssist" xml:space="preserve"><value>完整模式</value></data>
+  <data name="FullHint" xml:space="preserve"><value>在标准模式基础上，随窗口、焦点和工作区变化整理，并按已授权的规则收起或关闭窗口。</value></data>
   <data name="General" xml:space="preserve"><value>应用与启动</value></data>
   <data name="Gentle" xml:space="preserve"><value>保守</value></data>
   <data name="GlobalShortcuts" xml:space="preserve"><value>全局快捷键</value></data>
@@ -87,22 +87,22 @@
   <data name="HiddenRecoverable" xml:space="preserve"><value>已隐藏 · 可恢复</value></data>
   <data name="HiddenRestoreList" xml:space="preserve"><value>已隐藏，可从列表恢复。</value></data>
   <data name="IdentityUnavailable" xml:space="preserve"><value>无法读取窗口身份，请检查权限。</value></data>
-  <data name="IncreaseOpacity" xml:space="preserve"><value>增加不透明度（=）</value></data>
+  <data name="IncreaseOpacity" xml:space="preserve"><value>提高窗口不透明度</value></data>
   <data name="InfoCopied" xml:space="preserve"><value>窗口信息已复制。</value></data>
   <data name="IntegerRange" xml:space="preserve"><value>请输入 {0} 到 {1} 之间的整数。</value></data>
   <data name="InvalidModifier" xml:space="preserve"><value>修饰键应为 Win、Ctrl、Alt 或 Shift。</value></data>
   <data name="InvalidSettings" xml:space="preserve"><value>{0} 无法解析，原文件已保留，正在使用默认设置。</value></data>
-  <data name="KeepAbove" xml:space="preserve"><value>手动置顶或小窗时保持最高层</value></data>
+  <data name="KeepAbove" xml:space="preserve"><value>主窗口置顶或收起成胶囊时保持最前</value></data>
   <data name="KeepAboveHint" xml:space="preserve"><value>仅在手动置顶或悬浮胶囊模式下提高层级，不抢键盘焦点</value></data>
   <data name="Language" xml:space="preserve"><value>界面语言</value></data>
-  <data name="LayoutStrength" xml:space="preserve"><value>整理幅度</value></data>
+  <data name="LayoutStrength" xml:space="preserve"><value>整理力度</value></data>
   <data name="Standard" xml:space="preserve"><value>标准</value></data>
-  <data name="StandardHint" xml:space="preserve"><value>拖动、缩放松手或打开独立任务窗时，整理焦点窗和已充分露出的窗</value></data>
+  <data name="StandardHint" xml:space="preserve"><value>普通拖动松手或打开独立任务窗口时，按需要调整当前窗口及相关窗口。普通拉边和连续手动调整保留原样，已有分栏的中缝可联动。</value></data>
   <data name="Managed" xml:space="preserve"><value>管理中</value></data>
   <data name="ManagedAndPinned" xml:space="preserve"><value>已管理 {0} · {1} 置顶</value></data>
   <data name="ManagedCount" xml:space="preserve"><value>已管理 {0}</value></data>
   <data name="ManagedWindows" xml:space="preserve"><value>已管理窗口</value></data>
-  <data name="ManagerZOrder" xml:space="preserve"><value>管理器窗口层级</value></data>
+  <data name="ManagerZOrder" xml:space="preserve"><value>主窗口置顶设置</value></data>
   <data name="Manual" xml:space="preserve"><value>关闭</value></data>
   <data name="ManualArrange" xml:space="preserve"><value>关闭自动整理</value></data>
   <data name="ManualHint" xml:space="preserve"><value>仅点击整理桌面或按快捷键时整理</value></data>
@@ -124,33 +124,33 @@
   <data name="OpacityPercent" xml:space="preserve"><value>不透明度百分比</value></data>
   <data name="OpacityRange" xml:space="preserve"><value>不透明度请输入 0–100。</value></data>
   <data name="OpacityRejected" xml:space="preserve"><value>窗口未接受不透明度设置。</value></data>
-  <data name="OpenDataFolder" xml:space="preserve"><value>打开数据目录</value></data>
+  <data name="OpenDataFolder" xml:space="preserve"><value>打开数据文件夹</value></data>
   <data name="OpenFilter" xml:space="preserve"><value>展开筛选</value></data>
-  <data name="OpenPanel" xml:space="preserve"><value>打开主面板</value></data>
+  <data name="OpenPanel" xml:space="preserve"><value>打开主窗口</value></data>
   <data name="ParkRejected" xml:space="preserve"><value>窗口未接受收起操作，恢复记录已保留。</value></data>
   <data name="PendingWindow" xml:space="preserve"><value>等待窗口</value></data>
   <data name="PerPixelOpacity" xml:space="preserve"><value>该窗口使用逐像素透明，不支持修改不透明度。</value></data>
   <data name="PinHint" xml:space="preserve"><value>未置顶，点击置顶</value></data>
-  <data name="PinManager" xml:space="preserve"><value>固定管理器置顶</value></data>
-  <data name="PinNotifications" xml:space="preserve"><value>置顶操作显示系统托盘通知</value></data>
-  <data name="PinOnFocus" xml:space="preserve"><value>获得焦点时临时置顶</value></data>
+  <data name="PinManager" xml:space="preserve"><value>主窗口保持置顶</value></data>
+  <data name="PinNotifications" xml:space="preserve"><value>置顶时弹出通知</value></data>
+  <data name="PinOnFocus" xml:space="preserve"><value>主窗口激活时临时置顶</value></data>
   <data name="PinOnFocusHint" xml:space="preserve"><value>失焦后自动退让并恢复长期置顶选择</value></data>
   <data name="PinRejected" xml:space="preserve"><value>窗口未接受置顶设置。</value></data>
-  <data name="PinSound" xml:space="preserve"><value>置顶操作播放提示音</value></data>
+  <data name="PinSound" xml:space="preserve"><value>置顶时播放提示音</value></data>
   <data name="PinThisWindow" xml:space="preserve"><value>本窗口置顶</value></data>
   <data name="PinWindow" xml:space="preserve"><value>置顶窗口</value></data>
   <data name="Pinned" xml:space="preserve"><value>已置顶</value></data>
   <data name="PinnedAndHidden" xml:space="preserve"><value>{0} 置顶 · {1} 隐藏</value></data>
   <data name="PinnedCount" xml:space="preserve"><value>{0} 置顶</value></data>
   <data name="PinnedNotice" xml:space="preserve"><value>{0} 已置顶</value></data>
-  <data name="PreferEnlarge" xml:space="preserve"><value>优先放大</value></data>
-  <data name="PreferShrink" xml:space="preserve"><value>优先缩小</value></data>
+  <data name="PreferEnlarge" xml:space="preserve"><value>优先放大窗口</value></data>
+  <data name="PreferShrink" xml:space="preserve"><value>优先缩小窗口</value></data>
   <data name="Quit" xml:space="preserve"><value>退出</value></data>
   <data name="ReadPlacement" xml:space="preserve"><value>读取窗口位置</value></data>
-  <data name="RecordActivity" xml:space="preserve"><value>记录窗口活动习惯</value></data>
+  <data name="RecordActivity" xml:space="preserve"><value>记录窗口活动</value></data>
   <data name="RecordPrivacy" xml:space="preserve"><value>在本机记录应用名、可执行路径、窗口标题、句柄、位置、使用时段和指针操作，以及进程资源和播放状态。导出包含原始记录。画面变化采样可单独开启。</value></data>
   <data name="RecorderCounts" xml:space="preserve"><value>{0} · 已记录 {1} 次手势、{2} 次窗口变化</value></data>
-  <data name="RecordsCleared" xml:space="preserve"><value>记录已清空。</value></data>
+  <data name="RecordsCleared" xml:space="preserve"><value>软件记录已清空，个性化保留。</value></data>
   <data name="RefreshWindows" xml:space="preserve"><value>刷新窗口列表</value></data>
   <data name="ReinforceError" xml:space="preserve"><value>“{0}”置顶状态未能恢复：{1}</value></data>
   <data name="RememberWindow" xml:space="preserve"><value>记住设置（下次自动应用）</value></data>
@@ -158,8 +158,8 @@
   <data name="RemoveHint" xml:space="preserve"><value>取消置顶并移出管理，不关闭目标程序</value></data>
   <data name="RemoveWindow" xml:space="preserve"><value>移出管理</value></data>
   <data name="ResetLayout" xml:space="preserve"><value>恢复整理默认值</value></data>
-  <data name="ResetWindow" xml:space="preserve"><value>恢复窗口原样</value></data>
-  <data name="RestoreAll" xml:space="preserve"><value>恢复全部原样</value></data>
+  <data name="ResetWindow" xml:space="preserve"><value>还原此窗口</value></data>
+  <data name="RestoreAll" xml:space="preserve"><value>还原全部已管理窗口</value></data>
   <data name="RestoreError" xml:space="preserve"><value>“{0}”未恢复：{1}</value></data>
   <data name="RestoreIncomplete" xml:space="preserve"><value>{0} 个窗口未恢复，记录已保留。</value></data>
   <data name="RestoreOpacity" xml:space="preserve"><value>恢复透明状态</value></data>
@@ -190,7 +190,7 @@
   <data name="StyleRejected" xml:space="preserve"><value>目标未接受窗口样式修改。</value></data>
   <data name="TargetReplaced" xml:space="preserve"><value>目标窗口已关闭或已被替换。</value></data>
   <data name="ThroughRejected" xml:space="preserve"><value>窗口未接受鼠标穿透设置。</value></data>
-  <data name="ToggleActivePin" xml:space="preserve"><value>切换当前窗口置顶</value></data>
+  <data name="ToggleActivePin" xml:space="preserve"><value>当前窗口置顶／取消置顶</value></data>
   <data name="ToggleCapsule" xml:space="preserve"><value>切换悬浮胶囊</value></data>
   <data name="ToggleMaximize" xml:space="preserve"><value>最大化或还原</value></data>
   <data name="TogglePin" xml:space="preserve"><value>切换置顶</value></data>
@@ -209,9 +209,9 @@
   <data name="UnpinKeepListed" xml:space="preserve"><value>取消置顶（保留在列表中）</value></data>
   <data name="UnpinnedNotice" xml:space="preserve"><value>{0} 已取消置顶</value></data>
   <data name="Unset" xml:space="preserve"><value>未设置</value></data>
-  <data name="UseRecordedHabits" xml:space="preserve"><value>智能整理时参考已记录习惯</value></data>
-  <data name="VerticalFill" xml:space="preserve"><value>接近全高时自动填满，下拖时恢复高度</value></data>
-  <data name="VideoBars" xml:space="preserve"><value>调整视频窗口比例以减少黑边</value></data>
+  <data name="UseRecordedHabits" xml:space="preserve"><value>学习并使用我的摆放习惯</value></data>
+  <data name="VerticalFill" xml:space="preserve"><value>接近屏幕高度时自动拉满（下拖还原）</value></data>
+  <data name="VideoBars" xml:space="preserve"><value>自动调整视频窗口，减少黑边</value></data>
   <data name="WaitingForWindow" xml:space="preserve"><value>等待窗口出现</value></data>
   <data name="WakeFailed" xml:space="preserve"><value>未能唤醒正在运行的 WinWindow。</value></data>
   <data name="WakePermission" xml:space="preserve"><value>跨权限唤醒未启用（{0}）。</value></data>
@@ -221,72 +221,93 @@
   <data name="WindowPin" xml:space="preserve"><value>窗口置顶</value></data>
   <data name="Working" xml:space="preserve"><value>正在处理</value></data>
   <data name="ZipFilter" xml:space="preserve"><value>ZIP 压缩包|*.zip</value></data>
-  <data name="VisualSampling" xml:space="preserve"><value>记录可见区域的画面变化（仅存变化标记）</value></data>
+  <data name="VisualSampling" xml:space="preserve"><value>记录画面变化（不保存截图）</value></data>
   <data name="PlacementLearning" xml:space="preserve"><value>摆放习惯</value></data>
-  <data name="BehaviorLearning" xml:space="preserve"><value>窗口行为学习</value></data>
-  <data name="LocalPlacementHint" xml:space="preserve"><value>根据你重复的手动调整，学习常用位置、尺寸、搭档关系和介入程度。</value></data>
+  <data name="BehaviorLearning" xml:space="preserve"><value>窗口切换习惯</value></data>
+  <data name="LocalPlacementHint" xml:space="preserve"><value>从你重复的手动调整中学习位置、尺寸、常用搭档和整理力度。不必开启长期录制。</value></data>
   <data name="UseImportedPlacement" xml:space="preserve"><value>应用已导入的摆放规则</value></data>
   <data name="ImportPlacementHint" xml:space="preserve"><value>把「记录与导出」生成的 ZIP 交给 AI，分析和回放后导入返回的摆放规则。</value></data>
   <data name="ImportPlacementRules" xml:space="preserve"><value>导入摆放规则</value></data>
-  <data name="LearnBehaviorTiming" xml:space="preserve"><value>学习窗口切换与使用习惯</value></data>
-  <data name="BehaviorLearningHint" xml:space="preserve"><value>学习共同使用、切回和退出时机。完整模式下，已启用的规则可自动执行。</value></data>
-  <data name="AutoEnableBehavior" xml:space="preserve"><value>自动启用可靠的新最小化规则</value></data>
-  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>仅对开启后新学成的高置信最小化规则生效。新关闭规则需逐条启用。</value></data>
+  <data name="LearnBehaviorTiming" xml:space="preserve"><value>学习我的窗口切换习惯</value></data>
+  <data name="BehaviorLearningHint" xml:space="preserve"><value>学习哪些窗口经常一起使用、何时切回、最小化或关闭，不会自动开启长期录制。</value></data>
+  <data name="AutoEnableBehavior" xml:space="preserve"><value>自动启用新学到的最小化规则</value></data>
+  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>仅自动启用开启后新达到可靠门槛的最小化规则；已有规则的勾选状态不变，新学到的关闭规则需逐条启用。</value></data>
   <data name="BehaviorWait" xml:space="preserve"><value>等待约 {0:0.0} 秒</value></data>
-  <data name="BehaviorClose" xml:space="preserve"><value>关闭窗口</value></data>
-  <data name="BehaviorMinimize" xml:space="preserve"><value>最小化窗口</value></data>
+  <data name="BehaviorClose" xml:space="preserve"><value>关闭</value></data>
+  <data name="BehaviorMinimize" xml:space="preserve"><value>最小化</value></data>
   <data name="BehaviorNextApp" xml:space="preserve"><value>其他应用</value></data>
-  <data name="BehaviorImportedHint" xml:space="preserve"><value>从 {0} 切到 {1} 后{2}。</value></data>
-  <data name="BehaviorPausedAfterReopen" xml:space="preserve"><value>多次重新打开，暂缓此规则，等待新的手动样本。</value></data>
-  <data name="BehaviorFit" xml:space="preserve"><value>已学习 {0} 条样本 · 等待约 {1:0.0} 秒</value></data>
-  <data name="ImportBehaviorRules" xml:space="preserve"><value>导入连续行为规则</value></data>
+  <data name="BehaviorImportedHint" xml:space="preserve"><value>从 {0} 切到 {1} 后，{2}前一个窗口。</value></data>
+  <data name="BehaviorPausedAfterReopen" xml:space="preserve"><value>窗口在自动收起或关闭后多次重新打开。规则已暂停，等待新的手动操作。</value></data>
+  <data name="BehaviorFit" xml:space="preserve"><value>已学习 {0} 次同类操作 · 切换后等待约 {1:0.0} 秒</value></data>
+  <data name="ImportBehaviorRules" xml:space="preserve"><value>导入窗口切换规则</value></data>
   <data name="PlacementRulesImported" xml:space="preserve"><value>已导入并应用摆放规则。</value></data>
-  <data name="BehaviorRulesImported" xml:space="preserve"><value>已导入行为规则，请勾选要自动执行的规则。</value></data>
+  <data name="BehaviorRulesImported" xml:space="preserve"><value>已导入窗口切换规则，请在下方勾选需要自动执行的新规则。</value></data>
   <data name="RuleImportFailed" xml:space="preserve"><value>导入规则失败。{0}</value></data>
   <data name="JsonFilter" xml:space="preserve"><value>JSON 规则|*.json</value></data>
-  <data name="CurrentSnapshot" xml:space="preserve"><value>当前快照</value></data>
-  <data name="CurrentSnapshotHint" xml:space="preserve"><value>在桌面生成 ZIP。包含接下来 10 秒的窗口变化和标题，开启追溯时还会附上过去最多 5 分钟。</value></data>
-  <data name="SnapshotLookback" xml:space="preserve"><value>快照追溯记录</value></data>
-  <data name="SnapshotLookbackHint" xml:space="preserve"><value>在内存中保留最近 5 分钟的窗口状态、鼠标操作、弹层变化和整理决策，点击「当前快照」时一并导出。关闭后清空本次追溯记录。</value></data>
+  <data name="CurrentSnapshot" xml:space="preserve"><value>保存快照</value></data>
+  <data name="CurrentSnapshotHint" xml:space="preserve"><value>在桌面保存 ZIP，包含点击后约 10 秒的窗口变化、标题和整理记录。开启最近活动记录后，还会附上过去最多 5 分钟。分享前请检查其中的窗口标题、应用路径和操作信息。</value></data>
+  <data name="SnapshotLookback" xml:space="preserve"><value>快照附带最近活动记录</value></data>
+  <data name="SnapshotLookbackHint" xml:space="preserve"><value>此选项只在内存中滚动保留最近最多 5 分钟的窗口状态、鼠标操作、弹层变化和整理决策，点击「保存快照」才一并导出。关闭后清空内存中的历史；长期录制另有开关。</value></data>
   <data name="SnapshotCapturing" xml:space="preserve"><value>正在采集 10 秒窗口快照…</value></data>
   <data name="SnapshotSaved" xml:space="preserve"><value>已保存到桌面 · {0}</value></data>
   <data name="SnapshotDesktopMissing" xml:space="preserve"><value>找不到 Windows 桌面文件夹。</value></data>
-  <data name="BehaviorNoRules" xml:space="preserve"><value>暂无行为规则。重复出现的操作序列会在这里显示，也可以导入规则。</value></data>
-  <data name="BehaviorNewProcessHint" xml:space="preserve"><value>从 {0} 切到新启动的 {1} 后{2}。</value></data>
-  <data name="LayoutModelVersion" xml:space="preserve"><value>桌面整理模型</value></data>
-  <data name="LearningModelVersion" xml:space="preserve"><value>学习模型</value></data>
-  <data name="LayoutStrengthHint" xml:space="preserve"><value>影响已授权范围内的整理幅度</value></data>
+  <data name="BehaviorNoRules" xml:space="preserve"><value>暂无切换规则。开启学习后，按平常习惯使用即可，也可以导入规则。</value></data>
+  <data name="BehaviorNewProcessHint" xml:space="preserve"><value>从 {0} 切到刚启动的 {1} 后，{2}前一个窗口。</value></data>
+  <data name="LayoutModelVersion" xml:space="preserve"><value>整理引擎版本</value></data>
+  <data name="LearningModelVersion" xml:space="preserve"><value>学习引擎版本</value></data>
+  <data name="LayoutStrengthHint" xml:space="preserve"><value>在当前模式允许的范围内，决定整理有多主动。</value></data>
   <data name="LaunchProgram" xml:space="preserve"><value>启动程序</value></data>
   <data name="LaunchTarget" xml:space="preserve"><value>启动 {0}</value></data>
-  <data name="CollapseToIcon" xml:space="preserve"><value>收起为置顶图标</value></data>
+  <data name="CollapseToIcon" xml:space="preserve"><value>收起为悬浮图标</value></data>
   <data name="CollapsedIconState" xml:space="preserve"><value>已收起为图标</value></data>
   <data name="CollapsedIconHint" xml:space="preserve"><value>{0}
 点击展开窗口 · 按住拖动位置</value></data>
   <data name="ExpandWindow" xml:space="preserve"><value>展开窗口</value></data>
-  <data name="QuickActionsSection" xml:space="preserve"><value>被管窗口顶栏快捷栏</value></data>
-  <data name="DefaultQuickOpacity" xml:space="preserve"><value>顶栏快捷不透明度（默认 50%）</value></data>
-  <data name="DefaultQuickOpacityHint" xml:space="preserve"><value>点击被管理窗口顶栏透明度按钮时切换的目标百分比，再次点击恢复原值</value></data>
+  <data name="QuickActionsSection" xml:space="preserve"><value>窗口快捷工具栏</value></data>
+  <data name="DefaultQuickOpacity" xml:space="preserve"><value>快捷切换不透明度</value></data>
+  <data name="DefaultQuickOpacityHint" xml:space="preserve"><value>点击已管理窗口标题栏的透明度按钮时，切换到这里设置的不透明度；再点一次恢复原值。</value></data>
   <data name="ToggleQuickOpacity" xml:space="preserve"><value>应用快捷不透明度</value></data>
   <data name="RestoreQuickOpacity" xml:space="preserve"><value>恢复原不透明度</value></data>
   <data name="ApplicationPathUnavailable" xml:space="preserve"><value>找不到保存的程序文件。</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows 资源管理器暂时不可用，无法启动程序。</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>此窗口未能收起为图标。</value></data>
-  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>交接证据不足，暂不执行。</value></data>
+  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>切换习惯还不够明确，暂不执行。</value></data>
   <data name="AdviceSolo" xml:space="preserve"><value>单窗</value></data>
   <data name="AdvicePair" xml:space="preserve"><value>双窗</value></data>
   <data name="AdviceGroup" xml:space="preserve"><value>三至四窗</value></data>
-  <data name="FitCounts" xml:space="preserve"><value>本次学习 · 开窗和切换 {0} 次，通过核验 {1} 次，手动纠正 {2} 次，有效投票 {3} 次。</value></data>
-  <data name="FitSkipped" xml:space="preserve"><value>未计票 · 现场或候选不符合条件 {0} 次，调整的方向上结果相同 {1} 次，手摆与两种结果都不符 {2} 次。</value></data>
-  <data name="ReturnCounts" xml:space="preserve"><value>回摆 · 观察手摆 {0} 次，搭档不明确 {1} 次，手动复原 {2} 次，提出回摆 {3} 次，确认执行 {4} 次。</value></data>
+  <data name="FitCounts" xml:space="preserve"><value>本次学习：开窗和切换 {0} 次，确认整理结果 {1} 次，手动纠正 {2} 次，纳入学习 {3} 次。</value></data>
+  <data name="FitSkipped" xml:space="preserve"><value>未纳入学习：不符合条件 {0} 次，所调整方向的两种结果相同 {1} 次，手动摆法与两种方案都不同 {2} 次。</value></data>
+  <data name="ReturnCounts" xml:space="preserve"><value>恢复原位：观察手动摆放 {0} 次，搭档不明确 {1} 次，手动复原 {2} 次，提出恢复方案 {3} 次，确认恢复 {4} 次。</value></data>
   <data name="AdviceOpening" xml:space="preserve"><value>开窗时倾向于{0}。</value></data>
   <data name="AdviceSwitch" xml:space="preserve"><value>切窗时倾向于{0}。</value></data>
-  <data name="AdviceLessOften" xml:space="preserve"><value>少介入</value></data>
+  <data name="AdviceLessOften" xml:space="preserve"><value>减少自动调整</value></data>
   <data name="AdviceMoreOften" xml:space="preserve"><value>更主动地整理</value></data>
   <data name="AdviceLessMotion" xml:space="preserve"><value>少挪动窗口</value></data>
   <data name="AdviceMoreMotion" xml:space="preserve"><value>多挪一点来换取空间</value></data>
   <data name="AdviceKeepSize" xml:space="preserve"><value>保留原来的尺寸</value></data>
-  <data name="AdviceResize" xml:space="preserve"><value>通过缩放腾出空间</value></data>
+  <data name="AdviceResize" xml:space="preserve"><value>调整窗口大小腾出空间</value></data>
   <data name="AdviceJointView" xml:space="preserve"><value>让更多内容同时可读</value></data>
   <data name="AdviceSwitchBack" xml:space="preserve"><value>保留切回时熟悉的位置</value></data>
-  <data name="BehaviorEvidence" xml:space="preserve"><value>最近 {0} 次有效交接中，{1} 次出现了这个动作。</value></data>
+  <data name="BehaviorEvidence" xml:space="preserve"><value>最近 {0} 次有效切换中，{1} 次符合这条规则。</value></data>
+  <data name="EnhancedBackgroundSummary" xml:space="preserve"><value>会向目标进程加载组件，仅建议单机游戏；有反作弊的联网游戏请勿开启。</value></data>
+  <data name="ExitOnCloseHint" xml:space="preserve"><value>不勾选时，关闭主窗口后程序仍在系统托盘运行。</value></data>
+  <data name="PinFeedbackHint" xml:space="preserve"><value>置顶和取消置顶都触发此反馈。</value></data>
+  <data name="VerticalFillHint" xml:space="preserve"><value>窗口上下边缘已接近工作区时才考虑自动拉满。只有系统拉满的高度可以下拖还原，自己拉满的窗口不受影响。</value></data>
+  <data name="ClearPersonalization" xml:space="preserve"><value>清空个性化</value></data>
+  <data name="ClearPersonalizationEllipsis" xml:space="preserve"><value>清空个性化…</value></data>
+  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>清空本机学习的摆放习惯、窗口切换习惯和整理时机？原始记录、导入的规则和应用设置保留；旧的本机学习规则及其执行授权一并清除。</value></data>
+  <data name="PersonalizationCleared" xml:space="preserve"><value>本机个性化已清空，软件记录保留。</value></data>
+  <data name="BehaviorLearningSettings" xml:space="preserve"><value>学习设置</value></data>
+  <data name="BehaviorExecution" xml:space="preserve"><value>规则执行</value></data>
+  <data name="BehaviorExecutionHint" xml:space="preserve"><value>只有在完整模式下，已勾选且符合条件的规则才会自动执行。</value></data>
+  <data name="ExportBehaviorRules" xml:space="preserve"><value>导出窗口切换规则</value></data>
+  <data name="BehaviorExportHint" xml:space="preserve"><value>导入会替换此前导入的规则；导出保存已导入的规则及可靠、未暂停的本机规则，不包含原始记录或执行授权。新导入的规则须在下方勾选。</value></data>
+  <data name="BehaviorRulesExported" xml:space="preserve"><value>已导出 {0} 条窗口切换规则。</value></data>
+  <data name="BehaviorExportSkipped" xml:space="preserve"><value> {0} 条本机规则因证据不足或暂停未导出。</value></data>
+  <data name="BehaviorExportNone" xml:space="preserve"><value>暂无可导出的规则。先导入规则，或等待本机学到可靠的规则。</value></data>
+  <data name="BehaviorExportChooseHint" xml:space="preserve"><value>当前可导出 {0} 条规则。每个文件最多 {1} 条，请选择本次导出的规则。</value></data>
+  <data name="BehaviorExportLimit" xml:space="preserve"><value>请选择 1 至 {0} 条规则。</value></data>
+  <data name="BehaviorExportFile" xml:space="preserve"><value>WinWindow-窗口切换规则.json</value></data>
+  <data name="ExportSelection" xml:space="preserve"><value>导出所选</value></data>
+  <data name="Cancel" xml:space="preserve"><value>取消</value></data>
 </root>

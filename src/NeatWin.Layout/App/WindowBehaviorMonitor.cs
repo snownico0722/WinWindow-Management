@@ -161,6 +161,9 @@ internal sealed class WindowBehaviorMonitor : IDisposable
         Apply(_configuration with { Enabled = active });
     }
 
+    internal (WindowBehaviorRule[] Rules, int Skipped) ExportableRules() =>
+        WindowBehaviorRules.PrepareExport(_entries.Select(e => (e.Rule, Fit(e.Rule), Supported(e))));
+
     internal void ClearLearning()
     {
         _fits.Clear();

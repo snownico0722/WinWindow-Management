@@ -44,6 +44,7 @@ public sealed record WindowBehaviorRules(int Version = 1, WindowBehaviorRule[]? 
 {
     internal const string FileName = "behavior-rules.json";
     internal const string LearnedPrefix = "learned-";
+    internal const int MaxRules = 32;
 
     internal static readonly JsonSerializerOptions Json = new()
     {
@@ -52,10 +53,35 @@ public sealed record WindowBehaviorRules(int Version = 1, WindowBehaviorRule[]? 
         Converters = { new JsonStringEnumConverter<WindowBehaviorAction>(allowIntegerValues: false) },
     };
 
-    internal bool IsValid() => Version == 1 && Rules is { Length: <= 32 } &&
+    internal bool IsValid() => Version == 1 && Rules is { Length: <= MaxRules } &&
         Rules.All(rule => rule is not null && rule.IsValid() &&
             !rule.Id.StartsWith(LearnedPrefix, StringComparison.OrdinalIgnoreCase)) &&
         Rules.Select(rule => rule.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Rules.Length;
+
+    // 导出规则定义而非本机观察档案。仅可靠且未暂停的学习结果可以转换为需重新授权的导入规则。
+    // 已导入的原始规则保留原样，学习产生的规则改用普通 ID，不能携带 learned- 标识或自动执行授权。
+    internal static (WindowBehaviorRule[] Rules, int Skipped) PrepareExport(
+        IEnumerable<(WindowBehaviorRule Rule, WindowBehaviorFit Fit, bool Supported)> entries)
+    {
+        var all = entries.ToArray();
+        var rules = all.Where(e => !e.Rule.IsLocal).Select(e => e.Rule).ToList();
+        var ids = rules.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        static string Signature(WindowBehaviorRule rule) =>
+            $"{rule.SourceApp}|{string.Join(',', (rule.NextApps ?? []).Order(StringComparer.OrdinalIgnoreCase))}|{rule.Action}|{rule.RequireNewProcess}";
+        var semantics = rules.Select(Signature).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int skipped = 0;
+        foreach (var (rule, fit, supported) in all.Where(e => e.Rule.IsLocal))
+        {
+            if (!supported || fit.Suppressed) { skipped++; continue; }
+            if (!semantics.Add(Signature(rule))) continue;
+            string basis = "export-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rule.FitKey)))[..16].ToLowerInvariant();
+            string id = basis;
+            for (int suffix = 2; !ids.Add(id); suffix++) id = $"{basis}-{suffix}";
+            rules.Add(rule with { Id = id, DelayMilliseconds = fit.DelayFor(rule) });
+        }
+        // 单文件仍沿用导入格式的 32 条限制；更多规则由界面让用户选取，不能默默截断。
+        return (rules.ToArray(), skipped);
+    }
 }
 
 internal sealed record WindowBehaviorFit(int Observations = 0, int DelayMilliseconds = 2500, int Reopens = 0,

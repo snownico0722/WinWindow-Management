@@ -74,10 +74,18 @@ internal sealed class DesktopLayout : IDisposable
     internal Task SetAutoEnableBehaviorAsync(bool enabled) => RunAsync(context => context.SetAutoEnableBehavior(enabled));
     internal Task SetBehaviorEnabledAsync(string id, bool enabled) => RunAsync(context => context.SetBehaviorEnabled(id, enabled));
     internal Task ImportBehaviorRulesAsync(string path) => RunAsync(context => context.ImportBehaviorRules(path));
+    internal async Task<(WindowBehaviorRule[] Rules, int Skipped)> ReadBehaviorExportAsync()
+    {
+        var context = await _ready.Task.ConfigureAwait(false);
+        return await context.ReadAsync(() => context.BehaviorExport).ConfigureAwait(false);
+    }
+    internal Task ExportBehaviorRulesAsync(string path, WindowBehaviorRule[] rules) =>
+        RunAsync(context => context.ExportBehaviorRules(path, rules));
     internal Task ImportPlacementRulesAsync(string path) => RunAsync(context => context.ImportPlacementRules(path));
     internal Task OpenDataAsync() => RunAsync(context => context.OpenRecorderData());
     internal Task ExportAsync(string path) => RunAsync(context => context.ExportRecorderData(path));
-    internal Task ClearAsync() => RunAsync(context => context.ClearRecorderData());
+    internal Task ClearRecordsAsync() => RunAsync(context => context.ClearRecorderData());
+    internal Task ClearPersonalizationAsync() => RunAsync(context => context.ClearPersonalizationData());
 
     public void Dispose()
     {

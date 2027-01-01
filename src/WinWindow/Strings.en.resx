@@ -16,8 +16,8 @@
   <data name="AppearanceStartup" xml:space="preserve"><value>Appearance and startup</value></data>
   <data name="Apply" xml:space="preserve"><value>Apply</value></data>
   <data name="Arrange" xml:space="preserve"><value>Arrange</value></data>
-  <data name="ArrangeHint" xml:space="preserve"><value>Arrange visible windows using the current layout preferences</value></data>
-  <data name="ArrangeMode" xml:space="preserve"><value>Arrangement mode</value></data>
+  <data name="ArrangeHint" xml:space="preserve"><value>Arrange ordinary windows using the current task and placement habits. Pinned, maximized, and fullscreen windows stay put.</value></data>
+  <data name="ArrangeMode" xml:space="preserve"><value>Auto layout mode</value></data>
   <data name="Assertive" xml:space="preserve"><value>Assertive</value></data>
   <data name="AwaitLaunch" xml:space="preserve"><value>Waiting</value></data>
   <data name="Back" xml:space="preserve"><value>Back</value></data>
@@ -31,10 +31,10 @@
   <data name="BackgroundCleanupPending" xml:space="preserve"><value>Removed “{0}”. Keep-active cleanup is still pending: {1}</value></data>
   <data name="BackgroundUnloadFailed" xml:space="preserve"><value>Could not confirm that the keep-active library was unloaded.</value></data>
   <data name="BackgroundUnsupported" xml:space="preserve"><value>This window's process architecture is not supported for keep-active.</value></data>
-  <data name="EnhancedBackground" xml:space="preserve"><value>Enable enhanced injection (intercept focus checks and cursor lock; avoid in online games)</value></data>
-  <data name="EnhancedBackgroundHint" xml:space="preserve"><value>Switch modes for all windows with keep-active on. Turning enhancement off returns them to gentle mode.</value></data>
-  <data name="LockBackgroundCursor" xml:space="preserve"><value>Lock in-window cursor coordinates while unfocused (prevent edge scrolling)</value></data>
-  <data name="LockBackgroundCursorHint" xml:space="preserve"><value>In enhanced mode, report a fixed interior coordinate while unfocused so camera edges do not scroll</value></data>
+  <data name="EnhancedBackground" xml:space="preserve"><value>Enable enhanced injection (use with caution)</value></data>
+  <data name="EnhancedBackgroundHint" xml:space="preserve"><value>Use injection for all windows with keep-active enabled to intercept focus queries and cursor locking, so they are less likely to pause when you switch away. This loads a component inside the target process and may conflict with the program or anti-cheat software. Do not use it in online games with anti-cheat. Turning it off returns all such windows to gentle mode.</value></data>
+  <data name="LockBackgroundCursor" xml:space="preserve"><value>Prevent edge scrolling in background games</value></data>
+  <data name="LockBackgroundCursorHint" xml:space="preserve"><value>Only in enhanced injection mode: when a background program reads the cursor coordinates, report a fixed safe position inside its window to prevent edge scrolling. This does not lock your real cursor.</value></data>
   <data name="MuteWindow" xml:space="preserve"><value>Mute window</value></data>
   <data name="UnmuteWindow" xml:space="preserve"><value>Unmute window</value></data>
   <data name="WindowMute" xml:space="preserve"><value>Mute window</value></data>
@@ -45,9 +45,9 @@
   <data name="ChooseOpenWindow" xml:space="preserve"><value>Choose an open window to manage</value></data>
   <data name="ChooseOther" xml:space="preserve"><value>Choose a window from another application.</value></data>
   <data name="ChooseWindow" xml:space="preserve"><value>Choose a window to manage</value></data>
-  <data name="ClearQuestion" xml:space="preserve"><value>Clear local layout records and the window habits learned from them?</value></data>
-  <data name="ClearRecords" xml:space="preserve"><value>Clear records</value></data>
-  <data name="ClearRecordsEllipsis" xml:space="preserve"><value>Clear records…</value></data>
+  <data name="ClearQuestion" xml:space="preserve"><value>Clear local window activity, layout diagnostics, and in-memory snapshot history? Learned personalization, imported rules, and app settings are preserved. Previously exported files will not be deleted.</value></data>
+  <data name="ClearRecords" xml:space="preserve"><value>Clear software records</value></data>
+  <data name="ClearRecordsEllipsis" xml:space="preserve"><value>Clear software records…</value></data>
   <data name="ClickThrough" xml:space="preserve"><value>Click-through</value></data>
   <data name="Close" xml:space="preserve"><value>Close</value></data>
   <data name="ClosedDuringOperation" xml:space="preserve"><value>The target window closed during the operation.</value></data>
@@ -55,9 +55,9 @@
   <data name="CopyWindowInfo" xml:space="preserve"><value>Copy window details</value></data>
   <data name="DarkTheme" xml:space="preserve"><value>Dark theme</value></data>
   <data name="DataAndRecords" xml:space="preserve"><value>Recording &amp; export</value></data>
-  <data name="DecreaseOpacity" xml:space="preserve"><value>Decrease opacity (-)</value></data>
+  <data name="DecreaseOpacity" xml:space="preserve"><value>Decrease window opacity</value></data>
   <data name="DesktopLayout" xml:space="preserve"><value>Smart layout</value></data>
-  <data name="DesktopScope" xml:space="preserve"><value>Desktop</value></data>
+  <data name="DesktopScope" xml:space="preserve"><value>Auto layout</value></data>
   <data name="DragAndRelease" xml:space="preserve"><value>Drag onto a window and release to add and pin it</value></data>
   <data name="DragInstructions" xml:space="preserve"><value>Hold Drag to pin, drag onto a window, and release to pin it.</value></data>
   <data name="DragToPin" xml:space="preserve"><value>Drag to pin</value></data>
@@ -65,21 +65,21 @@
   <data name="EditOpacity" xml:space="preserve"><value>Edit opacity percentage</value></data>
   <data name="EnableClickThrough" xml:space="preserve"><value>Enable click-through</value></data>
   <data name="ExactOpacity" xml:space="preserve"><value>Enter an exact percentage</value></data>
-  <data name="ExitOnClose" xml:space="preserve"><value>Exit when the window closes</value></data>
+  <data name="ExitOnClose" xml:space="preserve"><value>Exit when the main window closes</value></data>
   <data name="ExpandHint" xml:space="preserve"><value>Click to expand, drag to move</value></data>
   <data name="ExportFile" xml:space="preserve"><value>WinWindow-layout-{0:yyyyMMdd}.zip</value></data>
   <data name="ExportRecords" xml:space="preserve"><value>Export records…</value></data>
   <data name="Exported" xml:space="preserve"><value>Records exported.</value></data>
   <data name="Feedback" xml:space="preserve"><value>Feedback</value></data>
-  <data name="FillDefaults" xml:space="preserve"><value>Use defaults</value></data>
+  <data name="FillDefaults" xml:space="preserve"><value>Fill in default shortcuts</value></data>
   <data name="FilterEscape" xml:space="preserve"><value>Filter windows (Esc to close)</value></data>
   <data name="FilterShortcut" xml:space="preserve"><value>Filter windows (Ctrl+F)</value></data>
   <data name="FindHidden" xml:space="preserve"><value>Find hidden or transparent windows</value></data>
   <data name="FollowSystem" xml:space="preserve"><value>System default</value></data>
   <data name="ForceMinimize" xml:space="preserve"><value>Force minimize</value></data>
   <data name="Full" xml:space="preserve"><value>Full</value></data>
-  <data name="FullAssist" xml:space="preserve"><value>Full assist</value></data>
-  <data name="FullHint" xml:space="preserve"><value>Arrange the workspace on window or focus changes and apply eligible, authorized dismissal rules</value></data>
+  <data name="FullAssist" xml:space="preserve"><value>Full mode</value></data>
+  <data name="FullHint" xml:space="preserve"><value>In addition to Standard mode, respond to window, focus, and workspace changes and apply authorized minimize or close rules.</value></data>
   <data name="General" xml:space="preserve"><value>App &amp; startup</value></data>
   <data name="Gentle" xml:space="preserve"><value>Gentle</value></data>
   <data name="GlobalShortcuts" xml:space="preserve"><value>Global shortcuts</value></data>
@@ -87,22 +87,22 @@
   <data name="HiddenRecoverable" xml:space="preserve"><value>Hidden · recoverable</value></data>
   <data name="HiddenRestoreList" xml:space="preserve"><value>Hidden. Restore it from the window list.</value></data>
   <data name="IdentityUnavailable" xml:space="preserve"><value>Could not identify the window. Check its permissions.</value></data>
-  <data name="IncreaseOpacity" xml:space="preserve"><value>Increase opacity (=)</value></data>
+  <data name="IncreaseOpacity" xml:space="preserve"><value>Increase window opacity</value></data>
   <data name="InfoCopied" xml:space="preserve"><value>Window details copied.</value></data>
   <data name="IntegerRange" xml:space="preserve"><value>Enter a whole number from {0} to {1}.</value></data>
   <data name="InvalidModifier" xml:space="preserve"><value>Use Win, Ctrl, Alt, or Shift as the modifier.</value></data>
   <data name="InvalidSettings" xml:space="preserve"><value>Could not read {0}. The original was kept and defaults are in use.</value></data>
-  <data name="KeepAbove" xml:space="preserve"><value>Keep the pinned manager or capsule on top</value></data>
+  <data name="KeepAbove" xml:space="preserve"><value>Keep the pinned main window or capsule on top</value></data>
   <data name="KeepAboveHint" xml:space="preserve"><value>Raise the pinned manager or capsule without taking keyboard focus</value></data>
   <data name="Language" xml:space="preserve"><value>Language</value></data>
   <data name="LayoutStrength" xml:space="preserve"><value>Arrangement strength</value></data>
   <data name="Standard" xml:space="preserve"><value>Standard</value></data>
-  <data name="StandardHint" xml:space="preserve"><value>Arrange the focused and substantially visible windows after a drag, resize, or new task opening</value></data>
+  <data name="StandardHint" xml:space="preserve"><value>After a normal drag or new independent task opening, adjust the current and related windows if useful. Keep ordinary manual edge resizing and repeated adjustments; existing split seams can still move together.</value></data>
   <data name="Managed" xml:space="preserve"><value>Managed</value></data>
   <data name="ManagedAndPinned" xml:space="preserve"><value>{0} managed · {1} pinned</value></data>
   <data name="ManagedCount" xml:space="preserve"><value>{0} managed</value></data>
   <data name="ManagedWindows" xml:space="preserve"><value>Managed windows</value></data>
-  <data name="ManagerZOrder" xml:space="preserve"><value>Manager window</value></data>
+  <data name="ManagerZOrder" xml:space="preserve"><value>Main window pinning</value></data>
   <data name="Manual" xml:space="preserve"><value>Off</value></data>
   <data name="ManualArrange" xml:space="preserve"><value>Turn off automatic arrangement</value></data>
   <data name="ManualHint" xml:space="preserve"><value>Arrange only when you click Arrange or use its shortcut</value></data>
@@ -131,9 +131,9 @@
   <data name="PendingWindow" xml:space="preserve"><value>Waiting</value></data>
   <data name="PerPixelOpacity" xml:space="preserve"><value>This window uses per-pixel transparency and does not support opacity changes.</value></data>
   <data name="PinHint" xml:space="preserve"><value>Unpinned. Click to pin.</value></data>
-  <data name="PinManager" xml:space="preserve"><value>Pin the manager</value></data>
+  <data name="PinManager" xml:space="preserve"><value>Keep main window on top</value></data>
   <data name="PinNotifications" xml:space="preserve"><value>Show a notification when pinning or unpinning</value></data>
-  <data name="PinOnFocus" xml:space="preserve"><value>Pin temporarily while focused</value></data>
+  <data name="PinOnFocus" xml:space="preserve"><value>Pin the main window temporarily when active</value></data>
   <data name="PinOnFocusHint" xml:space="preserve"><value>Return to the previous pin state when focus moves away</value></data>
   <data name="PinRejected" xml:space="preserve"><value>The window rejected the pin change.</value></data>
   <data name="PinSound" xml:space="preserve"><value>Play a sound when pinning or unpinning</value></data>
@@ -143,14 +143,14 @@
   <data name="PinnedAndHidden" xml:space="preserve"><value>{0} pinned · {1} hidden</value></data>
   <data name="PinnedCount" xml:space="preserve"><value>{0} pinned</value></data>
   <data name="PinnedNotice" xml:space="preserve"><value>Pinned: {0}</value></data>
-  <data name="PreferEnlarge" xml:space="preserve"><value>Prefer enlarging</value></data>
-  <data name="PreferShrink" xml:space="preserve"><value>Prefer shrinking</value></data>
+  <data name="PreferEnlarge" xml:space="preserve"><value>Prefer larger windows</value></data>
+  <data name="PreferShrink" xml:space="preserve"><value>Prefer smaller windows</value></data>
   <data name="Quit" xml:space="preserve"><value>Quit</value></data>
   <data name="ReadPlacement" xml:space="preserve"><value>Read window position</value></data>
   <data name="RecordActivity" xml:space="preserve"><value>Record window activity</value></data>
   <data name="RecordPrivacy" xml:space="preserve"><value>Records app names, executable paths, titles, handles, positions, usage, pointer events, resource use and playback locally. Exports include these original values. Visual change sampling is optional.</value></data>
   <data name="RecorderCounts" xml:space="preserve"><value>{0} · {1} gestures, {2} window changes</value></data>
-  <data name="RecordsCleared" xml:space="preserve"><value>Records cleared.</value></data>
+  <data name="RecordsCleared" xml:space="preserve"><value>Software records cleared. Personalization preserved.</value></data>
   <data name="RefreshWindows" xml:space="preserve"><value>Refresh windows</value></data>
   <data name="ReinforceError" xml:space="preserve"><value>Could not restore the pin on “{0}”. {1}</value></data>
   <data name="RememberWindow" xml:space="preserve"><value>Remember settings for next time</value></data>
@@ -158,8 +158,8 @@
   <data name="RemoveHint" xml:space="preserve"><value>Unpin and remove from the list. The application stays open.</value></data>
   <data name="RemoveWindow" xml:space="preserve"><value>Remove window</value></data>
   <data name="ResetLayout" xml:space="preserve"><value>Reset layout preferences</value></data>
-  <data name="ResetWindow" xml:space="preserve"><value>Restore original settings</value></data>
-  <data name="RestoreAll" xml:space="preserve"><value>Restore all</value></data>
+  <data name="ResetWindow" xml:space="preserve"><value>Restore this window</value></data>
+  <data name="RestoreAll" xml:space="preserve"><value>Restore all managed windows</value></data>
   <data name="RestoreError" xml:space="preserve"><value>Could not restore “{0}”. {1}</value></data>
   <data name="RestoreIncomplete" xml:space="preserve"><value>Could not restore {0} windows. Recovery records were kept.</value></data>
   <data name="RestoreOpacity" xml:space="preserve"><value>Restore transparency</value></data>
@@ -190,7 +190,7 @@
   <data name="StyleRejected" xml:space="preserve"><value>The window rejected the style change.</value></data>
   <data name="TargetReplaced" xml:space="preserve"><value>The target window closed or was replaced.</value></data>
   <data name="ThroughRejected" xml:space="preserve"><value>The window rejected the click-through setting.</value></data>
-  <data name="ToggleActivePin" xml:space="preserve"><value>Pin or unpin active window</value></data>
+  <data name="ToggleActivePin" xml:space="preserve"><value>Pin or unpin the active window</value></data>
   <data name="ToggleCapsule" xml:space="preserve"><value>Toggle capsule</value></data>
   <data name="ToggleMaximize" xml:space="preserve"><value>Maximize or restore</value></data>
   <data name="TogglePin" xml:space="preserve"><value>Toggle always on top</value></data>
@@ -209,9 +209,9 @@
   <data name="UnpinKeepListed" xml:space="preserve"><value>Unpin and keep in list</value></data>
   <data name="UnpinnedNotice" xml:space="preserve"><value>Unpinned: {0}</value></data>
   <data name="Unset" xml:space="preserve"><value>Unassigned</value></data>
-  <data name="UseRecordedHabits" xml:space="preserve"><value>Use recorded habits in smart layout</value></data>
-  <data name="VerticalFill" xml:space="preserve"><value>Fill near-full-height windows and restore height on downward drag</value></data>
-  <data name="VideoBars" xml:space="preserve"><value>Adjust video windows to reduce black bars</value></data>
+  <data name="UseRecordedHabits" xml:space="preserve"><value>Learn and use my placement habits</value></data>
+  <data name="VerticalFill" xml:space="preserve"><value>Fill near-full-height windows (drag down to restore)</value></data>
+  <data name="VideoBars" xml:space="preserve"><value>Adjust video windows automatically to reduce black bars</value></data>
   <data name="WaitingForWindow" xml:space="preserve"><value>Waiting for window</value></data>
   <data name="WakeFailed" xml:space="preserve"><value>Could not show the running WinWindow instance.</value></data>
   <data name="WakePermission" xml:space="preserve"><value>Cross-privilege activation is unavailable ({0}).</value></data>
@@ -221,72 +221,93 @@
   <data name="WindowPin" xml:space="preserve"><value>Always on top</value></data>
   <data name="Working" xml:space="preserve"><value>Working</value></data>
   <data name="ZipFilter" xml:space="preserve"><value>ZIP archive|*.zip</value></data>
-  <data name="VisualSampling" xml:space="preserve"><value>Sample visible content changes (change masks only)</value></data>
+  <data name="VisualSampling" xml:space="preserve"><value>Record visual changes (no screenshots saved)</value></data>
   <data name="PlacementLearning" xml:space="preserve"><value>Placement habits</value></data>
-  <data name="BehaviorLearning" xml:space="preserve"><value>Window behaviors</value></data>
-  <data name="LocalPlacementHint" xml:space="preserve"><value>Learn positions, sizes, working pairs and when to intervene from repeated manual adjustments.</value></data>
+  <data name="BehaviorLearning" xml:space="preserve"><value>Window switching habits</value></data>
+  <data name="LocalPlacementHint" xml:space="preserve"><value>Learn positions, sizes, working pairs, and arrangement strength from repeated manual adjustments. Continuous recording is not required.</value></data>
   <data name="UseImportedPlacement" xml:space="preserve"><value>Use imported placement rules</value></data>
   <data name="ImportPlacementHint" xml:space="preserve"><value>Give the recording ZIP to your AI, then import the placement rules it returns after analysis and replay.</value></data>
   <data name="ImportPlacementRules" xml:space="preserve"><value>Import placement rules</value></data>
-  <data name="LearnBehaviorTiming" xml:space="preserve"><value>Learn window switching and usage habits</value></data>
-  <data name="BehaviorLearningHint" xml:space="preserve"><value>Learn which windows you use together, return to or put away. Enabled rules can run in Full mode.</value></data>
-  <data name="AutoEnableBehavior" xml:space="preserve"><value>Automatically enable reliable new minimize rules</value></data>
-  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>Only new, high-confidence local minimize rules qualify. Enable each new close rule separately.</value></data>
+  <data name="LearnBehaviorTiming" xml:space="preserve"><value>Learn my window switching habits</value></data>
+  <data name="BehaviorLearningHint" xml:space="preserve"><value>Learn which windows you use together, return to, minimize, or close. This does not turn on continuous recording.</value></data>
+  <data name="AutoEnableBehavior" xml:space="preserve"><value>Enable newly learned minimize rules automatically</value></data>
+  <data name="AutoEnableBehaviorHint" xml:space="preserve"><value>Only newly qualified, reliable local minimize rules are enabled automatically. Existing rule choices stay unchanged; each newly learned close rule needs manual approval.</value></data>
   <data name="BehaviorWait" xml:space="preserve"><value>Waits about {0:0.0}s</value></data>
-  <data name="BehaviorClose" xml:space="preserve"><value>close the window</value></data>
-  <data name="BehaviorMinimize" xml:space="preserve"><value>minimize the window</value></data>
+  <data name="BehaviorClose" xml:space="preserve"><value>close</value></data>
+  <data name="BehaviorMinimize" xml:space="preserve"><value>minimize</value></data>
   <data name="BehaviorNextApp" xml:space="preserve"><value>another app</value></data>
-  <data name="BehaviorImportedHint" xml:space="preserve"><value>After switching from {0} to {1}, {2}.</value></data>
-  <data name="BehaviorPausedAfterReopen" xml:space="preserve"><value>Paused after repeated reopenings. New manual examples can resume this rule.</value></data>
-  <data name="BehaviorFit" xml:space="preserve"><value>{0} samples learned · waits about {1:0.0}s</value></data>
-  <data name="ImportBehaviorRules" xml:space="preserve"><value>Import behavior rules</value></data>
+  <data name="BehaviorImportedHint" xml:space="preserve"><value>After switching from {0} to {1}, {2} the previous window.</value></data>
+  <data name="BehaviorPausedAfterReopen" xml:space="preserve"><value>The window reopened repeatedly after automatic minimization or closing. The rule is paused until new manual examples are observed.</value></data>
+  <data name="BehaviorFit" xml:space="preserve"><value>{0} similar actions learned · waits about {1:0.0}s after switching</value></data>
+  <data name="ImportBehaviorRules" xml:space="preserve"><value>Import window switching rules</value></data>
   <data name="PlacementRulesImported" xml:space="preserve"><value>Placement rules imported and applied.</value></data>
-  <data name="BehaviorRulesImported" xml:space="preserve"><value>Behavior rules imported. Check the rules you want to run automatically.</value></data>
+  <data name="BehaviorRulesImported" xml:space="preserve"><value>Window switching rules imported. Check new rules you want to run automatically below.</value></data>
   <data name="RuleImportFailed" xml:space="preserve"><value>Could not import rules. {0}</value></data>
   <data name="JsonFilter" xml:space="preserve"><value>JSON rules|*.json</value></data>
-  <data name="CurrentSnapshot" xml:space="preserve"><value>Snapshot</value></data>
-  <data name="CurrentSnapshotHint" xml:space="preserve"><value>Save the next 10 seconds of window changes, including titles, in a desktop ZIP. With lookback enabled, also include up to five minutes of history.</value></data>
-  <data name="SnapshotLookback" xml:space="preserve"><value>Snapshot lookback</value></data>
-  <data name="SnapshotLookbackHint" xml:space="preserve"><value>Keep the last five minutes of window states, pointer events, popup transitions, and layout decisions in memory for Snapshot. Turning this off clears the lookback history.</value></data>
+  <data name="CurrentSnapshot" xml:space="preserve"><value>Save snapshot</value></data>
+  <data name="CurrentSnapshotHint" xml:space="preserve"><value>Save a ZIP on the desktop with about 10 seconds of window changes, titles, and layout records after clicking. If recent activity is enabled, include up to five minutes of history. Review window titles, app paths, and interaction details before sharing.</value></data>
+  <data name="SnapshotLookback" xml:space="preserve"><value>Include recent activity in snapshots</value></data>
+  <data name="SnapshotLookbackHint" xml:space="preserve"><value>This option keeps up to five minutes of window states, pointer events, popup transitions, and layout decisions in memory and includes them when you save a snapshot. Turning it off clears the in-memory history; continuous recording has a separate switch.</value></data>
   <data name="SnapshotCapturing" xml:space="preserve"><value>Capturing 10 seconds of window activity…</value></data>
   <data name="SnapshotSaved" xml:space="preserve"><value>Saved to desktop · {0}</value></data>
   <data name="SnapshotDesktopMissing" xml:space="preserve"><value>The Windows desktop folder is unavailable.</value></data>
-  <data name="BehaviorNoRules" xml:space="preserve"><value>No rules yet. Repeated sequences appear here as suggestions, or you can import rules.</value></data>
-  <data name="BehaviorNewProcessHint" xml:space="preserve"><value>After {0} gives way to a newly started {1}, {2}.</value></data>
-  <data name="LayoutModelVersion" xml:space="preserve"><value>Layout model</value></data>
-  <data name="LearningModelVersion" xml:space="preserve"><value>Learning model</value></data>
-  <data name="LayoutStrengthHint" xml:space="preserve"><value>Controls how much the layout can change within the selected mode</value></data>
+  <data name="BehaviorNoRules" xml:space="preserve"><value>No switching rules yet. Enable learning and use your windows as usual, or import rules.</value></data>
+  <data name="BehaviorNewProcessHint" xml:space="preserve"><value>After switching from {0} to a newly started {1}, {2} the previous window.</value></data>
+  <data name="LayoutModelVersion" xml:space="preserve"><value>Layout engine version</value></data>
+  <data name="LearningModelVersion" xml:space="preserve"><value>Learning engine version</value></data>
+  <data name="LayoutStrengthHint" xml:space="preserve"><value>How actively to arrange windows within the current mode's permissions.</value></data>
   <data name="LaunchProgram" xml:space="preserve"><value>Launch application</value></data>
   <data name="LaunchTarget" xml:space="preserve"><value>Launch {0}</value></data>
-  <data name="CollapseToIcon" xml:space="preserve"><value>Collapse to pinned icon</value></data>
+  <data name="CollapseToIcon" xml:space="preserve"><value>Collapse to floating icon</value></data>
   <data name="CollapsedIconState" xml:space="preserve"><value>Collapsed to icon</value></data>
   <data name="CollapsedIconHint" xml:space="preserve"><value>{0}
 Click to expand · Drag to move</value></data>
   <data name="ExpandWindow" xml:space="preserve"><value>Expand window</value></data>
-  <data name="QuickActionsSection" xml:space="preserve"><value>Managed window title-bar bar</value></data>
-  <data name="DefaultQuickOpacity" xml:space="preserve"><value>Quick opacity preset (default 50%)</value></data>
-  <data name="DefaultQuickOpacityHint" xml:space="preserve"><value>Target opacity percentage toggled by the managed window's title-bar button; click again to restore</value></data>
+  <data name="QuickActionsSection" xml:space="preserve"><value>Window quick toolbar</value></data>
+  <data name="DefaultQuickOpacity" xml:space="preserve"><value>Quick opacity toggle</value></data>
+  <data name="DefaultQuickOpacityHint" xml:space="preserve"><value>Click the opacity button on a managed window's title bar to toggle to this opacity. Click again to restore the original value.</value></data>
   <data name="ToggleQuickOpacity" xml:space="preserve"><value>Apply quick opacity</value></data>
   <data name="RestoreQuickOpacity" xml:space="preserve"><value>Restore previous opacity</value></data>
   <data name="ApplicationPathUnavailable" xml:space="preserve"><value>The saved application file could not be found.</value></data>
   <data name="ApplicationShellUnavailable" xml:space="preserve"><value>Windows Explorer is unavailable. The application could not be launched.</value></data>
   <data name="CollapseRejected" xml:space="preserve"><value>This window could not be collapsed to an icon.</value></data>
-  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>Paused until more consistent handoffs are observed.</value></data>
+  <data name="BehaviorNeedsEvidence" xml:space="preserve"><value>Switching habits are not clear enough yet. This rule will not run.</value></data>
   <data name="AdviceSolo" xml:space="preserve"><value>Solo</value></data>
   <data name="AdvicePair" xml:space="preserve"><value>Pair</value></data>
   <data name="AdviceGroup" xml:space="preserve"><value>3–4 windows</value></data>
-  <data name="FitCounts" xml:space="preserve"><value>This session · {0} openings and switches, {1} verified, {2} manual corrections, {3} votes.</value></data>
-  <data name="FitSkipped" xml:space="preserve"><value>No vote · {0} ineligible, {1} identical on edited axes, {2} matched neither result.</value></data>
-  <data name="ReturnCounts" xml:space="preserve"><value>Return · {0} gestures observed, {1} ambiguous, {2} manual returns, {3} proposed, {4} verified moves.</value></data>
+  <data name="FitCounts" xml:space="preserve"><value>This session: {0} openings and switches, {1} layout results verified, {2} manual corrections, {3} used for learning.</value></data>
+  <data name="FitSkipped" xml:space="preserve"><value>Not used for learning: {0} ineligible, {1} identical on the edited axes, {2} manual adjustments matched neither option.</value></data>
+  <data name="ReturnCounts" xml:space="preserve"><value>Restore previous positions: {0} manual placements observed, {1} unclear partners, {2} manual restores, {3} restore proposals, {4} confirmed restores.</value></data>
   <data name="AdviceOpening" xml:space="preserve"><value>When a window opens, tend to {0}.</value></data>
   <data name="AdviceSwitch" xml:space="preserve"><value>When switching windows, tend to {0}.</value></data>
-  <data name="AdviceLessOften" xml:space="preserve"><value>intervene less often</value></data>
+  <data name="AdviceLessOften" xml:space="preserve"><value>make fewer automatic adjustments</value></data>
   <data name="AdviceMoreOften" xml:space="preserve"><value>arrange more readily</value></data>
   <data name="AdviceLessMotion" xml:space="preserve"><value>move windows less</value></data>
   <data name="AdviceMoreMotion" xml:space="preserve"><value>move farther for more space</value></data>
   <data name="AdviceKeepSize" xml:space="preserve"><value>preserve the current size</value></data>
-  <data name="AdviceResize" xml:space="preserve"><value>resize to free up space</value></data>
+  <data name="AdviceResize" xml:space="preserve"><value>resize windows to make room</value></data>
   <data name="AdviceJointView" xml:space="preserve"><value>keep more content readable together</value></data>
   <data name="AdviceSwitchBack" xml:space="preserve"><value>preserve familiar positions for switching back</value></data>
-  <data name="BehaviorEvidence" xml:space="preserve"><value>This action occurred in {1} of the last {0} verified handoffs.</value></data>
+  <data name="BehaviorEvidence" xml:space="preserve"><value>{1} of the last {0} verified switches matched this rule.</value></data>
+  <data name="EnhancedBackgroundSummary" xml:space="preserve"><value>Loads a component inside the target process. Recommended only for single-player games; do not use in online games with anti-cheat.</value></data>
+  <data name="ExitOnCloseHint" xml:space="preserve"><value>Leave unchecked to keep WinWindow running in the system tray after closing its main window.</value></data>
+  <data name="PinFeedbackHint" xml:space="preserve"><value>This feedback occurs when pinning and unpinning.</value></data>
+  <data name="VerticalFillHint" xml:space="preserve"><value>Only consider filling windows whose top and bottom are already near the work area edges. Drag down to restore heights filled by WinWindow, not heights you set manually.</value></data>
+  <data name="ClearPersonalization" xml:space="preserve"><value>Clear personalization</value></data>
+  <data name="ClearPersonalizationEllipsis" xml:space="preserve"><value>Clear personalization…</value></data>
+  <data name="ClearPersonalizationQuestion" xml:space="preserve"><value>Clear locally learned placement, switching habits, and arrangement timing? Raw records, imported rules, and app settings stay unchanged. Local learned rules and their execution permissions are removed.</value></data>
+  <data name="PersonalizationCleared" xml:space="preserve"><value>Local personalization cleared. Software records preserved.</value></data>
+  <data name="BehaviorLearningSettings" xml:space="preserve"><value>Learning settings</value></data>
+  <data name="BehaviorExecution" xml:space="preserve"><value>Rule execution</value></data>
+  <data name="BehaviorExecutionHint" xml:space="preserve"><value>Only checked rules that meet their conditions can run automatically, and only in Full mode.</value></data>
+  <data name="ExportBehaviorRules" xml:space="preserve"><value>Export window switching rules</value></data>
+  <data name="BehaviorExportHint" xml:space="preserve"><value>Import replaces previously imported rules. Export saves imported rules and reliable, unpaused local rules, without raw records or execution permissions. Check newly imported rules below to enable them.</value></data>
+  <data name="BehaviorRulesExported" xml:space="preserve"><value>Exported {0} switching rules.</value></data>
+  <data name="BehaviorExportSkipped" xml:space="preserve"><value> {0} local rules were skipped because they lack evidence or are paused.</value></data>
+  <data name="BehaviorExportNone" xml:space="preserve"><value>No exportable rules yet. Import rules or wait for reliable local rules to be learned.</value></data>
+  <data name="BehaviorExportChooseHint" xml:space="preserve"><value>{0} rules are available. Each file supports up to {1} rules. Select the rules to export.</value></data>
+  <data name="BehaviorExportLimit" xml:space="preserve"><value>Select 1 to {0} rules.</value></data>
+  <data name="BehaviorExportFile" xml:space="preserve"><value>WinWindow-window-switching-rules.json</value></data>
+  <data name="ExportSelection" xml:space="preserve"><value>Export selected</value></data>
+  <data name="Cancel" xml:space="preserve"><value>Cancel</value></data>
 </root>

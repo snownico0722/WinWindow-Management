@@ -631,6 +631,23 @@ internal static class SmokeTests
                 await layout.UndoAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 Assert(await notice.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "没有可撤销的整理。", "embedded layout accepts commands on its own message loop");
                 Assert(!Directory.Exists(Path.Combine(layoutData, "Recorder")), "opening layout settings leaves recording off");
+                var originalRule = new WindowBehaviorRule("smoke-rule", "Fixture rule", "fixture-a.exe", ["fixture-b.exe"], WindowBehaviorAction.Close);
+                string rulesSource = Path.Combine(output, Guid.NewGuid().ToString("N") + ".json");
+                File.WriteAllText(rulesSource, JsonSerializer.Serialize(new WindowBehaviorRules(Rules: [originalRule]), WindowBehaviorRules.Json));
+                await layout.ImportBehaviorRulesAsync(rulesSource);
+                var importedRules = (await layout.ReadSettingsAsync()).Behavior.Rules;
+                Assert(importedRules.Length == 1 && !importedRules[0].Enabled, "a newly imported close rule cannot execute without explicit authorization");
+                await layout.SetBehaviorEnabledAsync(originalRule.Id, true);
+                var available = await layout.ReadBehaviorExportAsync();
+                Assert(available.Rules.Length == 1 && available.Rules[0].FitKey == originalRule.FitKey, "rule export reads the currently configured definition");
+                string exportFile = Path.Combine(output, Guid.NewGuid().ToString("N") + ".json");
+                await layout.ExportBehaviorRulesAsync(exportFile, available.Rules);
+                Assert(!File.ReadAllText(exportFile).Contains("\"Enabled\"", StringComparison.Ordinal), "portable rule files contain no execution grants");
+                await layout.ImportBehaviorRulesAsync(exportFile);
+                Assert((await layout.ReadSettingsAsync()).Behavior.Rules.Single().Enabled, "reimporting the same exact rule retains its existing authorization");
+                File.WriteAllText(rulesSource, JsonSerializer.Serialize(new WindowBehaviorRules(Rules: [originalRule with { Id = "smoke-new" }]), WindowBehaviorRules.Json));
+                await layout.ImportBehaviorRulesAsync(rulesSource);
+                Assert(!(await layout.ReadSettingsAsync()).Behavior.Rules.Single().Enabled, "a different rule identity cannot inherit a prior execution grant");
             }
             shell.SelectForTest(chosen);
             await shell.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
@@ -726,6 +743,13 @@ internal static class SmokeTests
             Assert(shell.FindName("LearnedChoices") is TextBlock { Visibility: Visibility.Collapsed },
                 "a new profile does not show an invented preference");
             OpenSection("BehaviorSection");
+            var importBehavior = (Button)shell.FindName("ImportBehaviorButton");
+            var exportBehavior = (Button)shell.FindName("ExportBehaviorButton");
+            var executionHeading = (TextBlock)shell.FindName("BehaviorExecutionHeading");
+            await WaitAsync("import and export rules are above the execution section", () =>
+                importBehavior.IsVisible && exportBehavior.IsVisible && executionHeading.IsVisible &&
+                importBehavior.TranslatePoint(new Point(0, 0), shell).Y < executionHeading.TranslatePoint(new Point(0, 0), shell).Y &&
+                exportBehavior.TranslatePoint(new Point(0, 0), shell).Y < executionHeading.TranslatePoint(new Point(0, 0), shell).Y);
             var learnBehavior = (CheckBox)shell.FindName("LearnBehaviorSwitch");
             var autoEnable = (CheckBox)shell.FindName("AutoEnableBehaviorSwitch");
             await WaitAsync("auto-enable starts off until learning is enabled", () =>
@@ -744,6 +768,9 @@ internal static class SmokeTests
             await WaitAsync("restore default behavior learning", () => !layoutSettings.LoadBehaviorConfiguration().Learn && !autoEnable.IsEnabled);
             OpenSection("DataSection");
             await WaitAsync("recorder shares the same settings window", () => ((CheckBox)shell.FindName("RecordSwitch")).IsVisible && !layoutPage.IsVisible);
+            Assert(shell.FindName("ClearRecordsButton") is Button { IsVisible: true } &&
+                shell.FindName("ClearPersonalizationButton") is Button { IsVisible: true },
+                "software records and personalization have separate clear controls");
             var lookback = (CheckBox)shell.FindName("SnapshotLookbackSwitch");
             Assert(lookback.IsVisible && lookback.IsChecked == true, "snapshot lookback defaults to on in Data and records");
             arrange.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

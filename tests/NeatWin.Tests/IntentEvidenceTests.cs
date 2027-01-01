@@ -166,6 +166,98 @@ public sealed class IntentEvidenceTests
         });
     }
     [Fact]
+    public void ClearingRecordsAndPersonalizationHaveIndependentStorageBoundaries()
+    {
+        WithStore((store, path) =>
+        {
+            store.BeginSession();
+            string? stableKey = store.Placement.Key("sample-app", create: true);
+            Assert.NotNull(stableKey);
+            store.Append(Observation);
+            var learned = new WindowBehaviorRule("learned-test", "A → B", "a.exe", ["b.exe"]);
+            var imported = new WindowBehaviorRule("manual-test", "B → C", "b.exe", ["c.exe"], WindowBehaviorAction.Close);
+            store.SaveBehaviorProfile(new(new() { [learned.FitKey] = new(3, 2500) }, [learned]));
+            var source = Path.Combine(path, "import.json");
+            File.WriteAllText(source, JsonSerializer.Serialize(new WindowBehaviorRules(Rules: [imported]), WindowBehaviorRules.Json));
+            store.ImportBehaviorRules(source);
+            var configured = Path.Combine(path, "settings.json");
+            File.WriteAllText(configured, "keep settings");
+            var placement = Path.Combine(path, "compiled-rules.json");
+            File.WriteAllText(placement, "keep explicitly imported placement rules");
+            Assert.True(store.Placement.Writes!.Flush());
+            Assert.Single(store.ForLayout(enabled: true).Samples);
+
+            store.ClearRecords();
+            Assert.Empty(Directory.GetFiles(path, "adjustments-*.jsonl"));
+            Assert.Single(store.ForLayout(enabled: true).Samples);
+            Assert.Single(new IntentReferenceStore(path).Read().Samples);
+            Assert.Single(store.ReadBehaviorProfile().Candidates!);
+            Assert.Equal(imported.Id, Assert.Single(store.ReadBehaviorRules().Rules!).Id);
+
+            store.AppendAdjustment(Observation);
+            string log = Assert.Single(Directory.GetFiles(path, "adjustments-*.jsonl"));
+            string raw = File.ReadAllText(log);
+            store.ClearPersonalization();
+            Assert.True(store.Placement.Writes!.Flush());
+            Assert.Empty(store.ForLayout(enabled: true).Samples);
+            Assert.Empty(new IntentReferenceStore(path).Read().Samples);
+            Assert.Null(store.ReadBehaviorProfile().Candidates);
+            Assert.False(File.Exists(Path.Combine(path, "behavior-fit.json")));
+            Assert.Equal(raw, File.ReadAllText(log));
+            Assert.Equal(imported.Id, Assert.Single(store.ReadBehaviorRules().Rules!).Id);
+            Assert.Equal(stableKey, new IntentReferenceStore(path).Placement.Key("sample-app", create: false));
+            Assert.Equal("keep settings", File.ReadAllText(configured));
+            Assert.Equal("keep explicitly imported placement rules", File.ReadAllText(placement));
+        });
+    }
+
+    [Fact]
+    public void SwitchingRuleExportIsPortableWithoutTransferringLocalExecutionPermission()
+    {
+        WithStore((store, path) =>
+        {
+            var imported = new WindowBehaviorRule("manual-existing", "Existing", "a.exe", ["b.exe"], WindowBehaviorAction.Close);
+            var learned = new WindowBehaviorRule("learned-reliable", "Reliable", "c.exe", ["d.exe"]);
+            var duplicate = imported with { Id = "learned-same" };
+            var unsupported = learned with { Id = "learned-unsupported", SourceApp = "e.exe" };
+            var paused = learned with { Id = "learned-paused", SourceApp = "f.exe" };
+            var fit = new WindowBehaviorFit(4, 3100, RecentDelays: [3000, 3100, 3200], Published: true);
+            var export = WindowBehaviorRules.PrepareExport([
+                (imported, new WindowBehaviorFit(), true), (learned, fit, true), (duplicate, fit, true),
+                (unsupported, fit, false), (paused, fit with { Reopens = 2 }, true)]);
+            Assert.Equal(2, export.Skipped);
+            Assert.Equal(2, export.Rules.Length);
+            Assert.Equal(imported, export.Rules[0]);
+            var portable = export.Rules[1];
+            Assert.False(portable.IsLocal);
+            Assert.NotEqual(learned.FitKey, portable.FitKey);
+            Assert.Equal(2550, portable.DelayMilliseconds);
+            Assert.Equal(learned.SourceApp, portable.SourceApp);
+            Assert.Equal(learned.NextApps, portable.NextApps);
+            Assert.True(new WindowBehaviorRules(Rules: export.Rules).IsValid());
+
+            var file = Path.Combine(path, "portable.json");
+            store.ExportBehaviorRules(file, new(Rules: export.Rules));
+            store.ImportBehaviorRules(file);
+            Assert.Equal(export.Rules.Select(r => r.FitKey), store.ReadBehaviorRules().Rules!.Select(r => r.FitKey));
+            Assert.Throws<IOException>(() => store.ExportBehaviorRules(Path.Combine(path, "behavior-rules.json"), new(Rules: [])));
+            Assert.Equal(2, store.ReadBehaviorRules().Rules!.Length);
+        });
+    }
+
+    [Fact]
+    public void SwitchingRuleExportDoesNotSilentlyTruncateLargerSelections()
+    {
+        var learned = Enumerable.Range(0, WindowBehaviorRules.MaxRules + 3).Select(i =>
+            (new WindowBehaviorRule($"learned-{i}", $"Rule {i}", $"source{i}.exe", ["target.exe"]),
+                new WindowBehaviorFit(3, 2500), true)).ToArray();
+        var export = WindowBehaviorRules.PrepareExport(learned);
+        Assert.Equal(learned.Length, export.Rules.Length);
+        Assert.False(new WindowBehaviorRules(Rules: export.Rules).IsValid());
+        Assert.True(new WindowBehaviorRules(Rules: export.Rules.Take(WindowBehaviorRules.MaxRules).ToArray()).IsValid());
+    }
+
+    [Fact]
     public void RecordedEventRetainsOriginalWindowIdentityAndClick()
     {
         var identity = new RawWindowIdentity("0x123", 42, "Sample", @"C:\Test\Sample.exe", null, "WindowClass", "笔记.md");

@@ -6,7 +6,15 @@
 
 ## Unreleased
 
-[与最新正式版比较](https://github.com/snownico0722/WinWindow-Management/compare/v3.4.0...main)
+[与最新正式版比较](https://github.com/snownico0722/WinWindow-Management/compare/v3.5.0...main)
+
+## v3.5.0 · 2027-01-01
+
+[正式发行说明](https://github.com/snownico0722/WinWindow-Management/releases/tag/v3.5.0) · [版本差异](https://github.com/snownico0722/WinWindow-Management/compare/v3.4.0...v3.5.0)
+
+- 简化主界面、设置、操作反馈及习惯学习的中英文名称和说明，不改变整理引擎及执行权限。
+- 「记录与导出」分别清空软件记录与个性化，保留另一类数据、明确导入的规则及应用设置。
+- 「窗口切换习惯」分开学习设置和规则执行。支持导出已导入及可靠的本机规则；文件不携带执行授权，重新导入新规则仍需逐条启用。
 
 ## v3.4.0 · 2027-01-01
 
