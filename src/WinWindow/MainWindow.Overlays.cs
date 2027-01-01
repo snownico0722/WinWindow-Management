@@ -673,10 +673,7 @@ public partial class MainWindow
             _toolbar.PreviewMouseRightButtonUp += (_, e) =>
             {
                 if (_disposed) return;
-                StopDrag();
-                menu.PlacementTarget = _toolbar;
-                menu.Placement = PlacementMode.MousePoint;
-                menu.IsOpen = true;
+                OpenTitleContextMenu();
                 e.Handled = true;
             };
 
@@ -825,8 +822,25 @@ public partial class MainWindow
             return true;
         }
 
-        private static nint WndProc(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
+        private void OpenTitleContextMenu()
         {
+            if (!IsVisible || _toolbar.ContextMenu is not { IsOpen: false } menu) return;
+            StopDrag();
+            menu.PlacementTarget = _toolbar;
+            menu.Placement = PlacementMode.MousePoint;
+            menu.IsOpen = true;
+        }
+
+        private nint WndProc(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
+        {
+            // 非激活的置顶浮条可能收到 USER32 的上下文菜单消息，却没有对应的 WPF 鼠标松手。
+            // 真实 Windows 回归出现了右键按下/抬起和 WM_CONTEXTMENU 齐全、WPF 松手缺失的情况。
+            if (msg == 0x007B)
+            {
+                OpenTitleContextMenu();
+                handled = true;
+                return 0;
+            }
             // WM_MOUSEACTIVATE -> MA_NOACTIVATE (3)，点击顶栏按钮时不抢走被管理窗口或其他前台应用的键盘焦点。
             if (msg == 0x0021)
             {
